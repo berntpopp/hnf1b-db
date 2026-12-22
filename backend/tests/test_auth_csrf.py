@@ -226,3 +226,19 @@ async def test_require_session_then_csrf_accepts_full_session_with_matching_csrf
     )
 
     assert await require_session_then_csrf(request) is None
+
+
+def test_csrf_cookie_domain_applies_to_that_cookie_only(monkeypatch):
+    """A frontend on the parent domain must read the CSRF cookie, only that one."""
+    from app.auth.session_cookies import clear_auth_cookies, set_auth_cookies
+
+    monkeypatch.setattr(settings, "CSRF_COOKIE_DOMAIN", "hnf1b.org")
+    response = Response()
+    set_auth_cookies(response, refresh_token="r", csrf_token="c")
+    clear_auth_cookies(response)
+
+    cookies = response.headers.getlist("set-cookie")
+    assert ["Domain=hnf1b.org" in cookie for cookie in cookies] == [
+        cookie.startswith(settings.CSRF_COOKIE_NAME) for cookie in cookies
+    ]
+    assert len(cookies) == 4

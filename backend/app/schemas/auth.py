@@ -198,6 +198,7 @@ class UserResponse(BaseModel):
     is_active: bool
     is_verified: bool
     last_login: datetime | None
+    locked_until: datetime | None = None
     created_at: datetime
     updated_at: datetime | None
 

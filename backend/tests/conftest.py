@@ -319,6 +319,19 @@ async def async_client(db_session):
 
 
 @pytest_asyncio.fixture
+async def concurrent_client():
+    """HTTP client whose requests each get their own database session.
+
+    ``async_client`` shares one session between all requests, so it cannot
+    show what truly parallel requests do to each other. Do not combine it with
+    ``async_client`` or the ``*_headers`` fixtures, which install that session.
+    """
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+@pytest_asyncio.fixture
 async def dev_auth_client(db_session):
     """Async HTTP client with the Wave 5a dev-auth router mounted.
 
