@@ -12,7 +12,9 @@ from google.protobuf.json_format import (  # type: ignore[import-untyped]
     ParseError,
 )
 from phenopackets import Phenopacket as Ga4ghPhenopacket  # type: ignore[import-untyped]
+from pydantic import ValidationError
 
+from app.phenopackets.curation.models import Hnf1bCurationProfile
 from app.phenopackets.privacy import (
     PublicRepresentationError,
     sanitize_profile_document,
@@ -20,6 +22,11 @@ from app.phenopackets.privacy import (
 )
 
 Representation = Literal["ga4gh", "profile"]
+
+# Restricted keys that the v2 curation profile itself declares: the raw source
+# cell, its free-text comment, and the mapped (never email) reviewer id. Curators
+# already read them through ``GET /{id}/curation``.
+_V2_PROVENANCE_KEYS = frozenset({"raw", "rawvalue", "comment", "reviewerid"})
 
 
 class RepresentationValidationError(ValueError):
@@ -178,10 +185,31 @@ def ga4gh_representation(document: dict[str, Any]) -> dict[str, Any]:
     return MessageToDict(message, preserving_proto_field_name=False)
 
 
-def profile_representation(document: dict[str, Any]) -> dict[str, Any]:
-    """Return the curator-only profile representation after privacy checks."""
+def _is_valid_v2_profile(document: dict[str, Any]) -> bool:
+    """Return whether the curation block is a schema-valid v2 ledger."""
+    block = document.get("hnf1bCuration")
+    if not isinstance(block, dict) or "observationsById" not in block:
+        return False
     try:
-        return sanitize_profile_document(document)
+        Hnf1bCurationProfile.model_validate(block)
+    except ValidationError:
+        return False
+    return True
+
+
+def profile_representation(document: dict[str, Any]) -> dict[str, Any]:
+    """Return the curator-only profile representation after privacy checks.
+
+    The v2 profile model forbids undeclared fields, so its provenance keys are
+    accepted only in a block that validates; everything else stays refused.
+    """
+    provenance_keys = (
+        _V2_PROVENANCE_KEYS if _is_valid_v2_profile(document) else frozenset()
+    )
+    try:
+        return sanitize_profile_document(
+            document, curation_provenance_keys=provenance_keys
+        )
     except PublicRepresentationError as exc:
         raise RepresentationValidationError(str(exc)) from exc
 
