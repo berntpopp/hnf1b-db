@@ -153,6 +153,7 @@ async def get_phenopackets_by_variant(
     # and the returned payload use the head revision content. ``updated_at`` is
     # the publication time (see ``published_origin_id``): the record's own
     # timestamp also moves when a curator saves an unpublished draft.
+    # Synthetic ``e2e-`` records are left out, as in the variant listing.
     query = text(
         """
     SELECT p.id, p.phenopacket_id, p.version, r.content_jsonb AS phenopacket,
@@ -167,6 +168,7 @@ async def get_phenopackets_by_variant(
     WHERE p.deleted_at IS NULL
       AND p.state = 'published'
       AND p.head_published_revision_id IS NOT NULL
+      AND p.phenopacket_id NOT LIKE 'e2e-%'
       AND EXISTS (
         SELECT 1
         FROM jsonb_array_elements(r.content_jsonb->'interpretations') as interp,
@@ -262,6 +264,7 @@ async def get_by_publication(
         AND p.deleted_at IS NULL
         AND p.state = 'published'
         AND p.head_published_revision_id IS NOT NULL
+        AND p.phenopacket_id NOT LIKE 'e2e-%'
     """
 
     pmid_filter = json.dumps([{"id": pmid}])
@@ -290,6 +293,7 @@ async def get_by_publication(
         AND p.deleted_at IS NULL
         AND p.state = 'published'
         AND p.head_published_revision_id IS NOT NULL
+        AND p.phenopacket_id NOT LIKE 'e2e-%'
     """
 
     if sex:

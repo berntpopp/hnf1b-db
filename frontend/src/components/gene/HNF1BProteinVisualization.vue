@@ -76,15 +76,15 @@
         </v-col>
       </v-row>
 
-      <!-- Info Alert for CNVs -->
+      <!-- Info Alert for deletions and duplications too long to be a point -->
       <v-alert
-        v-if="cnvVariants.length > 0"
+        v-if="rangeVariants.length > 0"
         type="warning"
         variant="tonal"
         density="compact"
         rounded="lg"
         class="mb-3"
-        :text="`${cnvVariants.length} CNV(s) are not shown in the protein view — switch to Gene View to see structural variants.`"
+        :text="rangeAlertText"
       />
 
       <!-- Info Alert for Splice Variants -->
@@ -358,7 +358,8 @@ import {
   HNF1B_DOMAIN_RANGES,
 } from '@/utils/proteinDomains';
 import { calculateTooltipPosition } from '@/utils/tooltip';
-import { isVariantCNV, isVariantSpliceVariant } from '@/utils/geneVisualization';
+import { isVariantSpliceVariant } from '@/utils/geneVisualization';
+import { isRangeVariant, RANGE_MIN_LENGTH_BP } from '@/utils/variants';
 import { isPlainKey, isWheelZoom } from '@/utils/plotInteraction';
 import VariantPlotControls from '@/components/gene/VariantPlotControls.vue';
 
@@ -462,15 +463,19 @@ export default {
           ...v,
           isCurrentVariant: v.variant_id === this.currentVariantId,
           aaPosition: this.extractAAPosition(v),
-          isCNV: this.isCNV(v),
+          isRange: isRangeVariant(v),
         }))
         .filter((v) => v.aaPosition !== null);
     },
     snvVariants() {
-      return this.variantsWithPositions.filter((v) => !v.isCNV);
+      return this.variantsWithPositions.filter((v) => !v.isRange);
     },
-    cnvVariants() {
-      return this.variantsWithPositions.filter((v) => v.isCNV);
+    rangeAlertText() {
+      const count = this.rangeVariants.length;
+      return `${count} structural variant(s) of ${RANGE_MIN_LENGTH_BP} bp or more are not shown in the protein view — switch to Gene View to see them.`;
+    },
+    rangeVariants() {
+      return this.variantsWithPositions.filter((v) => v.isRange);
     },
     filteredSnvVariants() {
       // On the single-variant detail view (currentVariantId set), snvVariants
@@ -649,9 +654,6 @@ export default {
     },
     extractAAPosition(variant) {
       return extractAAPositionUtil(variant);
-    },
-    isCNV(variant) {
-      return isVariantCNV(variant);
     },
     isPositionInDomain(position) {
       // Check if the amino acid position falls within any protein domain

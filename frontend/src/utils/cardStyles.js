@@ -73,7 +73,17 @@ export const INTERPRETATION_STATUS_LABELS = {
   CAUSATIVE: 'Causative',
   CONTRIBUTORY: 'Contributory',
   CANDIDATE: 'Candidate',
+  NOT_PROVIDED: 'Not provided',
 };
+
+/** The ACMG classes; anything else stored in their place is not a classification. */
+const ACMG_CLASSES = [
+  'PATHOGENIC',
+  'LIKELY_PATHOGENIC',
+  'UNCERTAIN_SIGNIFICANCE',
+  'LIKELY_BENIGN',
+  'BENIGN',
+];
 
 /**
  * Sex-specific colors (imported from sex.js for reference).
@@ -196,6 +206,23 @@ export function getInterpretationStatusColor(status) {
  */
 export function getInterpretationStatusLabel(status) {
   return INTERPRETATION_STATUS_LABELS[status] || status;
+}
+
+/**
+ * ACMG class of a genomicInterpretation, or 'NOT_PROVIDED'.
+ *
+ * Same precedence as the backend's pathogenicity_sql(): records built from
+ * report observations state the class in acmgPathogenicityClassification and
+ * use interpretationStatus for the contribution (CAUSATIVE, ...), older records
+ * keep the class in interpretationStatus.
+ *
+ * @param {object|null|undefined} genomicInterpretation - GA4GH genomicInterpretation
+ * @returns {string} One of the five ACMG classes or 'NOT_PROVIDED'
+ */
+export function getAcmgClass(genomicInterpretation) {
+  const stated = genomicInterpretation?.variantInterpretation?.acmgPathogenicityClassification;
+  const legacy = genomicInterpretation?.interpretationStatus;
+  return [stated, legacy].find((value) => ACMG_CLASSES.includes(value)) ?? 'NOT_PROVIDED';
 }
 
 /**

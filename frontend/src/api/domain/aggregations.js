@@ -88,6 +88,7 @@ export const getSurvivalData = (params = {}) =>
  * Compare phenotype distributions between variant type groups.
  * @param {Object} params - Query parameters
  * @param {string} params.comparison - Type of comparison ('truncating_vs_non_truncating' or 'cnv_vs_point_mutation')
+ * @param {string} params.reporting_mode - 'reported_only' (default: only people with the phenotype recorded count) or 'all_cases'
  * @param {number} params.limit - Maximum number of phenotypes to return (default: 20, max: 100)
  * @param {number} params.min_prevalence - Minimum prevalence (0-1) in at least one group (default: 0.05)
  * @param {string} params.sort_by - Sort by 'p_value', 'effect_size', or 'prevalence_diff' (default: 'p_value')

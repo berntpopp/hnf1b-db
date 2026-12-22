@@ -17,9 +17,11 @@ from app.phenopackets.molecular_consequence import (
     HGVS_C_5_PRIME_UTR,
     HGVS_C_CROSSES_EXON_BOUNDARY,
     HGVS_C_INTRONIC,
+    HGVS_C_INTRONIC_RANGE,
     HGVS_C_SPLICE_ACCEPTOR,
     HGVS_C_SPLICE_DONOR,
-    HGVS_C_START_CODON,
+    HGVS_C_START_LOST,
+    HGVS_C_STOP_LOST,
     HGVS_P_FRAMESHIFT,
     HGVS_P_IN_FRAME_INDEL,
     HGVS_P_MISSENSE,
@@ -28,12 +30,22 @@ from app.phenopackets.molecular_consequence import (
     HGVS_P_STOP_LOST,
     HGVS_P_SYNONYMOUS,
 )
+from app.reference.service.constants import HNF1B_CDS_END, HNF1B_CDS_START
 
 from .protein_domain import get_vcf_id_extraction_sql
 
 # Deletions/duplications at least this long are copy-number variants; shorter ones
 # are intragenic. HNF1B spans ~59 kb.
 CNV_MIN_LENGTH_BP = 50_000
+
+# Coding sequence of NM_000458.4: 557 codons and the stop codon.
+CDS_LENGTH_BP = 1674
+# An in-frame deletion of more than 10% of the 557 residues counts as truncating. This
+# is the size at which the ClinGen SVI rules (Abou Tayoun et al. 2018, PMID 30192042)
+# still give an in-frame exon loss PVS1_Strong. It covers every in-frame loss of whole
+# exons (the smallest, exon 7, has 195 bp), so the class agrees with the one the same
+# event gets when it is described by breakpoints.
+LARGE_DELETION_MIN_BP = 557 * 3 // 10 + 1
 
 # =============================================================================
 # CNV / Truncating / Non-truncating classifier
@@ -69,13 +81,27 @@ _BARE_P = "p\\.\\S*"
 _BREAKPOINT_NOTATION = "[0-9XY]+:[0-9]{4,}-[0-9]{4,}[:]D[EU][LP]$"
 
 
+# Deletion or duplication of the whole coding sequence, in c. notation.
+_WHOLE_CDS = f"^c\\.(1|-\\d+([+-][\\d?]+)?)_({CDS_LENGTH_BP}|\\*\\d+)(del|dup)$"
+
+
+def _whole_cds_sql(hgvs_c: str) -> str:
+    """Return ``DEL``/``DUP`` when bare c. notation covers the whole CDS, else NULL.
+
+    Such a range runs from exon 1 to exon 9, so it is the whole-gene copy-number
+    variant that breakpoints would describe as at least 57 kb.
+    """
+    return f"upper((regexp_match({hgvs_c}, '{_WHOLE_CDS}'))[4])"
+
+
 def structural_length_sql(vd: str) -> str:
     """Return the length in bp of a deletion/duplication, or NULL when unknown.
 
     Read from the ``coordinates`` extension, else from the breakpoints in the
     descriptor id (``var:HNF1B:17:36459258-37832869:DEL``), the VCF expression
     (``17-36459258-37832869-C-<DEL>``) or the ``ga4gh`` expression
-    (``17:36459258-37832869:DEL``), else from a label such as ``1.37Mb deletion``.
+    (``17:36459258-37832869:DEL``), else from a label such as ``1.37Mb deletion``. For
+    c. notation covering the whole coding sequence it is the genomic span of that.
     Typed documents never have the extension.
 
     Args:
@@ -99,7 +125,9 @@ def structural_length_sql(vd: str) -> str:
                     ) AS span
                 ) breakpoints
             ),
-            (substring({vd}->>'label' FROM '^([0-9]+[.]?[0-9]*) ?Mb')::numeric * 1000000)::bigint
+            (substring({vd}->>'label' FROM '^([0-9]+[.]?[0-9]*) ?Mb')::numeric * 1000000)::bigint,
+            CASE WHEN {_whole_cds_sql(_expression_sql(vd, "hgvs.c", _BARE_C))} IS NOT NULL
+                THEN {HNF1B_CDS_END - HNF1B_CDS_START + 1} END
         )"""
 
 
@@ -108,8 +136,10 @@ def variant_facts_sql(vd: str) -> str:
 
     Yields one row with: ``descriptor_id``, ``hgvs_c`` and ``hgvs_p`` (bare notation
     without accession or parentheses), ``sv_type`` (``DEL``/``DUP`` for variants
-    described by breakpoints rather than HGVS), ``length_bp``, ``indel_net_bases``
-    (change in coding length of a small exonic indel), ``vep_impact`` and
+    described by breakpoints or lacking the whole CDS), ``length_bp``,
+    ``indel_net_bases`` (change in coding length of an exonic indel),
+    ``deleted_coding_bases`` (size of an exonic deletion, from c. or p. notation),
+    ``spans_exon`` (both ends intronic, exon in between), ``vep_impact`` and
     ``vep_consequence``.
 
     VEP data comes from the ``variant_annotations`` table, falling back to the
@@ -123,6 +153,9 @@ def variant_facts_sql(vd: str) -> str:
     """
     symbolic = "[:-]<?(DEL|DUP)>?$"
     c_indel = "^c\\.(\\d+)(_(\\d+))?(delins|del|dup|ins)([ACGT]*)$"
+    # The end may lie in the 3'UTR (``c.1207_*50del``): the CDS is lost to its end.
+    c_deleted = "^c\\.(\\d+)_(\\*\\d+|(\\d+))del"
+    p_deleted = "^p\\.[A-Za-z]{1,3}(\\d+)_[A-Za-z*]{1,3}(\\d+)del"
     # A descriptor from the typed curation ledger has no expressions; its reported
     # notation is the VRS text definition.
     text_definition = f"{vd}#>>'{{variation,text,definition}}'"
@@ -135,14 +168,14 @@ def variant_facts_sql(vd: str) -> str:
                 (regexp_match(raw.descriptor_id, '{symbolic}'))[1],
                 (regexp_match(raw.vcf_id, '{symbolic}'))[1],
                 (regexp_match(raw.breakpoint_notation, '{symbolic}'))[1],
-                CASE COALESCE(va.most_severe_consequence, raw.ext_consequence)
-                    WHEN 'transcript_ablation' THEN 'DEL'
-                    WHEN 'transcript_amplification' THEN 'DUP'
-                END,
+                {_whole_cds_sql("raw.hgvs_c")},
+                -- Only without notation: its verdict must not depend on VEP.
                 CASE WHEN raw.hgvs_c IS NULL AND raw.hgvs_p IS NULL THEN
-                    CASE lower(raw.structural_label)
-                        WHEN 'deletion' THEN 'DEL'
-                        WHEN 'duplication' THEN 'DUP'
+                    CASE
+                        WHEN COALESCE(va.most_severe_consequence, raw.ext_consequence) = 'transcript_ablation' THEN 'DEL'
+                        WHEN COALESCE(va.most_severe_consequence, raw.ext_consequence) = 'transcript_amplification' THEN 'DUP'
+                        WHEN lower(raw.structural_label) = 'deletion' THEN 'DEL'
+                        WHEN lower(raw.structural_label) = 'duplication' THEN 'DUP'
                     END
                 END
             ) AS sv_type,
@@ -152,6 +185,17 @@ def variant_facts_sql(vd: str) -> str:
                 WHEN 'delins' THEN NULLIF(length(raw.indel[5]), 0) - raw.indel_span
                 ELSE raw.indel_span
             END AS indel_net_bases,
+            GREATEST(
+                COALESCE(NULLIF(raw.deleted_c[3], '')::bigint, {CDS_LENGTH_BP}) - raw.deleted_c[1]::bigint + 1,
+                (raw.deleted_p[2]::bigint - raw.deleted_p[1]::bigint + 1) * 3
+            ) AS deleted_coding_bases,
+            COALESCE(
+                raw.intronic[1] <> raw.intronic[3]
+                AND NOT (
+                    raw.intronic[3]::bigint = raw.intronic[1]::bigint + 1
+                    AND raw.intronic[2] = '+' AND raw.intronic[4] = '-'
+                ), FALSE
+            ) AS spans_exon,
             COALESCE(va.impact, raw.ext_impact) AS vep_impact,
             COALESCE(va.most_severe_consequence, raw.ext_consequence) AS vep_consequence
         FROM (
@@ -161,7 +205,10 @@ def variant_facts_sql(vd: str) -> str:
             FROM (
                 SELECT
                     notation.*,
-                    regexp_match(notation.hgvs_c, '{c_indel}') AS indel
+                    regexp_match(notation.hgvs_c, '{c_indel}') AS indel,
+                    regexp_match(notation.hgvs_c, '{c_deleted}') AS deleted_c,
+                    regexp_match(notation.hgvs_p, '{p_deleted}') AS deleted_p,
+                    regexp_match(notation.hgvs_c, '{HGVS_C_INTRONIC_RANGE}') AS intronic
                 FROM (
                     SELECT
                         {vd}->>'id' AS descriptor_id,
@@ -183,9 +230,16 @@ def variant_facts_sql(vd: str) -> str:
 def variant_class_sql(facts: str = "vf") -> str:
     """Return ``'CNV'``, ``'Truncating'`` or ``'Non-truncating'`` for one variant.
 
-    HGVS decides first, because it is present in the document itself: the result must
-    not change when VEP annotations are synced. VEP impact is consulted only when the
-    notation is silent. Without evidence of truncation the class is Non-truncating.
+    HGVS decides first, because it is present in the document itself: what it states
+    (a premature stop, a frameshift, a lost splice site, start codon or exon, a
+    substituted residue) does not change when VEP annotations are synced. Without a
+    p. notation, HIGH impact from VEP then overrules what can only be inferred: an
+    indel that keeps the reading frame can still create a stop codon. Without evidence
+    of truncation the class is Non-truncating.
+
+    Deletions are judged by what is lost, whether given as breakpoints or notation:
+    the whole coding sequence is a CNV; a whole exon, or more than 10% of the protein
+    even in frame, is truncating (see ``LARGE_DELETION_MIN_BP``).
 
     Start loss counts as truncating (no normal protein is made, VEP impact HIGH).
     Stop loss does not: the protein is extended, not shortened.
@@ -203,20 +257,22 @@ def variant_class_sql(facts: str = "vf") -> str:
         WHEN {facts}.sv_type IS NOT NULL THEN 'Truncating'
         WHEN {c} ~ '{HGVS_C_SPLICE_DONOR}'
           OR {c} ~ '{HGVS_C_SPLICE_ACCEPTOR}'
-          OR {c} ~ '{HGVS_C_CROSSES_EXON_BOUNDARY}' THEN 'Truncating'
+          OR {c} ~ '{HGVS_C_CROSSES_EXON_BOUNDARY}'
+          OR {facts}.spans_exon THEN 'Truncating'
         WHEN {p} ~ '{HGVS_P_SYNONYMOUS}' THEN 'Non-truncating'
-        WHEN {p} ~ '{HGVS_P_START_LOST}' THEN 'Truncating'
+        WHEN {p} ~ '{HGVS_P_START_LOST}'
+          OR {c} ~ '{HGVS_C_START_LOST}' THEN 'Truncating'
         WHEN {p} ~ '{HGVS_P_STOP_LOST}' THEN 'Non-truncating'
         WHEN {p} ~ '{HGVS_P_FRAMESHIFT}'
-          OR {p} ~ '{HGVS_P_NONSENSE}' THEN 'Truncating'
+          OR {p} ~ '{HGVS_P_NONSENSE}'
+          OR {facts}.deleted_coding_bases >= {LARGE_DELETION_MIN_BP} THEN 'Truncating'
         WHEN {p} ~ '{HGVS_P_MISSENSE}'
           OR {p} ~ '{HGVS_P_IN_FRAME_INDEL}' THEN 'Non-truncating'
-        WHEN {c} ~ '{HGVS_C_START_CODON}' THEN 'Truncating'
         WHEN {c} ~ '{HGVS_C_INTRONIC}'
           OR {c} ~ '{HGVS_C_5_PRIME_UTR}'
-          OR {c} ~ '{HGVS_C_3_PRIME_UTR}' THEN 'Non-truncating'
+          OR {c} ~ '{HGVS_C_3_PRIME_UTR}'
+          OR {c} ~ '{HGVS_C_STOP_LOST}' THEN 'Non-truncating'
         WHEN {facts}.indel_net_bases % 3 <> 0 THEN 'Truncating'
-        WHEN {facts}.indel_net_bases % 3 = 0 THEN 'Non-truncating'
         WHEN {facts}.vep_impact = 'HIGH'
           AND {facts}.vep_consequence IS DISTINCT FROM 'stop_lost' THEN 'Truncating'
         ELSE 'Non-truncating'
@@ -263,6 +319,10 @@ VARIANT_TYPE_CASE = f"""
                     THEN 'Deletion'
                 ELSE 'Duplication'
             END
+        WHEN {_whole_cds_sql(_expression_sql("vd", "hgvs.c", _BARE_C))} = 'DEL'
+            THEN 'Copy Number Loss'
+        WHEN {_whole_cds_sql(_expression_sql("vd", "hgvs.c", _BARE_C))} = 'DUP'
+            THEN 'Copy Number Gain'
         -- Small variants: detect type from c. notation
         WHEN vd->'structuralType'->>'label' IS NULL THEN
             CASE

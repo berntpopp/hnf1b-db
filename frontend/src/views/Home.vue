@@ -298,11 +298,11 @@
                 </div>
               </v-window-item>
 
-              <!-- CNV Region View Tab -->
+              <!-- 17q12 Region View Tab -->
               <v-window-item value="region">
                 <HNF1BGeneVisualization
-                  v-if="cnvVariantsLoaded"
-                  :variants="cnvVariants"
+                  v-if="regionVariantsLoaded"
+                  :variants="regionVariants"
                   force-view-mode="cnv"
                   @variant-clicked="navigateToVariant"
                 />
@@ -311,7 +311,7 @@
                   class="text-center text-medium-emphasis pa-12"
                   data-testid="home-no-cnvs"
                 >
-                  No copy number variants extending beyond HNF1B are recorded.
+                  No structural variants extending beyond HNF1B are recorded.
                 </p>
                 <div
                   v-else-if="!variantsFailed"
@@ -323,7 +323,7 @@
                     size="64"
                     aria-label="Loading 17q12 region visualization"
                   />
-                  <span class="mt-4 text-grey">Loading CNV Data...</span>
+                  <span class="mt-4 text-grey">Loading region data...</span>
                 </div>
               </v-window-item>
             </v-window>
@@ -407,9 +407,9 @@ export default {
     // ==================== COMPUTED FROM STORE ====================
 
     const snvVariants = computed(() => variantStore.snvVariants);
-    const cnvVariants = computed(() => variantStore.cnvVariants);
+    const regionVariants = computed(() => variantStore.regionVariants);
     const snvVariantsLoaded = computed(() => variantStore.hasPathogenic);
-    const cnvVariantsLoaded = computed(() => variantStore.cnvVariants.length > 0);
+    const regionVariantsLoaded = computed(() => variantStore.regionVariants.length > 0);
 
     const variantsComplete = computed(() => variantStore.isComplete);
     // Not while loading: a retry shows its progress instead of the old error.
@@ -471,9 +471,9 @@ export default {
       displayStats,
       loadingStats,
       snvVariants,
-      cnvVariants,
+      regionVariants,
       snvVariantsLoaded,
-      cnvVariantsLoaded,
+      regionVariantsLoaded,
       variantsComplete,
       variantsFailed,
       loadVariants,

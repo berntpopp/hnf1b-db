@@ -24,6 +24,23 @@ from .sql_fragments import PUBLIC_FILTER_FRAGMENT, has_feature_sql
 
 router = APIRouter()
 
+# Same result as the materialized view mv_disease_aggregation; change them together.
+_LIVE_DISEASE_QUERY = f"""
+    SELECT
+        disease->'term'->>'id' AS disease_id,
+        MIN(disease->'term'->>'label') AS label,
+        COUNT(DISTINCT p.id) AS count
+    FROM
+        phenopackets p
+        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
+        jsonb_array_elements(r.content_jsonb->'diseases') AS disease
+    WHERE {PUBLIC_FILTER_FRAGMENT}
+        AND disease->'term'->>'id' IS NOT NULL
+        AND NOT COALESCE((disease->>'excluded')::boolean, false)
+    GROUP BY disease->'term'->>'id'
+    ORDER BY count DESC, disease_id
+"""
+
 
 class CkdSummary(BaseModel):
     """People with CKD, without CKD, and not assessed for it."""
@@ -42,58 +59,26 @@ class CkdSummary(BaseModel):
 async def aggregate_by_disease(
     db: AsyncSession = Depends(get_db),
 ):
-    """Aggregate phenopackets by disease.
+    """Count people per disease.
+
+    Each person counts once per disease, whatever the number of entries or label
+    spellings; a disease recorded as excluded does not count.
 
     Uses materialized views when available for O(1) performance,
     falling back to published-head live queries.
     """
     if await check_materialized_view_exists(db, "mv_disease_aggregation"):
         logger.debug("Using materialized view for disease aggregation")
-        result = await db.execute(
-            text("""
-                SELECT disease_id, label, count
-                FROM mv_disease_aggregation
-                ORDER BY count DESC
-            """)
-        )
-        rows = result.mappings().all()
-        total = sum(int(row["count"]) for row in rows)
-        rows_with_pct = calculate_percentages(rows, total=total)
-        return [
-            AggregationResult(
-                label=row["label"] or row["disease_id"],
-                count=int(row["count"]),
-                percentage=row["percentage"],
-                details={"disease_id": row["disease_id"]},
-            )
-            for row in rows_with_pct
-        ]
+        query = """
+            SELECT disease_id, label, count
+            FROM mv_disease_aggregation
+            ORDER BY count DESC, disease_id
+        """
+    else:
+        logger.debug("Reading published-head disease aggregation via live query")
+        query = _LIVE_DISEASE_QUERY
 
-    logger.debug("Reading published-head disease aggregation via live query")
-    query = """
-    SELECT
-        disease->'term'->>'id' as disease_id,
-        disease->'term'->>'label' as label,
-        COUNT(*) as count
-    FROM
-        phenopackets p
-        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-        jsonb_array_elements(r.content_jsonb->'diseases') as disease
-    WHERE
-        p.deleted_at IS NULL
-        AND p.state = 'published'
-        AND p.head_published_revision_id IS NOT NULL
-        AND p.phenopacket_id NOT LIKE 'e2e-%'
-    GROUP BY
-        disease->'term'->>'id',
-        disease->'term'->>'label'
-    ORDER BY
-        count DESC
-    """
-
-    result = await db.execute(text(query))
-    rows = result.mappings().all()
-
+    rows = (await db.execute(text(query))).mappings().all()
     total = sum(int(row["count"]) for row in rows)
     rows_with_pct = calculate_percentages(rows, total=total)
 
@@ -116,10 +101,11 @@ async def aggregate_kidney_stages(
 
     The cohort encodes CKD stages as STANDALONE HPO feature terms (HP:0012623
     Stage 1 … HP:0003774 Stage 5, plus HP:0012622 unspecified CKD) — NOT as a
-    ``Stage`` modifier on a single CKD feature. This aggregates the present
-    occurrences of those terms (``settings.hpo_terms.ckd_stages``), using the same
-    present-count semantics as /by-feature so the two reconcile. ``percentage`` is
-    each stage's share of all staged-CKD annotations.
+    ``Stage`` modifier on a single CKD feature. This counts the people with each of
+    those terms present (``settings.hpo_terms.ckd_stages``), exactly like
+    ``present_count`` of /by-feature. Somebody with several stages counts in each of
+    them, so ``percentage`` is a stage's share of the sum of these counts, and the
+    number of people with CKD comes from /ckd-summary.
     """
     stage_ids: list[str] = settings.hpo_terms.ckd_stages
     # Named placeholders (:stage_0 …) for the IN-list. The ids are server-side
@@ -131,16 +117,13 @@ async def aggregate_kidney_stages(
     SELECT
         feature->'type'->>'id' as hpo_id,
         MIN(feature->'type'->>'label') as label,
-        COUNT(*) as count
+        COUNT(DISTINCT p.id) as count
     FROM
         phenopackets p
         JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
         jsonb_array_elements(r.content_jsonb->'phenotypicFeatures') as feature
     WHERE
-        p.deleted_at IS NULL
-        AND p.state = 'published'
-        AND p.head_published_revision_id IS NOT NULL
-        AND p.phenopacket_id NOT LIKE 'e2e-%'
+        {PUBLIC_FILTER_FRAGMENT}
         AND feature->'type'->>'id' IN ({placeholders})
         AND NOT COALESCE((feature->>'excluded')::boolean, false)
     GROUP BY

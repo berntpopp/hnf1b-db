@@ -760,6 +760,8 @@ async function loadComparison() {
       comparison: requestedType,
       limit: 100,
       min_prevalence: 0,
+      // Only people with the phenotype recorded count; the chart says so.
+      reporting_mode: 'reported_only',
       sort_by: sortBy.value,
     });
     // Bar labels depend on the comparison, so keep it with its data.

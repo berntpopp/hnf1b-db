@@ -21,12 +21,24 @@ from typing import Optional
 # ``_`` is a 5'UTR position (``c.-150``) and must not be read as a splice site.
 HGVS_C_SPLICE_DONOR = r"\d\+[1-6](?!\d)"
 HGVS_C_SPLICE_ACCEPTOR = r"\d-[1-3](?!\d)"
-# A range with one exonic and one intronic end always removes the splice site.
-HGVS_C_CROSSES_EXON_BOUNDARY = r"^c\.\d+[+-]\d+_\d+([^\d+-]|$)|^c\.\d+_\d+[+-]\d"
+# A range with one exonic and one intronic end always removes the splice site. The
+# intronic end may be unknown (``c.345-?_400del``).
+HGVS_C_CROSSES_EXON_BOUNDARY = (
+    r"^c\.\d+[+-][\d?]+_\*?\d+([^\d+-]|$)|^c\.\d+_\d+[+-][\d?]"
+)
+# Both ends intronic: (exonic base, sign, exonic base, sign). Whether an exon lies in
+# between needs arithmetic, see spans_exon().
+HGVS_C_INTRONIC_RANGE = r"^c\.(\d+)([+-])[\d?]+_(\d+)([+-])[\d?]+"
 HGVS_C_INTRONIC = r"\d[+-]\d"
 HGVS_C_5_PRIME_UTR = r"^c\.-\d"
 HGVS_C_3_PRIME_UTR = r"^c\.\*"
-HGVS_C_START_CODON = r"^c\.[123][ACGT]>"
+# A substitution in c.1-3, or a deletion/inversion that starts in the start codon or
+# starts before it and ends behind it.
+HGVS_C_START_LOST = (
+    r"^c\.([123][ACGT]>"
+    r"|([123](_\*?\d+([+-][\d?]+)?)?|-\d+([+-][\d?]+)?_\*?\d+([+-][\d?]+)?)(del|inv))"
+)
+HGVS_C_STOP_LOST = r"^c\.\d+_\*\d+(del|inv)"
 
 HGVS_P_SYNONYMOUS = r"=|^p\.([A-Z][a-z]{0,2})\d+\1$"
 # "p.0" (no protein produced) is the other way to report a lost start codon.
@@ -106,6 +118,23 @@ def _normalise_hgvs(notation: Optional[str], kind: str) -> Optional[str]:
     return bare.replace("(", "").replace(")", "")
 
 
+def spans_exon(c_notation: str) -> bool:
+    """Return whether a range between two introns contains at least one exon.
+
+    ``c.545-20_809+30del`` removes exon 3; ``c.544+66_545-50del`` stays inside
+    intron 2, whose flanking exonic bases are consecutive. The SQL classifier applies
+    the same rule.
+    """
+    match = re.search(HGVS_C_INTRONIC_RANGE, c_notation)
+    if not match:
+        return False
+    first, last = int(match[1]), int(match[3])
+    same_intron = first == last or (
+        last == first + 1 and match[2] == "+" and match[4] == "-"
+    )
+    return not same_intron
+
+
 def _splice_consequence(c_notation: Optional[str]) -> Optional[str]:
     """Return the splice-site consequence of a bare c. notation, if any."""
     if not c_notation:
@@ -114,7 +143,7 @@ def _splice_consequence(c_notation: Optional[str]) -> Optional[str]:
         return "Splice Donor"
     if re.search(HGVS_C_SPLICE_ACCEPTOR, c_notation):
         return "Splice Acceptor"
-    if re.search(HGVS_C_CROSSES_EXON_BOUNDARY, c_notation):
+    if re.search(HGVS_C_CROSSES_EXON_BOUNDARY, c_notation) or spans_exon(c_notation):
         return "Splice Donor" if "+" in c_notation else "Splice Acceptor"
     return None
 
@@ -185,14 +214,17 @@ def compute_molecular_consequence(
         splice = _splice_consequence(c_notation)
         if splice:
             return splice
+        # Before the UTR check: a deletion can start in the 5'UTR and take the ATG.
+        if re.search(HGVS_C_START_LOST, c_notation):
+            return "Start Lost"
+        if re.search(HGVS_C_STOP_LOST, c_notation):
+            return "Stop Lost"
         if re.search(HGVS_C_INTRONIC, c_notation):
             return "Intronic Variant"
         if re.search(HGVS_C_5_PRIME_UTR, c_notation):
             return "5' UTR Variant"
         if re.search(HGVS_C_3_PRIME_UTR, c_notation):
             return "3' UTR Variant"
-        if re.search(HGVS_C_START_CODON, c_notation):
-            return "Start Lost"
         if c_notation.startswith("c."):
             return "Coding Sequence Variant"
 

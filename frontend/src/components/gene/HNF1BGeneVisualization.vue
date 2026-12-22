@@ -64,7 +64,7 @@
             variant="tonal"
             density="compact"
             rounded="lg"
-            :text="`CNV extends beyond the HNF1B gene (${formatCNVSize()}).`"
+            :text="`${extendedVariantLabel} extends beyond the HNF1B gene (${formatCNVSize()}).`"
           />
           <!-- Toggle button: only show when not in forced mode (i.e., when used standalone) -->
           <v-btn-group v-if="showViewModeToggle" mandatory class="mt-2">
@@ -302,8 +302,8 @@
               </g>
             </g>
 
-            <!-- CNV deletions (background bars) -->
-            <g v-for="(cnv, index) in cnvVariants" :key="`cnv-${index}`">
+            <!-- Deletions and duplications drawn as background bars -->
+            <g v-for="(cnv, index) in rangeVariants" :key="`cnv-${index}`">
               <!-- CNV deletion/duplication bar -->
               <rect
                 v-if="cnv.start && cnv.end && getCNVDisplayCoords(cnv).width > 0"
@@ -669,7 +669,7 @@
 <script>
 import * as d3 from 'd3';
 import { extractCNotation, extractPNotation } from '@/utils/hgvs';
-import { getCNVDetails } from '@/utils/variants';
+import { CNV_MIN_LENGTH_BP, getCNVDetails, isRangeVariant } from '@/utils/variants';
 import { getReferenceGenomicRegion } from '@/api';
 import {
   HNF1B_EXONS,
@@ -679,7 +679,6 @@ import {
   getCNVColor as getCNVColorUtil,
   formatCoordinate as formatCoordinateUtil,
   formatSize,
-  isVariantCNV,
   isVariantIndel,
   isVariantSpliceVariant,
   getIndelDetails as getIndelDetailsUtil,
@@ -752,7 +751,7 @@ export default {
     // Tracks sit at a fixed offset from the top, so extra height only adds
     // room at the bottom.
     dynamicSvgHeight() {
-      const count = this.cnvVariants.length;
+      const count = this.rangeVariants.length;
       if (count === 0) return this.svgHeight;
       const coordinateLabelSpace = 35;
       const lastBarBottom = this.cnvBarY(count - 1) + this.cnvBarHeight;
@@ -811,7 +810,7 @@ export default {
     },
     hasExtendedCNV() {
       // Check if there are CNVs in the variants array that extend beyond HNF1B
-      const hasCNVsInArray = this.cnvVariants.some(
+      const hasCNVsInArray = this.rangeVariants.some(
         (cnv) => cnv.start < this.geneStart - 10000 || cnv.end > this.geneEnd + 10000
       );
 
@@ -822,6 +821,11 @@ export default {
       }
 
       return hasCNVsInArray;
+    },
+    extendedVariantLabel() {
+      // The largest range comes first; shorter ones are not copy number variants.
+      const size = this.rangeVariants[0]?.size ?? 0;
+      return size >= CNV_MIN_LENGTH_BP ? 'CNV' : 'Structural variant';
     },
     variantsWithPositions() {
       // If currentVariantId is provided, show only that variant (used on variant detail page)
@@ -835,7 +839,7 @@ export default {
           ...v,
           isCurrentVariant: v.variant_id === this.currentVariantId,
           position: this.extractVariantPosition(v),
-          isCNV: this.isCNV(v),
+          isRange: isRangeVariant(v),
           isIndel: this.isIndel(v),
           isSpliceVariant: this.isSpliceVariant(v),
         }))
@@ -853,7 +857,7 @@ export default {
       );
     },
     snvVariants() {
-      return this.displayVariants.filter((v) => !v.isCNV && !v.isIndel && !v.isSpliceVariant);
+      return this.displayVariants.filter((v) => !v.isRange && !v.isIndel && !v.isSpliceVariant);
     },
     spliceVariants() {
       return this.displayVariants.filter((v) => v.isSpliceVariant);
@@ -872,9 +876,9 @@ export default {
         })
         .filter((v) => v.start && v.end);
     },
-    cnvVariants() {
-      const cnvsFromArray = this.displayVariants
-        .filter((v) => v.isCNV)
+    rangeVariants() {
+      const rangesFromArray = this.displayVariants
+        .filter((v) => v.isRange)
         .map((v) => {
           const cnvDetails = this.getCNVDetails(v);
           return {
@@ -888,8 +892,8 @@ export default {
         .filter((v) => v.start && v.end)
         .sort((a, b) => b.size - a.size); // Sort by size descending (largest first)
 
-      // If variants array is empty but current variant is a CNV, add it
-      if (cnvsFromArray.length === 0 && this.currentVariantCNVDetails) {
+      // If variants array is empty but current variant is a range, add it
+      if (rangesFromArray.length === 0 && this.currentVariantCNVDetails) {
         return [
           {
             variant_id: this.currentVariantId,
@@ -903,7 +907,7 @@ export default {
         ];
       }
 
-      return cnvsFromArray;
+      return rangesFromArray;
     },
     geneLabelRowAssignments() {
       // Collision-aware row assignment for gene labels
@@ -1128,8 +1132,8 @@ export default {
       }
     },
     extractVariantPosition(variant) {
-      // For CNVs, return the midpoint
-      if (this.isCNV(variant)) {
+      // For ranges, return the midpoint
+      if (isRangeVariant(variant)) {
         const details = this.getCNVDetails(variant);
         if (details) {
           return (parseInt(details.start) + parseInt(details.end)) / 2;
@@ -1149,9 +1153,6 @@ export default {
       return null;
     },
     // Delegate to utility functions
-    isCNV(variant) {
-      return isVariantCNV(variant);
-    },
     isIndel(variant) {
       return isVariantIndel(variant);
     },
@@ -1355,8 +1356,8 @@ export default {
       }
     },
     formatCNVSize() {
-      if (!this.cnvVariants.length) return '';
-      const cnv = this.cnvVariants[0];
+      if (!this.rangeVariants.length) return '';
+      const cnv = this.rangeVariants[0];
       return formatSize(cnv.size);
     },
     formatRegionSize() {

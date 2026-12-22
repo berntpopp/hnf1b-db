@@ -18,6 +18,9 @@ from tests.analytics_seed import cnv, typed_variant, variant
 
 T, NT, CNV = "Truncating", "Non-truncating", "CNV"
 
+# Coding changes without protein notation: HGVS alone only suggests Non-truncating.
+VEP_DECIDES = ("c.443C>T|", "c.443_445del|", "c.443_445dup|", "c.30_32del|")
+
 
 async def _classify(db_session, gi: dict) -> tuple[str, bool]:
     row = (
@@ -81,25 +84,77 @@ async def _classify(db_session, gi: dict) -> tuple[str, bool]:
         ("c.443_444delinsA|", T, False),
         ("c.443_445dup|", NT, False),
         ("c.443C>T|", NT, False),
+        # the start codon: any deletion or inversion reaching c.1-3
+        ("c.-22_12del|", T, False),
+        ("c.-22_12+5del|", T, False),
+        ("c.1_3del|", T, False),
+        ("c.3del|", T, False),
+        ("c.2_4delinsTTT|", T, False),
+        ("c.-22_-5del|", NT, False),
+        ("c.30_32del|", NT, False),
+        # the stop codon: extended, not shortened
+        ("c.1660_*30del|", NT, False),
+        # in frame, but more than 10% of the protein (exons 2 and 3; exon 7)
+        ("c.345_809del|", T, False),
+        ("c.345_809del|p.(Ser116_Gln270del)", T, False),
+        ("|p.(Ser116_Gln270del)", T, False),
+        ("c.1340_1534del|", T, False),
+        ("c.1207_*50del|", T, False),
+        ("c.400_567del|", T, False),  # 56 of 557 residues
+        ("c.400_564del|p.(Ala134_Lys188del)", NT, False),  # 55
+        ("c.345_809dup|p.(Ser116_Gln270dup)", NT, False),
+        # whole exons between intronic breakpoints, but not a range inside one intron
+        ("c.545-20_809+30del|", T, False),
+        ("c.544+66_810-50del|", T, False),
+        ("c.545-?_809+?del|", T, False),
+        ("c.545-?_600del|", T, False),
+        ("c.544+66_545-50del|", NT, False),
+        ("c.544+66_544+90del|", NT, False),
+        # the whole coding sequence is the whole gene
+        ("c.1_1674del|", CNV, False),
+        ("c.-22_*40del|", CNV, False),
+        ("c.1_1674dup|", CNV, False),
     ],
 )
 async def test_hgvs_classification(db_session, notation, expected, missense):
     """HGVS alone gives the same class whatever VEP says about the variant."""
     assert await _classify(db_session, variant(notation)) == (expected, missense)
     for impact in ("HIGH", "MODERATE", "LOW", "MODIFIER"):
-        if notation == "c.443C>T|":
-            continue  # a bare substitution is the case VEP does decide, see below
+        if impact == "HIGH" and notation in VEP_DECIDES:
+            continue  # covered by test_vep_decides_when_notation_is_silent
         assert await _classify(db_session, variant(notation, impact=impact)) == (
             expected,
             missense,
         ), impact
 
 
+def _with_consequence(notation: str, impact: str, consequence: str) -> dict:
+    gi = variant(notation, impact=impact)
+    (extension,) = gi["variantInterpretation"]["variationDescriptor"]["extensions"]
+    extension["value"]["most_severe_consequence"] = consequence
+    return gi
+
+
 @pytest.mark.asyncio
-async def test_vep_decides_when_notation_is_silent(db_session):
-    """A c. substitution without protein notation can still be a stop gain."""
-    assert (await _classify(db_session, variant("c.529C>T|", impact="HIGH")))[0] == T
-    assert (await _classify(db_session, variant("c.529C>T|", impact="LOW")))[0] == NT
+@pytest.mark.parametrize("notation", [*VEP_DECIDES, "c.443_445delinsTAA|"])
+async def test_vep_decides_when_notation_is_silent(db_session, notation):
+    """Without protein notation only VEP can know about a new stop codon."""
+    for impact, consequence, expected in (
+        ("HIGH", "stop_gained", T),
+        ("HIGH", "stop_lost", NT),
+        ("MODERATE", "inframe_deletion", NT),
+    ):
+        gi = _with_consequence(notation, impact, consequence)
+        assert (await _classify(db_session, gi))[0] == expected, consequence
+
+
+@pytest.mark.asyncio
+async def test_vep_ablation_does_not_reclassify_notated_variants(db_session):
+    """The class of a notated deletion is the same before and after a VEP sync."""
+    for notation, expected in (("c.1_1674del|", CNV), ("c.345_809del|", T)):
+        gi = _with_consequence(notation, "HIGH", "transcript_ablation")
+        assert (await _classify(db_session, gi))[0] == expected
+        assert (await _classify(db_session, variant(notation)))[0] == expected
 
 
 @pytest.mark.asyncio
@@ -184,6 +239,10 @@ async def regex_match(db_session):
         ("NM_000458.4:c.529C>T", "NP_000449.1:p.(Arg177Ter)", "Nonsense"),
         ("NM_000458.4:c.443_445del", "NP_000449.1:p.(Ser148del)", "In-frame Deletion"),
         ("NM_000458.4:c.443C>T", None, "Coding Sequence Variant"),
+        ("NM_000458.4:c.-22_12del", None, "Start Lost"),
+        ("NM_000458.4:c.1660_*30del", None, "Stop Lost"),
+        ("NM_000458.4:c.545-20_809+30del", None, "Splice Donor"),
+        ("NM_000458.4:c.544+66_545-50del", None, "Intronic Variant"),
         (None, None, None),
     ],
 )
@@ -202,6 +261,8 @@ async def test_hgvs_patterns_agree_between_python_and_postgres(regex_match):
     values = [
         "c.544+1G>T", "c.544+120A>G", "c.1046-15C>T", "c.545-3C>G", "c.-150C>T",
         "c.*12A>G", "c.1A>G", "c.540_544+3del", "c.545-20_550del", "c.10+5_10+9del",
+        "c.-22_12del", "c.-22_-5del", "c.3del", "c.30del", "c.2_4delinsTTT",
+        "c.545-?_809+?del", "c.545-?_600del", "c.1660_*30del", "c.1_1674del",
         "p.Arg165Arg", "p.Arg165His", "p.R165R", "p.R165H", "p.Met1Val", "p.Met1?",
         "p.Met145Thr", "p.Ter558Trpext*20", "p.Arg177Ter", "p.R177X", "p.Arg165=",
         "p.Ser148fs", "p.Ser148del", "p.?",

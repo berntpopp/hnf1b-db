@@ -161,6 +161,7 @@ describe('AggregationsDashboard requests', () => {
     const type = () =>
       wrapper.findComponent({ name: 'VariantComparisonChart' }).props('comparisonType');
     expect(type()).toBe('cnv_vs_point_mutation');
+    expect(api.compareVariantTypes.mock.calls[0][0].reporting_mode).toBe('reported_only');
     await applyFilters(wrapper, { tab: 'donut' });
     await applyFilters(wrapper, { tab: 'variant-comparison' });
     expect(api.compareVariantTypes).toHaveBeenCalledTimes(2);
