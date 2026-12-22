@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.phenopackets.curation.import_models import (
@@ -40,13 +40,19 @@ class ImportRepository:
     async def get_or_create_dataset(
         self, *, source_system: str, dataset_key: str, subject_namespace: str
     ) -> SourceDataset:
-        """Return the stable dataset identity, flushing but never committing."""
+        """Return the stable dataset identity, locked until the caller commits.
+
+        The lock serializes imports of one dataset: two of them would otherwise
+        merge against, and retire bindings of, the same prior snapshot.
+        """
         existing = (
             await self.db.execute(
-                select(SourceDataset).where(
+                select(SourceDataset)
+                .where(
                     SourceDataset.source_system == source_system,
                     SourceDataset.dataset_key == dataset_key,
                 )
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if existing is not None:
@@ -137,6 +143,25 @@ class ImportRepository:
         run.completed_at = datetime.now(timezone.utc)
         await self.db.flush()
 
+    async def supersede_applied_runs(self, dataset_id: UUID) -> None:
+        """Mark a dataset's applied runs as replaced by the one now finishing.
+
+        Only the newest applied snapshot describes the stored records, so an
+        older snapshot that is supplied again has to be applied again.
+        """
+        await self.db.execute(
+            update(SourceImportRun)
+            .where(
+                SourceImportRun.status == ImportRunStatus.APPLIED.value,
+                SourceImportRun.snapshot_id.in_(
+                    select(SourceSnapshot.id).where(
+                        SourceSnapshot.dataset_id == dataset_id
+                    )
+                ),
+            )
+            .values(status=ImportRunStatus.SUPERSEDED.value)
+        )
+
     async def bind_report(
         self,
         *,
@@ -190,7 +215,7 @@ class ImportRepository:
         source_subject_id: str,
         record_id: UUID,
     ) -> PhenopacketSubjectBinding:
-        """Bind a source subject to one record without allowing reassignment."""
+        """Bind or reactivate a source subject without allowing reassignment."""
         binding = (
             await self.db.execute(
                 select(PhenopacketSubjectBinding)
@@ -206,15 +231,28 @@ class ImportRepository:
                 raise SourceBindingConflict(
                     "source subject cannot move to a different record"
                 )
+            binding.active = True
+            await self.db.flush()
             return binding
         binding = PhenopacketSubjectBinding(
             dataset_id=dataset_id,
             source_subject_id=source_subject_id,
             record_id=record_id,
+            active=True,
         )
         self.db.add(binding)
         await self.db.flush()
         return binding
+
+    async def bound_subject_ids(self, dataset_id: UUID) -> set[str]:
+        """Return every subject a dataset has ever bound, retired ones included."""
+        return set(
+            await self.db.scalars(
+                select(PhenopacketSubjectBinding.source_subject_id).where(
+                    PhenopacketSubjectBinding.dataset_id == dataset_id
+                )
+            )
+        )
 
     async def get_subject_binding(
         self, *, dataset_id: UUID, source_subject_id: str
@@ -238,7 +276,11 @@ class ImportRepository:
         source_subject_ids: set[str],
         report_ids: set[str],
     ) -> None:
-        """Retire bindings absent from one complete, successfully staged snapshot."""
+        """Retire bindings absent from one complete, successfully staged snapshot.
+
+        A retired subject keeps its binding because its record survives: without
+        it a subject that returns would be created a second time.
+        """
         await self.db.execute(
             update(SourceReportBinding)
             .where(
@@ -249,10 +291,13 @@ class ImportRepository:
             .values(active=False)
         )
         await self.db.execute(
-            delete(PhenopacketSubjectBinding).where(
+            update(PhenopacketSubjectBinding)
+            .where(
                 PhenopacketSubjectBinding.dataset_id == dataset_id,
+                PhenopacketSubjectBinding.active.is_(True),
                 PhenopacketSubjectBinding.source_subject_id.not_in(source_subject_ids),
             )
+            .values(active=False)
         )
         await self.db.flush()
 

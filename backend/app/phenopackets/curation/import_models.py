@@ -34,6 +34,7 @@ class ImportRunStatus(str, Enum):
     APPLYING = "applying"
     APPLIED = "applied"
     FAILED = "failed"
+    SUPERSEDED = "superseded"
 
 
 class ImportPayloadError(ValueError):
@@ -121,7 +122,8 @@ class SourceImportRun(Base):
     __tablename__ = "source_import_runs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('staged', 'validated', 'applying', 'applied', 'failed')",
+            "status IN ('staged', 'validated', 'applying', 'applied', 'failed', "
+            "'superseded')",
             name="ck_source_import_run_status",
         ),
         Index(
@@ -179,6 +181,9 @@ class PhenopacketSubjectBinding(Base):
         nullable=False,
     )
     source_subject_id: Mapped[str] = mapped_column(Text, nullable=False)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
 
 
 class SourceReportBinding(Base):
