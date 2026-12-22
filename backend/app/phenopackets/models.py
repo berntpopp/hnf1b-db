@@ -11,6 +11,7 @@ from pydantic_core import PydanticCustomError
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Column,
     Computed,
     DateTime,
     ForeignKey,
@@ -339,6 +340,12 @@ class PhenopacketRevision(Base):
             "parent_revision_id",
         ),
         Index("idx_phenopacket_revisions_actor_id", "actor_id"),
+        # Curated searchable text, computed by PostgreSQL.
+        Column(
+            "search_vector",
+            TSVECTOR,
+            Computed("phenopacket_search_vector(content_jsonb)", persisted=True),
+        ),
         Index(
             "idx_phenopacket_revisions_search_vector",
             "search_vector",
@@ -346,6 +353,9 @@ class PhenopacketRevision(Base):
             postgresql_where=text("state = 'published'"),
         ),
     )
+    # A mapped generated column is read back by every INSERT. Only searches need
+    # this one; they reach it through __table__.
+    __mapper_args__ = {"exclude_properties": ["search_vector"]}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     record_id: Mapped[uuid.UUID] = mapped_column(
@@ -388,12 +398,6 @@ class PhenopacketRevision(Base):
     )
     content_sha256: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     ledger_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    # Curated searchable text, computed by PostgreSQL. Deferred: only SQL uses it.
-    search_vector: Mapped[Optional[Any]] = mapped_column(
-        TSVECTOR,
-        Computed("phenopacket_search_vector(content_jsonb)", persisted=True),
-        deferred=True,
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

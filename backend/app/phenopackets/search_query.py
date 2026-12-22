@@ -33,6 +33,8 @@ from app.phenopackets.models import Phenopacket, PhenopacketRevision
 from app.phenopackets.query_builders import add_has_variants_filter, add_sex_filter
 from app.phenopackets.repositories.visibility import curator_filter, public_head_query
 
+_REVISION_VECTOR = PhenopacketRevision.__table__.c.search_vector
+
 # Lax jsonpath: a missing "excluded" counts as present, as in GA4GH.
 _PRESENT_FEATURES = "$.phenotypicFeatures[*] ? (!(@.excluded == true))"
 _ALL_FEATURES = "$.phenotypicFeatures[*]"
@@ -118,12 +120,10 @@ class PhenopacketSearch:
             self.content = func.coalesce(
                 PhenopacketRevision.content_jsonb, Phenopacket.phenopacket
             )
-            vector = func.coalesce(
-                PhenopacketRevision.search_vector, Phenopacket.search_vector
-            )
+            vector = func.coalesce(_REVISION_VECTOR, Phenopacket.search_vector)
         else:
             self.content = PhenopacketRevision.content_jsonb
-            vector = PhenopacketRevision.search_vector
+            vector = _REVISION_VECTOR
 
         self._matches_text: Optional[ColumnElement[bool]] = None
         self.rank: Optional[ColumnElement[float]] = None

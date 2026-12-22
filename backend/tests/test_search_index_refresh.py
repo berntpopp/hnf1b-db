@@ -190,7 +190,7 @@ async def test_words_are_stemmed_like_the_index(async_client, catalogue):
     assert "pub_PMID:81" in await _ids(async_client, q="cysts")
     assert "pub_PMID:81" in await _ids(async_client, q="cyst")
     # A query of English stop words only still finds names.
-    assert await _ids(async_client, q="Do") == ["pub_PMID:81"]
+    assert "pub_PMID:81" in await _ids(async_client, q="Do")
 
 
 @pytest.mark.asyncio

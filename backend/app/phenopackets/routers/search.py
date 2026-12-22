@@ -149,17 +149,13 @@ async def search_phenopackets(
     if ids_only:
         filters["ids_only"] = "true"
     base_url = str(request.url.path)
-    newest_first = [column.desc() for column in search.position]
 
     if page_number is not None:
-        order = newest_first
-        if sort:
-            order = [*parse_sort_parameter(sort, content=search.content), *order]
         total = int((await db.execute(search.select_count())).scalar() or 0)
         rows = (
             await db.execute(
                 search.select_rows(ids_only=ids_only)
-                .order_by(*order)
+                .order_by(*result_order(search, sort))
                 .offset((page_number - 1) * page_size)
                 .limit(page_size)
             )
@@ -187,7 +183,11 @@ async def search_phenopackets(
                 status_code=400, detail=f"Invalid cursor format: {exc}"
             ) from exc
     stmt = stmt.order_by(
-        *([column.asc() for column in search.position] if backward else newest_first)
+        *(
+            [column.asc() for column in search.position]
+            if backward
+            else result_order(search)
+        )
     )
     # Fetch one extra row to detect whether there are more pages.
     rows = list((await db.execute(stmt.limit(page_size + 1))).all())
@@ -206,6 +206,18 @@ async def search_phenopackets(
         end_cursor=_cursor(rows[-1]) if rows else None,
         base_url=base_url,
         filters=filters,
+    )
+
+
+def result_order(search: PhenopacketSearch, sort: Optional[str] = None) -> List[Any]:
+    """Return the order of the results: ``sort``, then the default order.
+
+    The default order ends in the unique record id. Without that, records that
+    tie on everything else could be skipped or repeated between pages.
+    """
+    order = [column.desc() for column in search.position]
+    return (
+        [*parse_sort_parameter(sort, content=search.content), *order] if sort else order
     )
 
 

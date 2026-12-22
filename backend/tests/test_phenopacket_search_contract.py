@@ -9,6 +9,8 @@ import pytest
 import pytest_asyncio
 
 from app.phenopackets.models import Phenopacket, PhenopacketRevision
+from app.phenopackets.routers.search import result_order
+from app.phenopackets.search_query import PhenopacketSearch, PhenopacketSearchFilters
 
 URL = "/api/v2/phenopackets/search"
 CYST = {"type": {"id": "HP:0000107", "label": "Renal cyst"}}
@@ -29,11 +31,13 @@ def _variant(acmg=None, status=None, gene="HNF1B"):
 
 @pytest_asyncio.fixture
 async def publish(db_session, admin_user):
-    """Return a function that stores a published record."""
+    """Return a function that stores a published record, newer than the last."""
     start = datetime(2024, 1, 1, tzinfo=timezone.utc)
     stored = 0
 
-    async def _publish(record_id, *, features=(), sex="FEMALE", **extra):
+    async def _publish(
+        record_id, *, features=(), sex="FEMALE", created_at=None, **extra
+    ):
         nonlocal stored
         stored += 1
         content = {
@@ -49,7 +53,7 @@ async def publish(db_session, admin_user):
             state="draft",
             revision=1,
             created_by_id=admin_user.id,
-            created_at=start + timedelta(days=stored),
+            created_at=created_at or start + timedelta(days=stored),
         )
         db_session.add(record)
         await db_session.flush()
@@ -88,16 +92,20 @@ async def _facets(client, headers=None, **params):
     }
 
 
-async def _walk(client, link):
-    """Follow next links and return the ids of every page."""
+async def _walk(client, link, rel="next"):
+    """Follow the links and return the ids of every page."""
     pages = []
     while link:
         response = await client.get(link)
         assert response.status_code == 200, response.text
         pages.append([item["id"] for item in response.json()["data"]])
         assert len(pages) < 20, "next links never end"
-        link = response.json()["links"].get("next")
+        link = response.json()["links"].get(rel)
     return pages
+
+
+async def _walk_back(client, link):
+    return await _walk(client, link, rel="prev")
 
 
 # --- offset paging ----------------------------------------------------------
@@ -206,6 +214,81 @@ async def test_cursor_walk_by_relevance_returns_every_record_once(async_client, 
     assert len(seen) == len(ranked)
     assert set(seen) == ranked
     assert seen == await _ids(async_client, q="cyst", **{"page[size]": 100})
+
+
+@pytest_asyncio.fixture
+async def tied(publish):
+    """Records that no ordering but the one by id can tell apart."""
+    now = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    ids = {f"tie-{number}" for number in range(9)}
+    for record_id in ids:
+        await publish(
+            record_id,
+            features=[CYST],
+            created_at=now,
+            subject={"id": "same", "sex": "FEMALE"},
+        )
+    return ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids_only", ["true", "false"])
+@pytest.mark.parametrize("q", [None, "cyst"])
+async def test_ties_are_neither_skipped_nor_repeated_by_cursor(
+    async_client, tied, q, ids_only
+):
+    params = {"page[size]": 2, "ids_only": ids_only} | ({"q": q} if q else {})
+    first = (await async_client.get(URL, params=params)).json()
+    pages = [[i["id"] for i in first["data"]]]
+    pages += await _walk(async_client, first["links"]["next"])
+
+    seen = [record_id for page in pages for record_id in page]
+    assert len(seen) == len(tied)
+    assert set(seen) == tied
+
+    # And back again from the last page.
+    last = (await async_client.get(URL, params=params)).json()
+    while last["links"].get("next"):
+        last = (await async_client.get(last["links"]["next"])).json()
+    back = (await _walk_back(async_client, last["links"]["prev"]))[::-1]
+    assert back == pages[:-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids_only", ["true", "false"])
+@pytest.mark.parametrize("q", [None, "cyst"])
+@pytest.mark.parametrize(
+    "sort",
+    [
+        None,
+        "created_at",
+        "-created_at",
+        "subject_id",
+        "-subject_sex",
+        "features_count",
+        "-has_variant",
+        "subject_id,-features_count",
+    ],
+)
+async def test_ties_are_neither_skipped_nor_repeated_by_page_number(
+    async_client, tied, sort, q, ids_only
+):
+    params = {"page[size]": 2, "ids_only": ids_only}
+    params |= {k: v for k, v in {"sort": sort, "q": q}.items() if v}
+    seen = []
+    for number in range(1, 6):
+        seen += await _ids(async_client, **params, **{"page[number]": number})
+    assert len(seen) == len(tied)
+    assert set(seen) == tied
+
+
+@pytest.mark.parametrize("sort", [None, "created_at", "subject_id", "-has_variant"])
+@pytest.mark.parametrize("q", [None, "cyst"])
+def test_every_order_ends_in_the_record_id(q, sort):
+    """The result of ties is up to the planner, so check the statement itself."""
+    search = PhenopacketSearch(PhenopacketSearchFilters(q=q), is_curator=False)
+    last = result_order(search, sort)[-1]
+    assert last.element.compare(Phenopacket.__table__.c.id)
 
 
 @pytest.mark.asyncio
