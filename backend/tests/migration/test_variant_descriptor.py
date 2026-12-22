@@ -2,8 +2,10 @@
 
 import pytest
 
+from app.ontology.conformance import check_label
 from app.phenopackets.validation.variant_validator import VariantValidator
 from migration.phenopackets.variant_descriptor import (
+    _STRUCTURAL_TYPES,
     VariantDescriptorError,
     build_variant_descriptor,
 )
@@ -119,10 +121,17 @@ def test_coding_notation_alone_identifies_a_variant_without_inventing_a_transcri
     assert expressions(bare) == {"hgvs.c": "c.544+1G>A"}
 
 
+def test_cell_naming_two_variants_lends_neither_notation_to_the_allele():
+    descriptor = build(hg38="chr17-37739640-G-C", reported="c.406C>G and c.544+1G>A")
+    assert "hgvs.c" not in expressions(descriptor)
+    assert descriptor.description == "c.406C>G and c.544+1G>A"
+
+
 @pytest.mark.parametrize(
     "cells",
     [
         {"reported": "whole gene deletion"},
+        {"reported": "c.406C>G and c.544+1G>A"},
         {"variant_type": "SNV"},
         {"hg38": "somewhere on 17q12", "reported": "c.406C>G"},
         {"hg38": "chr13-37739640-G-C"},
@@ -132,6 +141,7 @@ def test_coding_notation_alone_identifies_a_variant_without_inventing_a_transcri
         {"hg38": "chr17-36459258-T-<DEL>", "hg38_info": "SVTYPE=DEL;END=1"},
         {"hg38": "chr17-36459258-T-<DEL>", "hg38_info": "SVTYPE=DUP;END=37832869"},
         {"hg38": "chr17-36459258-T-<CNV>", "hg38_info": "END=37832869"},
+        {"hg38": "chr17-36459258-T-<INV>", "hg38_info": "SVTYPE=INV;END=37832869"},
     ],
 )
 def test_unidentifiable_variants_fail_closed(cells):
@@ -154,3 +164,8 @@ def test_descriptors_pass_the_curation_variant_validator(cells):
         by_alias=True, mode="json", exclude_none=True
     )
     assert VariantValidator().validate_variant_formats(descriptor) == []
+
+
+def test_structural_terms_conform_to_the_pinned_ontology_snapshot():
+    for term in _STRUCTURAL_TYPES.values():
+        assert check_label(term.id, term.label) is None

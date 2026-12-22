@@ -23,9 +23,9 @@ Covers **six** ontologies:
   ids it silently returns unrelated matches). `/terms?iri=...` is an exact
   identifier lookup.
 
-SO and GENO cover the ids the importer emits for `structuralType` /
-`allelicState` (`migration/phenopackets/extractors.py`,
-`migration/vrs/cnv_parser.py`) — `_SO_GENO_TERM_IDS` below. Added
+SO and GENO cover the ids stored for `structuralType` / `allelicState`
+(written by the original corpus import and now by
+`migration/phenopackets/variant_descriptor.py`) — `_SO_GENO_TERM_IDS` below. Added
 2026-07-30: `ontology_preflight.py` was failing on three of them
 (`SO:1000035` duplication, `SO:0000159` deletion, `GENO:0000135`
 heterozygous) even though all three are stored correctly — the snapshot
@@ -40,9 +40,8 @@ which runs later), so it is built from three **already-committed** sources:
    `Phenotype` and `Phenotype_modifier` tabs, exported once (this task) with
    no individual-level data (ADR 0003's PII constraint).
 2. `app/phenopackets/curation/laterality.py`'s four modifier constants.
-3. An explicit list of onset, disease and evidence ids the importer
-   hardcodes outside the sheet (`age_parser.py`, `builder_simple.py` /
-   `cnv_parser.py`, `evidence_builder.py`), plus `HP:0033132` —
+3. An explicit list of onset, disease and evidence ids the original corpus
+   import wrote from outside the sheet, plus `HP:0033132` —
    `hpo_mapper.py`'s corrected "hyperechogenicity" id (commit `2acfe03`).
    The curation sheet itself still names the wrong id, `HP:0033133`, for that
    category (the T1 defect Task 4 will correct at the source); the snapshot
@@ -78,9 +77,8 @@ _REQUEST_TIMEOUT_SECONDS = 15
 # app/phenopackets/curation/laterality.py's four HPO modifier constants.
 _LATERALITY_IDS = ["HP:0012832", "HP:0012833", "HP:0012835", "HP:0012834"]
 
-# Onset (age_parser.py), disease (builder_simple.py / cnv_parser.py) and
-# evidence (evidence_builder.py) ids the importer hardcodes outside the
-# curation sheet, plus HP:0033132 (see module docstring point 3), plus
+# Onset, disease and evidence ids the original corpus import wrote from
+# outside the curation sheet, plus HP:0033132 (see module docstring point 3), plus
 # hpo_mapper.py's fallback dictionary and ontology_service.py's
 # ADDITIONAL_TERMS entries that are not already covered by the sheet
 # vocabulary CSV above (Task 6, ontology data-quality plan). HP:0012759 is a
@@ -115,12 +113,12 @@ _EXPLICIT_TERM_IDS = [
 ]
 
 # SO and GENO ids the importer emits for structuralType / allelicState
-# (migration/phenopackets/extractors.py, migration/vrs/cnv_parser.py).
+# (migration/phenopackets/variant_descriptor.py and the original corpus import).
 # SO:0000159, SO:1000035 and GENO:0000135 are the ones actually present in
 # the corpus today (confirmed by querying every distinct id at both paths,
 # working copies and head-published revisions, 2026-07-30); the other three
 # are included too so the coverage gap does not reopen the moment a
-# different structural type is imported -- extractors.py's molecular-
+# different structural type is imported -- the original import's molecular-
 # consequence branch already emits them. All six verified live against OLS4
 # 2026-07-30. SO:1000032's canonical OLS4 label is "delins" -- SO renamed it
 # from "indel" in 2019 to align with HGVS nomenclature -- but "indel", the

@@ -47,11 +47,11 @@ _CODING = re.compile(r"\bc\.[^\s,;()\[\]]+")
 _PROTEIN = re.compile(r"\bp\.\(?([^\s,;()\[\]]+)\)?")
 _REPORTED_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*m(?:ega)?b(?:ases?)?\b", re.I)
 
+# Only terms the pinned ontology snapshot can check; others fail closed.
 _STRUCTURAL_TYPES = {
     "DEL": OntologyTerm(id="SO:0000159", label="deletion"),
     "DUP": OntologyTerm(id="SO:1000035", label="duplication"),
     "INS": OntologyTerm(id="SO:0000667", label="insertion"),
-    "INV": OntologyTerm(id="SO:1000036", label="inversion"),
 }
 
 
@@ -88,22 +88,26 @@ class _Notation:
 
 
 def _notation(*sources: str | None) -> _Notation:
-    """Take c./p. notation from the first source that states a valid form."""
+    """Take c./p. notation from the first source that states one valid form.
+
+    A cell naming several variants names none of them unambiguously, so it
+    contributes nothing here and only survives as the description.
+    """
     transcript = coding = protein = None
     for source in sources:
         text = source or ""
-        if coding is None:
-            for candidate in _CODING.findall(text):
-                if validate_hgvs_c(candidate):
-                    coding = candidate
-                    named = _TRANSCRIPT.search(text)
-                    transcript = named.group() if named else None
-                    break
-        if protein is None:
-            for candidate in _PROTEIN.findall(text):
-                if validate_hgvs_p(f"p.{candidate}"):
-                    protein = f"p.{candidate}"
-                    break
+        codings = {item for item in _CODING.findall(text) if validate_hgvs_c(item)}
+        if coding is None and len(codings) == 1:
+            coding = codings.pop()
+            transcripts = set(_TRANSCRIPT.findall(text))
+            transcript = transcripts.pop() if len(transcripts) == 1 else None
+        proteins = {
+            item
+            for item in (f"p.{match}" for match in _PROTEIN.findall(text))
+            if validate_hgvs_p(item)
+        }
+        if protein is None and len(proteins) == 1:
+            protein = proteins.pop()
     return _Notation(transcript=transcript, coding=coding, protein=protein)
 
 
@@ -180,7 +184,6 @@ def _structural_type(alt: str, info: str, variant_type: str) -> str:
             for kind, words in (
                 ("DEL", ("delet", "loss")),
                 ("DUP", ("duplic", "gain")),
-                ("INV", ("inver",)),
                 ("INS", ("insert",)),
             )
             if any(word in lowered for word in words)
