@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
 
+from ..client_address import forwarded_client_address
 from ..contract import (
     MOLECULAR_CONSEQUENCE_VALUES,
     PROTEIN_DOMAIN_VALUES,
@@ -19,6 +22,13 @@ from ..services.errors import McpToolError
 from .allowlist import assert_allowed
 
 MAX_CACHE_ENTRIES: int = 500
+
+#: Default ceiling for the summed size of all cached response bodies.
+DEFAULT_CACHE_MAX_BYTES: int = 64 * 1024 * 1024
+
+#: A single body larger than this is served but never cached: a page of a few
+#: hundred full phenopackets would push out everything that is worth keeping.
+MAX_CACHEABLE_BODY_BYTES: int = 2 * 1024 * 1024
 
 #: Map of upstream query-parameter names → the contract enum that constrains
 #: them. Used to surface ``allowed`` values in 422 error envelopes so a calling
@@ -92,6 +102,65 @@ def _build_422_error(resp: httpx.Response) -> McpToolError:
     )
 
 
+class _ResponseCache:
+    """TTL + LRU cache of raw response bodies, bounded by bytes and by count.
+
+    Bodies are kept as the bytes that came over the wire, not as parsed JSON:
+    their length is then their real cost (parsed JSON takes several times more),
+    and every caller parses its own copy, so nobody can alter a cached answer.
+    """
+
+    def __init__(self, ttl: float, max_bytes: int) -> None:
+        """Create an empty cache.
+
+        Args:
+            ttl: Lifetime of an entry in seconds.
+            max_bytes: Ceiling for the summed body size of all entries.
+        """
+        self._ttl = ttl
+        self._max_bytes = max_bytes
+        self._entries: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+        self.total_bytes = 0
+
+    def __len__(self) -> int:
+        """Return the number of stored entries."""
+        return len(self._entries)
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over the stored keys, least recently used first."""
+        return iter(self._entries)
+
+    def _drop(self, key: str) -> None:
+        self.total_bytes -= len(self._entries.pop(key)[1])
+
+    def get(self, key: str) -> bytes | None:
+        """Return the live body for *key*, or ``None``."""
+        hit = self._entries.get(key)
+        if hit is None:
+            return None
+        if hit[0] <= time.monotonic():
+            self._drop(key)
+            return None
+        self._entries.move_to_end(key)
+        return hit[1]
+
+    def put(self, key: str, body: bytes) -> None:
+        """Store *body*, purging expired entries and evicting down to the bounds."""
+        now = time.monotonic()
+        for stale in [k for k, (expiry, _) in self._entries.items() if expiry <= now]:
+            self._drop(stale)
+        if key in self._entries:
+            self._drop(key)
+        if self._ttl <= 0 or len(body) > min(MAX_CACHEABLE_BODY_BYTES, self._max_bytes):
+            return
+        self._entries[key] = (now + self._ttl, body)
+        self.total_bytes += len(body)
+        while (
+            self.total_bytes > self._max_bytes or len(self._entries) > MAX_CACHE_ENTRIES
+        ):
+            self._drop(next(iter(self._entries)))
+
+
 class ApiClient:
     """Async client for the public /api/v2 surface (allowlisted GETs only)."""
 
@@ -100,6 +169,7 @@ class ApiClient:
         base_url: str,
         timeout: float = 30.0,
         cache_ttl: int = 300,
+        cache_max_bytes: int = DEFAULT_CACHE_MAX_BYTES,
     ) -> None:
         """Initialize the client with a base URL, request timeout, and cache TTL.
 
@@ -107,24 +177,36 @@ class ApiClient:
             base_url: Base URL for the API (e.g. ``http://host/api/v2``).
             timeout: HTTP request timeout in seconds.
             cache_ttl: Time-to-live for cached responses in seconds.
+            cache_max_bytes: Ceiling for the summed size of cached bodies.
         """
-        self._client = httpx.AsyncClient(
-            base_url=base_url,
-            timeout=timeout,
-            headers={"Accept": "application/json"},
-        )
-        self._cache_ttl = cache_ttl
-        self._cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+        self._base_url = base_url
+        self._timeout = timeout
+        self._client: httpx.AsyncClient | None = None
+        self._cache = _ResponseCache(cache_ttl, cache_max_bytes)
+        self._inflight: dict[str, asyncio.Task[bytes]] = {}
+
+    def _http(self) -> httpx.AsyncClient:
+        """Return the open HTTP client, creating it on first use or after close."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                headers={"Accept": "application/json"},
+            )
+        return self._client
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """GET an allowlisted path and return the parsed JSON body.
+
+        Identical requests that are already on their way share one upstream
+        call.
 
         Args:
             path: The API path relative to ``base_url`` (must be allowlisted).
             params: Optional query parameters forwarded to the request.
 
         Returns:
-            The deserialized JSON response body.
+            The deserialized JSON response body, owned by the caller.
 
         Raises:
             PermissionError: If *path* is not on the allowlist.
@@ -133,13 +215,36 @@ class ApiClient:
         """
         assert_allowed(path)
         key = path + "?" + json.dumps(params or {}, sort_keys=True)
-        now = time.monotonic()
-        hit = self._cache.get(key)
-        if hit and hit[0] > now:
-            self._cache.move_to_end(key)
-            return hit[1]
+        body = self._cache.get(key)
+        if body is None:
+            task = self._inflight.get(key)
+            if task is None:
+                task = asyncio.create_task(self._fetch(key, path, params))
+                self._inflight[key] = task
+                task.add_done_callback(lambda done: self._forget(key, done))
+            # shield: one caller giving up must not cancel the others' request.
+            body = await asyncio.shield(task)
         try:
-            resp = await self._client.get(path, params=params)
+            return json.loads(body)
+        except ValueError as e:
+            raise McpToolError(
+                "temporarily_unavailable", "upstream API returned an unreadable body"
+            ) from e
+
+    def _forget(self, key: str, task: asyncio.Task[bytes]) -> None:
+        """Drop a finished request and mark its exception as seen."""
+        self._inflight.pop(key, None)
+        if not task.cancelled():
+            task.exception()
+
+    async def _fetch(self, key: str, path: str, params: dict[str, Any] | None) -> bytes:
+        """Request *path* upstream, map failures, cache and return the raw body."""
+        # The backend rate-limits per address; without this every MCP user
+        # would share the budget of the MCP container's own address.
+        address = forwarded_client_address()
+        headers = {"X-Real-IP": address} if address else None
+        try:
+            resp = await self._http().get(path, params=params, headers=headers)
         except httpx.TimeoutException as e:
             raise McpToolError(
                 "temporarily_unavailable", "upstream API timed out"
@@ -162,7 +267,13 @@ class ApiClient:
             raise _build_422_error(resp)
         if resp.status_code >= 500:
             raise McpToolError("temporarily_unavailable", "upstream API unavailable")
-        # Map any remaining 4xx (400/401/403/405/409/429/…) into the clean
+        if resp.status_code == 429:
+            raise McpToolError(
+                "temporarily_unavailable",
+                "the data API is rate-limiting this client",
+                hint="wait a few seconds, then retry the same call",
+            )
+        # Map any remaining 4xx (400/401/403/405/409/…) into the clean
         # envelope so a rejected request (e.g. a bad sort/filter value that the
         # backend 400s on) never escapes as an uncaught httpx.HTTPStatusError.
         # 400/409 = caller-correctable (invalid_input); other 4xx are treated as
@@ -181,14 +292,15 @@ class ApiClient:
                 "temporarily_unavailable",
                 "the data API rejected the request",
             )
-        resp.raise_for_status()
-        data = resp.json()
-        self._cache[key] = (now + self._cache_ttl, data)
-        self._cache.move_to_end(key)
-        if len(self._cache) > MAX_CACHE_ENTRIES:
-            self._cache.popitem(last=False)
-        return data
+        if not resp.is_success:  # e.g. an unexpected redirect
+            raise McpToolError(
+                "temporarily_unavailable", "unexpected answer from the data API"
+            )
+        body = resp.content
+        self._cache.put(key, body)
+        return body
 
     async def aclose(self) -> None:
-        """Close the underlying HTTP client."""
-        await self._client.aclose()
+        """Close the underlying HTTP client (a later ``get`` reopens it)."""
+        if self._client is not None:
+            await self._client.aclose()
