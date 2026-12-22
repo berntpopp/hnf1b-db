@@ -279,7 +279,7 @@ async def test_total_outage_changes_nothing(db_session):
 async def test_failed_abstract_keeps_the_stored_one(db_session):
     """Only the full-text leg works: the abstract stays, the body is refreshed."""
     before, _ = await _store_full_text(db_session)
-    body = (RawSection("results", "A corrected results section.", 0),)
+    body = (RawSection("results", "A corrected results section. " * 5, 0),)
     ft = FullTextResult("PMID:30", "PMC30", "cc by", True, body)
     outcome = await process_publication(
         db_session,
@@ -292,7 +292,10 @@ async def test_failed_abstract_keeps_the_stored_one(db_session):
     assert outcome.error == "abstract: HTTP 503"
     after, passages = await _snapshot(db_session)
     assert after == before  # includes fulltext_fetched_at, so a retry follows
-    assert [p[1] for p in passages] == ["Stored.", "A corrected results section."]
+    assert [p[1] for p in passages] == [
+        "Stored.",
+        ("A corrected results section. " * 5).strip(),
+    ]
 
 
 @pytest.mark.asyncio
@@ -338,9 +341,9 @@ async def test_body_missing_upstream_is_kept_while_the_license_permits_it(db_ses
     outcome = await process_publication(
         db_session, "30", fetchers=_fetchers("Stored.", ft), allowed_licenses=ALLOWED
     )
-    assert outcome.error is None
+    assert "no body" in outcome.error
     after, passages_after = await _snapshot(db_session)
-    assert after[:4] == before[:4]
+    assert after == before  # includes fulltext_fetched_at, so a retry follows
     assert passages_after == passages
 
 

@@ -75,9 +75,12 @@ def test_parse_europepmc_core_open_access_and_raw_license():
 
 
 def test_parse_europepmc_core_empty_result_list():
-    is_oa, raw_license = parse_europepmc_core({"resultList": {"result": []}})
-    assert is_oa is False
-    assert raw_license is None
+    """No record says nothing about the rights, unlike "not open access"."""
+    assert parse_europepmc_core({"resultList": {"result": []}}) is None
+    no_flag = {"resultList": {"result": [{"license": "cc by"}]}}
+    assert parse_europepmc_core(no_flag) is None
+    closed = {"resultList": {"result": [{"isOpenAccess": "N"}]}}
+    assert parse_europepmc_core(closed) == (False, None)
 
 
 def test_parse_jats_intro_section():
@@ -224,8 +227,16 @@ async def test_absent_content_is_an_answer():
     unknown = _Session('{"detail":"Could not retrieve publications"}', 400)
     assert await _CALLS["bioc"](unknown) is None
     empty = _Session('{"resultList": {"result": []}}')
-    assert await _CALLS["core"](empty) == (False, None)
+    assert await _CALLS["core"](empty) is None
     assert await _CALLS["jats"](_Session("", 404)) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ['{"records": []}', '{"records": ["x"]}', "{}"])
+async def test_id_left_out_by_idconv_raises(body):
+    """The converter sends an error record for a PMID that is not in PMC."""
+    with pytest.raises(UpstreamFetchError):
+        await _CALLS["idconv"](_Session(body))
 
 
 @pytest.mark.asyncio

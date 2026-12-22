@@ -20,7 +20,6 @@ from typing import Awaitable, Callable, Optional
 
 import aiohttp
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -100,7 +99,8 @@ class SyncCounts:
         abstracts_fetched: Publications for which an abstract was fetched.
         full_text_fetched: Publications that gained license-permitted passages.
         license_skipped: Publications whose body text was dropped by the gate.
-        errors: Publications with a failed fetch, or not tried after an outage.
+        errors: Publications with a failed fetch or an incomplete answer, or not
+            tried after an outage.
     """
 
     processed: int = 0
@@ -190,7 +190,7 @@ async def run_publication_sync(
         fetchers = build_fetchers(session, abstract_api_key=settings.PUBMED_API_KEY)
         for index, pmid in enumerate(pmids):
             try:
-                errors = await _sync_one(
+                errors, upstream_failed = await _sync_one(
                     db,
                     pmid,
                     plan=plan,
@@ -205,13 +205,15 @@ async def run_publication_sync(
                 consecutive_failures = 0
                 logger.warning("PubMed has no record for %s", pmid)
             else:
+                # An incomplete answer is an error too, but no sign of an outage.
+                consecutive_failures = (
+                    consecutive_failures + 1 if upstream_failed else 0
+                )
                 if errors:
                     counts.errors += 1
-                    consecutive_failures += 1
                     logger.warning("sync of %s incomplete: %s", pmid, "; ".join(errors))
                 else:
                     counts.processed += 1
-                    consecutive_failures = 0
 
             if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
                 not_tried = len(pmids) - index - 1
@@ -240,14 +242,19 @@ async def _sync_one(
     fetchers: PublicationFetchers,
     fetched_by: str,
     counts: SyncCounts,
-) -> list[str]:
-    """Run the planned fetches of one publication and return what failed.
+) -> tuple[list[str], bool]:
+    """Run the planned fetches of one publication.
+
+    Returns:
+        What failed or was incomplete, and whether an upstream gave no usable
+        answer at all.
 
     Raises:
         PubMedNotFoundError: When PubMed has no record for the PMID.
     """
     rag = settings.publications_rag
     errors: list[str] = []
+    upstream_failed = False
     if pmid in plan.citations:
         try:
             await get_publication_metadata(
@@ -260,9 +267,12 @@ async def _sync_one(
             )
         except PubMedNotFoundError:
             raise
-        except (PubMedError, SQLAlchemyError) as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate per PMID, continue batch
             # Without a rollback one failed insert would fail all later ones.
             await db.rollback()
+            if not isinstance(exc, PubMedError):
+                logger.exception("citation of %s could not be stored", pmid)
+            upstream_failed = True
             errors.append(f"citation: {type(exc).__name__}")
     if pmid in plan.fulltexts:
         try:
@@ -276,11 +286,13 @@ async def _sync_one(
             )
             if outcome.error:
                 errors.append(outcome.error)
+            upstream_failed = upstream_failed or outcome.upstream_failed
             counts.abstracts_fetched += int(outcome.abstract_fetched)
             counts.full_text_fetched += int(outcome.full_text_fetched)
             counts.license_skipped += int(outcome.license_skipped)
         except Exception as exc:  # noqa: BLE001 - isolate per PMID, continue batch
             await db.rollback()
             logger.exception("full-text processing failed for %s", pmid)
+            upstream_failed = True
             errors.append(f"full text: {type(exc).__name__}")
-    return errors
+    return errors, upstream_failed

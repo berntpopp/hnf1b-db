@@ -223,3 +223,13 @@ async def test_fetch_abstracts_raises_when_efetch_gives_no_answer(body, status):
             session=_FakeSession(body, status=status),
             base_url="https://example.test/efetch.fcgi",
         )
+
+
+def test_book_chapter_is_parsed():
+    """GeneReviews chapters are cited too and have an element of their own."""
+    xml = (
+        "<PubmedArticleSet><PubmedBookArticle><BookDocument><PMID>5</PMID>"
+        "<Abstract><AbstractText>A chapter.</AbstractText></Abstract>"
+        "</BookDocument></PubmedBookArticle></PubmedArticleSet>"
+    )
+    assert parse_efetch_xml(xml)["PMID:5"].text == "A chapter."
