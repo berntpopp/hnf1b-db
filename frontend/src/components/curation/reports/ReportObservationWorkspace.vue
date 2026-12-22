@@ -17,7 +17,12 @@
 
     <p v-if="curation.loading.value" role="status">Loading report observations…</p>
     <p v-else-if="!available" role="alert">{{ saveError }}</p>
-    <div v-else class="ledger-workspace__grid" :inert="pendingObservationId ? '' : undefined">
+    <!-- Locked while saving: the server's answer replaces what is on screen. -->
+    <div
+      v-else
+      class="ledger-workspace__grid"
+      :inert="pendingObservationId || curation.saving.value ? '' : undefined"
+    >
       <ReportObservationList
         :observations="curation.observations.value"
         :selected-id="curation.selectedObservationId.value"
@@ -222,7 +227,9 @@ const overallCompleteness = computed(() =>
   )
 );
 
-watch(curation.dirty, (value) => emit('dirty-change', value), { immediate: true });
+// A typed change reason counts as input that leaving the page would lose.
+const hasUnsavedInput = computed(() => curation.dirty.value || !!changeReason.value.trim());
+watch(hasUnsavedInput, (value) => emit('dirty-change', value), { immediate: true });
 watch(
   pendingObservationId,
   (value) => {
@@ -294,6 +301,7 @@ async function saveReport() {
     return;
   }
   saveError.value = '';
+  const invoker = document.activeElement;
   try {
     await curation.save(changeReason.value.trim());
     changeReason.value = '';
@@ -303,10 +311,10 @@ async function saveReport() {
       error?.response?.data?.detail?.code === 'revision_mismatch'
         ? 'A newer revision exists. Reconcile the versions above before saving.'
         : formatApiError(error, 'Failed to save report draft');
-    if (curation.fieldIssues.value.length) {
-      await nextTick();
-      validationSummary.value?.focus();
-    }
+    // The lock during saving took the focus away.
+    await nextTick();
+    if (curation.fieldIssues.value.length) validationSummary.value?.focus();
+    else invoker?.focus();
   }
 }
 

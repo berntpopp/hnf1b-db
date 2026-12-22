@@ -344,6 +344,27 @@ describe('PhenotypicFeaturesSection evidence auto-attach (Task 7 §3)', () => {
     ]);
   });
 
+  it('attaches the same evidence to a newly selected CKD stage', () => {
+    const wrapper = mountSection([], {
+      evidenceCodeItems: EVIDENCE_CODE_ITEMS,
+      anchoringReference: 'PMID:25324567',
+    });
+    const stage = { hpo_id: 'HP:0012625', label: 'Stage 3 chronic kidney disease' };
+
+    wrapper.vm.selectCKDStage([stage], stage.hpo_id);
+
+    expect(wrapper.emitted('update:modelValue')[0][0][0]).toEqual({
+      type: { id: stage.hpo_id, label: stage.label },
+      excluded: false,
+      evidence: [
+        {
+          evidenceCode: { id: 'ECO:0000033', label: 'author statement' },
+          reference: { id: 'PMID:25324567' },
+        },
+      ],
+    });
+  });
+
   it('omits evidence entirely when no publication has been entered yet (anchoringReference is null)', () => {
     const wrapper = mountSection([], {
       evidenceCodeItems: EVIDENCE_CODE_ITEMS,

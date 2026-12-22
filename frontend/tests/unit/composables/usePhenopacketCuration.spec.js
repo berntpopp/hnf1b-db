@@ -154,6 +154,23 @@ describe('usePhenopacketCuration', () => {
     scope.stop();
   });
 
+  it('keeps an edit that arrives while a save is in flight as unsaved', async () => {
+    let deliver;
+    saveObservation.mockImplementation(() => new Promise((resolve) => (deliver = resolve)));
+    const { scope, state } = createCuration();
+    await state.load();
+    state.updateDraft({ ...state.draft.value, publication: { pmid: '222' } });
+    const saving = state.save('reviewed');
+    state.updateDraft({ ...state.draft.value, publication: { pmid: '333' } });
+    const saved = [{ ...reports[0], publication: { pmid: '222' } }, reports[1]];
+    deliver({ data: ledger(8, saved) });
+    await saving;
+    expect(state.revision.value).toBe(8);
+    expect(state.draft.value.publication.pmid).toBe('333');
+    expect(state.dirty.value).toBe(true);
+    scope.stop();
+  });
+
   it('retains a local draft and requires an explicit three-way rebase after revision mismatch', async () => {
     saveObservation.mockRejectedValue({
       response: { status: 409, data: { detail: { code: 'revision_mismatch', errors: [] } } },

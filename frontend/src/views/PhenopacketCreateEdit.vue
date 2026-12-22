@@ -479,8 +479,8 @@ export default {
       loadError: null,
       vocabularyLoadError: null,
       formSubmitted: false,
-      // True while the detailed variant editor holds typed-but-uncommitted
-      // changes; blocks submit so they are never silently dropped.
+      // True while the variant section holds typed-but-uncommitted input;
+      // blocks submit so they are never silently dropped.
       pendingVariantEdit: false,
       revision: null, // For optimistic locking
       changeReason: '', // For audit trail
@@ -923,14 +923,14 @@ export default {
         return;
       }
 
-      // The detailed variant editor is a sub-form: its contents reach the
-      // phenopacket only via its own "Save variant" button. Submitting with
+      // The variant section is a sub-form: its contents reach the phenopacket
+      // only via its own add and save buttons. Submitting with
       // something typed there but not committed used to drop it without a
       // word -- silently discarding curator input is the one failure this
       // console must not have.
       if (this.pendingVariantEdit) {
         this.error =
-          'The variant editor has unsaved changes. Click "Save variant" to keep them, or Cancel to discard them, then save the record.';
+          'The variant editor has unsaved changes. Add the variant (or save its changes) to keep them, or clear the fields, then save the record.';
         return;
       }
 

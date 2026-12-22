@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createVuetify } from 'vuetify';
 import * as vuetifyComponents from 'vuetify/components';
 import * as vuetifyDirectives from 'vuetify/directives';
+import { apiClient } from '@/api';
 import VariantAnnotationForm from '@/components/VariantAnnotationForm.vue';
 import { soIdFor } from '@/utils/soTerms';
 
@@ -420,6 +421,57 @@ describe('VariantAnnotationForm — detailed variant entry (Task 5)', () => {
     expect(descriptorOf(interp).extensions).toEqual([
       { name: 'segregation', value: { origin: 'not_reported' } },
     ]);
+  });
+
+  it('never adds a variant with the annotation of another notation', async () => {
+    const post = vi.spyOn(apiClient, 'post');
+    post.mockResolvedValueOnce({
+      data: { gene_symbol: 'HNF1B', most_severe_consequence: 'splice_donor_variant' },
+    });
+    const wrapper = mountDetailedForm();
+    const input = findByLabel(wrapper, 'VTextField', 'Variant Notation');
+    await input.vm.$emit('update:modelValue', 'NM_000458.4:c.544+1G>A');
+    await wrapper.vm.annotate();
+    await flushPromises();
+    expect(wrapper.text()).toContain('NM_000458.4:c.544+1G>A');
+    expect(wrapper.text()).toContain('Add Variant');
+
+    await input.vm.$emit('update:modelValue', 'NM_000458.4:c.494G>A');
+    expect(wrapper.text()).not.toContain('splice_donor_variant');
+    expect(wrapper.text()).toContain('Add Without Annotation');
+
+    // A response for the old text that arrives late is dropped as well.
+    let deliver;
+    post.mockImplementationOnce(() => new Promise((resolve) => (deliver = resolve)));
+    wrapper.vm.annotate();
+    await input.vm.$emit('update:modelValue', 'NM_000458.4:c.1A>G');
+    deliver({ data: { gene_symbol: 'HNF1B', most_severe_consequence: 'missense_variant' } });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('missense_variant');
+    post.mockRestore();
+  });
+
+  it('edits and removes the listed variant when an interpretation has none', async () => {
+    const empty = { id: 'no-variant', diagnosis: { genomicInterpretations: [] } };
+    const modelValue = [empty, fixtureInterpretation('one'), fixtureInterpretation('two')];
+    const wrapper = mountDetailedForm({ modelValue });
+    await wrapper.get('[data-testid="edit-variant-btn-0"]').trigger('click');
+    expect(findByLabel(wrapper, 'VTextarea', 'Variant as reported').props('modelValue')).toBe(
+      'one'
+    );
+    expect(wrapper.text()).toContain('Edit variant 1');
+    await wrapper.get('[aria-label="Remove variant 2"]').trigger('click');
+    expect(wrapper.emitted('update:modelValue').at(-1)[0]).toEqual([empty, modelValue[1]]);
+  });
+
+  it('reports typed quick-add text as pending until it is added', async () => {
+    const wrapper = mountDetailedForm();
+    const input = findByLabel(wrapper, 'VTextField', 'Variant Notation');
+    await input.vm.$emit('update:modelValue', 'c.1A>G');
+    expect(wrapper.emitted('update:pendingEdit').at(-1)).toEqual([true]);
+    const add = wrapper.findAll('button').find((b) => b.text() === 'Add Without Annotation');
+    await add.trigger('click');
+    expect(wrapper.emitted('update:pendingEdit').at(-1)).toEqual([false]);
   });
 
   it('renders exactly one detection-method control for the whole case, not one per variant', async () => {

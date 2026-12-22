@@ -43,9 +43,11 @@
       <v-list density="compact">
         <v-list-item
           v-for="(variant, index) in variants"
-          :key="index"
+          :key="variant.sourceIndex"
           class="mb-2"
-          :class="{ 'variant-annotation-form__item--editing': editingIndex === index }"
+          :class="{
+            'variant-annotation-form__item--editing': editingIndex === variant.sourceIndex,
+          }"
           border
         >
           <template #prepend>
@@ -68,7 +70,7 @@
               variant="text"
               size="small"
               :aria-label="`Edit variant ${index + 1}`"
-              @click="startEditVariant(index)"
+              @click="startEditVariant(variant.sourceIndex)"
             />
             <v-btn
               icon="mdi-delete"
@@ -76,7 +78,7 @@
               size="small"
               color="error"
               :aria-label="`Remove variant ${index + 1}`"
-              @click="removeVariant(index)"
+              @click="removeVariant(variant.sourceIndex)"
             />
           </template>
         </v-list-item>
@@ -115,7 +117,8 @@
       <!-- Annotation result -->
       <div v-if="annotation" class="mt-2">
         <v-alert type="success" variant="tonal">
-          <div class="font-weight-bold">{{ annotation.gene_symbol }}</div>
+          <div class="font-weight-bold">{{ annotatedNotation }}</div>
+          <div>{{ annotation.gene_symbol }}</div>
           <div class="text-caption">
             {{ annotation.most_severe_consequence }}
             <span v-if="annotation.impact">({{ annotation.impact }})</span>
@@ -154,7 +157,7 @@
     <!-- Detailed variant entry (curation console design spec §3.2) -->
     <div>
       <div class="text-subtitle-2 text-medium-emphasis mb-2">
-        {{ editingIndex !== null ? `Edit variant ${editingIndex + 1}` : 'Add variant (detailed)' }}
+        {{ editingIndex !== null ? `Edit variant ${editingPosition}` : 'Add variant (detailed)' }}
       </div>
 
       <v-textarea
@@ -274,6 +277,7 @@
           {{ editingIndex !== null ? 'Save changes' : 'Add variant' }}
         </v-btn>
         <v-btn v-if="editingIndex !== null" variant="text" @click="cancelEdit"> Cancel </v-btn>
+        <v-btn v-else-if="hasEditorChanges" variant="text" @click="cancelEdit"> Clear </v-btn>
       </div>
     </div>
   </div>
@@ -321,17 +325,23 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'update:detectionMethod', 'update:pendingEdit']);
 
-const { annotation, loading, error, annotateVariant, reset } = useVariantAnnotation();
+const { annotation, annotatedNotation, loading, error, annotateVariant, reset } =
+  useVariantAnnotation();
 
 const variantInput = ref('');
+// An annotation describes one notation only; editing the text ends it.
+watch(variantInput, (notation) => {
+  if (notation !== annotatedNotation.value) reset();
+});
 
 /**
  * Extract simplified variant info from interpretations array
- * For display purposes only
+ * For display purposes only. Interpretations without a variant are left out, so
+ * `sourceIndex` (not the position in this list) addresses `modelValue`.
  */
 const variants = computed(() => {
   return (props.modelValue || [])
-    .map((interp) => {
+    .map((interp, sourceIndex) => {
       const genomicInterps = interp.diagnosis?.genomicInterpretations || [];
       if (genomicInterps.length === 0) return null;
 
@@ -341,6 +351,7 @@ const variants = computed(() => {
       if (!descriptor) return null;
 
       return {
+        sourceIndex,
         label: descriptor.label || descriptor.id || 'Unknown variant',
         geneSymbol: descriptor.geneContext?.symbol,
         consequence: descriptor.molecularConsequences?.[0]?.label,
@@ -350,45 +361,27 @@ const variants = computed(() => {
     .filter(Boolean);
 });
 
-/**
- * Annotate variant using VEP
- */
-const annotate = async () => {
-  if (!variantInput.value) return;
-
-  reset();
-
-  try {
-    await annotateVariant(variantInput.value);
-  } catch (err) {
-    // Error handled by composable
-    window.logService.error('Failed to annotate variant', {
-      variant: variantInput.value,
-      error: err.message,
-    });
-  }
+const annotate = () => {
+  if (variantInput.value) void annotateVariant(variantInput.value);
 };
 
 /**
  * Add variant with VEP annotation
  */
 const addAnnotatedVariant = () => {
-  if (!annotation.value || !variantInput.value) return;
+  if (!annotation.value) return;
+  const notation = annotatedNotation.value;
 
-  const interpretation = createInterpretation(
-    variantInput.value,
-    annotation.value.gene_symbol || 'HNF1B',
-    {
-      consequence: annotation.value.most_severe_consequence,
-      consequenceSoId: soIdFor(annotation.value.most_severe_consequence),
-    }
-  );
+  const interpretation = createInterpretation(notation, annotation.value.gene_symbol || 'HNF1B', {
+    consequence: annotation.value.most_severe_consequence,
+    consequenceSoId: soIdFor(annotation.value.most_severe_consequence),
+  });
 
   const updatedInterpretations = [...props.modelValue, interpretation];
   emit('update:modelValue', updatedInterpretations);
 
   window.logService.info('Variant added to phenopacket', {
-    variant: variantInput.value,
+    variant: notation,
     geneSymbol: annotation.value.gene_symbol,
   });
 
@@ -520,6 +513,9 @@ const detailedEditor = ref(createEmptyEditor());
 // null = adding a new variant; otherwise the index into props.modelValue
 // currently being edited.
 const editingIndex = ref(null);
+const editingPosition = computed(
+  () => variants.value.findIndex((variant) => variant.sourceIndex === editingIndex.value) + 1
+);
 
 /**
  * Snapshot of the detailed editor as it was last committed or reset, so
@@ -528,14 +524,18 @@ const editingIndex = ref(null);
  */
 const editorBaseline = ref(JSON.stringify(createEmptyEditor()));
 
+const hasEditorChanges = computed(
+  () => JSON.stringify(detailedEditor.value) !== editorBaseline.value
+);
+
 /**
- * The detailed editor is a sub-form: its contents only reach the phenopacket
- * when "Save variant" is clicked. Without this signal the page-level Save
+ * Both entry paths are sub-forms: their contents only reach the phenopacket
+ * when the variant is added or its changes are saved. Without this signal the page-level Save
  * silently discarded whatever was typed there, which is the one thing a
  * curation tool must never do to a curator's input.
  */
 const hasPendingVariantEdit = computed(
-  () => JSON.stringify(detailedEditor.value) !== editorBaseline.value
+  () => hasEditorChanges.value || !!variantInput.value?.trim()
 );
 
 watch(hasPendingVariantEdit, (value) => emit('update:pendingEdit', value), { immediate: true });
