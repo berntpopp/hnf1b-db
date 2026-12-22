@@ -173,6 +173,7 @@
                 :y="backboneY + 5"
                 text-anchor="middle"
                 class="domain-label"
+                fill="#424242"
               >
                 {{ domain.shortName }}
               </text>
@@ -980,7 +981,6 @@ export default {
 .domain-label {
   font-size: 11px;
   font-weight: 600;
-  fill: #424242; /* on the light domain colours, in both themes */
   pointer-events: none;
 }
 

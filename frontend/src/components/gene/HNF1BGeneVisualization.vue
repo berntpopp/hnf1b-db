@@ -182,6 +182,7 @@
             :y="dynamicSvgHeight - 10"
             text-anchor="middle"
             class="zoom-indicator-label"
+            fill="#FF6F00"
           >
             Zoomed to Exon {{ zoomedExon.number }} ({{ zoomedExon.size }} bp) - Click exon again or
             Reset to zoom out
@@ -372,6 +373,7 @@
                   :y="hnf1bTrackY + exonHeight / 2 + 65"
                   text-anchor="middle"
                   class="indel-label-text"
+                  fill="#9C27B0"
                   font-size="13"
                   font-weight="bold"
                   pointer-events="none"
@@ -389,6 +391,7 @@
                   :y="hnf1bTrackY + exonHeight / 2 + 65"
                   text-anchor="middle"
                   class="indel-label-text"
+                  fill="#9C27B0"
                   font-size="13"
                   font-weight="bold"
                   pointer-events="none"
@@ -450,6 +453,7 @@
                   :y="hnf1bTrackY - exonHeight / 2 - 90"
                   text-anchor="middle"
                   class="variant-label-text"
+                  fill="#9C27B0"
                   font-size="14"
                   font-weight="bold"
                   pointer-events="none"
@@ -532,6 +536,7 @@
                   :y="hnf1bTrackY - exonHeight / 2 - 90"
                   text-anchor="middle"
                   class="variant-label-text"
+                  fill="#9C27B0"
                   font-size="14"
                   font-weight="bold"
                   pointer-events="none"
@@ -1442,7 +1447,6 @@ export default {
 .zoom-indicator-label {
   font-size: 11px;
   font-weight: 600;
-  fill: #ff6f00;
 }
 
 .variant-circle {
@@ -1479,10 +1483,11 @@ export default {
 
 .indel-label-text,
 .variant-label-text {
-  fill: #9c27b0;
   pointer-events: none;
 }
 
+/* Text without a fill attribute is set to currentColor globally, so coloured
+   labels carry one; these rules only lighten them for the dark theme. */
 .v-theme--dark .indel-label-text,
 .v-theme--dark .variant-label-text {
   fill: #ce93d8;
