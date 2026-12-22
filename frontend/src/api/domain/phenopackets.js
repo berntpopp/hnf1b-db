@@ -281,6 +281,10 @@ export const transitionPhenopacket = (id, toState, reason, revision, conditional
     ...transitionConditionalBody(toState, conditional),
   });
 
+/** Abandon the open draft of a published record; the public content stays as it is. */
+export const discardDraft = (id, reason, revision) =>
+  apiClient.post(`/phenopackets/${encodeURIComponent(id)}/discard-draft`, { reason, revision });
+
 /**
  * GET the revision list for a phenopacket (curator/admin only, Wave 7/D.1 §7.1).
  * @param {string} id - Phenopacket ID

@@ -68,4 +68,11 @@ describe('TransitionModal', () => {
     await wrapper.setProps({ modelValue: false });
     expect(wrapper.vm.canConfirm).toBe(false);
   });
+
+  it('explains that a discarded draft leaves the public version as it is', async () => {
+    mountModal({ modelValue: true, toState: 'discard_draft' });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.title).toBe('Discard draft');
+    expect(document.body.textContent).toContain('The published version stays public');
+  });
 });
