@@ -122,6 +122,21 @@ export const DONUT_CATEGORIES = [
 ];
 
 /**
+ * Resolve a category label and aggregation value, which both come from the URL,
+ * to a configured donut aggregation. Anything not listed falls back to the
+ * first entry of its list.
+ *
+ * @param {string} category - Category label
+ * @param {string} aggregation - Aggregation value
+ * @returns {{ category: Object, aggregation: Object }} Entries of DONUT_CATEGORIES
+ */
+export function resolveDonutSelection(category, aggregation) {
+  const cat = DONUT_CATEGORIES.find((c) => c.label === category) ?? DONUT_CATEGORIES[0];
+  const agg = cat.aggregations.find((a) => a.value === aggregation) ?? cat.aggregations[0];
+  return { category: cat, aggregation: agg };
+}
+
+/**
  * Count mode options for variant aggregations.
  */
 export const COUNT_MODE_OPTIONS = [
@@ -225,6 +240,9 @@ export const SURVIVAL_ENDPOINT_OPTIONS = [
   },
 ];
 
+/** Labels that keep their capitals. */
+const ACRONYMS = new Set(['SNV', 'CNV', 'CKD', 'NA']);
+
 /**
  * Format API labels to human-readable display labels.
  * Converts UPPER_SNAKE_CASE to Title Case.
@@ -240,8 +258,57 @@ export function formatLabel(label) {
   if (!label) return 'Unknown';
   return label
     .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .map((word) =>
+      ACRONYMS.has(word) ? word : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+    )
     .join(' ');
+}
+
+/** Chronic kidney disease (HP:0012622), its stages 1-4, and stage 5. */
+const CKD_HPO_IDS = [
+  'HP:0012622',
+  'HP:0012623',
+  'HP:0012624',
+  'HP:0012625',
+  'HP:0012626',
+  'HP:0003774',
+];
+
+/**
+ * @param {Object} feature - Entry of the /aggregate/by-feature response
+ * @returns {boolean} True for chronic kidney disease or one of its stages
+ */
+export function isCkdFeature(feature) {
+  return CKD_HPO_IDS.includes(feature.details?.hpo_id);
+}
+
+/**
+ * Replace the separate CKD terms by one entry with the individual-level counts
+ * of the ckd-summary endpoint. Those counts cannot be derived from the per-term
+ * entries (one person may carry several stages), so without a summary the terms
+ * stay separate.
+ *
+ * @param {Array} features - Entries of the /aggregate/by-feature response
+ * @param {{present: number, absent: number, not_reported: number}|null} ckdSummary
+ * @returns {Array} Entries in the same shape, sorted by present count as before
+ */
+export function combineCkdFeatures(features, ckdSummary) {
+  if (!ckdSummary || !features.some(isCkdFeature)) return features;
+
+  const others = features.filter((feature) => !isCkdFeature(feature));
+  const { present, absent, not_reported: notReported } = ckdSummary;
+  const position = others.findIndex((f) => (f.details?.present_count ?? 0) < present);
+  others.splice(position === -1 ? others.length : position, 0, {
+    label: 'Chronic kidney disease (any stage)',
+    count: present,
+    details: {
+      hpo_id: 'HP:0012622 and stages',
+      present_count: present,
+      absent_count: absent,
+      not_reported_count: notReported,
+    },
+  });
+  return others;
 }
 
 /**

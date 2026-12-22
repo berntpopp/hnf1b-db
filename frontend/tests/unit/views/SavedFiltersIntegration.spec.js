@@ -92,6 +92,9 @@ vi.mock('@/api', () => ({
   getPublicationsTimeline: vi.fn().mockResolvedValue({ data: [] }),
   getSexDistribution: vi.fn().mockResolvedValue({ data: [] }),
   getPhenotypicFeaturesAggregation: vi.fn().mockResolvedValue({ data: [] }),
+  getCkdSummary: vi
+    .fn()
+    .mockResolvedValue({ data: { present: 0, absent: 0, not_reported: 0, total: 0 } }),
   getVariantComparison: vi.fn().mockResolvedValue({ data: {} }),
   getSurvivalCurveData: vi.fn().mockResolvedValue({ data: {} }),
 }));

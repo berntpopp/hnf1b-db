@@ -80,11 +80,18 @@
                       />
                     </v-col>
                   </v-row>
-                  <div ref="donutContainer" class="chart-measure">
+                  <div
+                    ref="donutContainer"
+                    class="chart-measure"
+                    :class="{ 'chart-stale': donut.loading.value && donut.data.value }"
+                  >
                     <DonutChart
-                      :chart-data="chartData"
-                      :color-map="currentColorMap"
-                      :exportable="true"
+                      v-if="!donut.error.value"
+                      :chart-data="donut.data.value ?? {}"
+                      :color-map="donut.data.value?.color_map ?? null"
+                      :chart-name="
+                        donut.data.value ? `Donut chart: ${donut.data.value.title}` : 'Donut chart'
+                      "
                       :width="donutSize.width.value"
                       :height="donutSize.height.value"
                     />
@@ -155,7 +162,8 @@
 
                   <div ref="stackedBarContainer" class="chart-measure chart-scroll">
                     <StackedBarChart
-                      :chart-data="stackedBarChartData"
+                      :chart-data="stackedBar.data.value?.features ?? null"
+                      :ckd-summary="stackedBar.data.value?.ckdSummary ?? null"
                       :display-limit="displayLimitValue"
                       :width="stackedBarSize.width.value"
                       :height="stackedBarSize.height.value"
@@ -211,7 +219,10 @@
                   </v-row>
 
                   <!-- Loading indicator -->
-                  <v-row v-if="comparisonLoading" class="pa-3 tab-loading reveal-delayed">
+                  <v-row
+                    v-if="comparisonRequest.loading.value"
+                    class="pa-3 tab-loading reveal-delayed"
+                  >
                     <v-col cols="12" class="text-center">
                       <v-progress-circular indeterminate color="primary" />
                       <p class="mt-2">Loading comparison data...</p>
@@ -219,10 +230,10 @@
                   </v-row>
 
                   <!-- Error message -->
-                  <v-row v-else-if="comparisonError" class="pa-3">
+                  <v-row v-else-if="comparisonRequest.error.value" class="pa-3">
                     <v-col cols="12">
                       <v-alert type="error" variant="tonal">
-                        {{ comparisonError }}
+                        {{ comparisonErrorText }}
                       </v-alert>
                     </v-col>
                   </v-row>
@@ -235,7 +246,9 @@
                   >
                     <VariantComparisonChart
                       :comparison-data="comparisonData"
-                      :comparison-type="comparison"
+                      :comparison-type="
+                        comparisonData.metadata?.comparison_type ?? comparisonData.requested_type
+                      "
                       :organ-system-filter="organSystem"
                       :width="comparisonSize.width.value"
                       :height="comparisonSize.height.value"
@@ -291,7 +304,10 @@
                   </v-row>
 
                   <!-- Loading indicator -->
-                  <v-row v-if="survivalLoading" class="pa-3 tab-loading reveal-delayed">
+                  <v-row
+                    v-if="survivalRequest.loading.value"
+                    class="pa-3 tab-loading reveal-delayed"
+                  >
                     <v-col cols="12" class="text-center">
                       <v-progress-circular indeterminate color="primary" />
                       <p class="mt-2">Loading survival data...</p>
@@ -299,10 +315,10 @@
                   </v-row>
 
                   <!-- Error message -->
-                  <v-row v-else-if="survivalError" class="pa-3">
+                  <v-row v-else-if="survivalRequest.error.value" class="pa-3">
                     <v-col cols="12">
                       <v-alert type="error" variant="tonal">
-                        {{ survivalError }}
+                        {{ survivalErrorText }}
                       </v-alert>
                     </v-col>
                   </v-row>
@@ -342,7 +358,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick } from 'vue';
 import DonutChart from '@/components/analyses/DonutChart.vue';
 import StackedBarChart from '@/components/analyses/StackedBarChart.vue';
 import PublicationsTimelineChart from '@/components/analyses/PublicationsTimelineChart.vue';
@@ -352,6 +368,8 @@ import DNADistanceAnalysis from '@/components/analyses/DNADistanceAnalysis.vue';
 import SurvivalDataPanels from '@/components/analyses/SurvivalDataPanels.vue';
 import SavedFiltersMenu from '@/components/common/SavedFiltersMenu.vue';
 import * as API from '@/api';
+import { useKeyedRequest } from '@/composables/useKeyedRequest';
+import { formatErrorDetail } from '@/utils/apiError';
 import { useUrlState } from '@/composables/useUrlState';
 import { useResponsiveChartWidth } from '@/composables/useResponsiveChartWidth';
 import {
@@ -368,8 +386,10 @@ import {
   ORGAN_SYSTEM_OPTIONS,
   SURVIVAL_COMPARISON_TYPES,
   SURVIVAL_ENDPOINT_OPTIONS,
-  formatLabel as formatLabelUtil,
+  formatLabel,
   calculateStackedBarStats,
+  combineCkdFeatures,
+  resolveDonutSelection,
 } from '@/utils/aggregationConfig';
 
 // URL State Schema - defines all URL-synced parameters with their defaults
@@ -391,6 +411,16 @@ const URL_STATE_DEFAULTS = {
   // Survival options
   survivalComparison: 'variant_type',
   survivalEndpoint: 'ckd_stage_3_plus',
+};
+
+// The only API calls the `aggregation` URL parameter can select.
+const DONUT_LOADERS = {
+  getSexDistribution: () => API.getSexDistribution(),
+  getAgeOfOnsetAggregation: () => API.getAgeOfOnsetAggregation(),
+  getKidneyStages: () => API.getKidneyStages(),
+  getVariantPathogenicity: (params) => API.getVariantPathogenicity(params),
+  getVariantTypes: (params) => API.getVariantTypes(params),
+  getPublicationTypes: () => API.getPublicationTypes(),
 };
 
 // Define which parameters belong to which tab (for cleanup on tab switch)
@@ -552,17 +582,60 @@ const organSystemOptions = ORGAN_SYSTEM_OPTIONS;
 const survivalComparisonTypes = SURVIVAL_COMPARISON_TYPES;
 const survivalEndpointOptions = SURVIVAL_ENDPOINT_OPTIONS;
 
-// Reactive data
-const pageError = ref(null);
-const chartData = ref({});
-// null until loaded: the chart reserves its box instead of saying "No data".
-const stackedBarChartData = ref(null);
-const comparisonData = ref(null);
-const comparisonLoading = ref(false);
-const comparisonError = ref(null);
-const survivalData = ref(null);
-const survivalLoading = ref(false);
-const survivalError = ref(null);
+// Requests. Each one follows its own parameters while its tab is open; see
+// useKeyedRequest for how stale responses and hidden tabs are handled.
+const isTab = (slug) => computed(() => getTabSlug(activeTabLabel.value) === slug);
+
+const donutSelection = computed(() => resolveDonutSelection(category.value, aggregation.value));
+
+const donut = useKeyedRequest({
+  key: computed(() => {
+    const agg = donutSelection.value.aggregation;
+    return `${agg.value}|${agg.supportsCountMode ? countMode.value : ''}`;
+  }),
+  active: isTab('donut'),
+  load: loadDonut,
+});
+
+// Data is null until loaded: the chart reserves its box instead of saying "No data".
+const stackedBar = useKeyedRequest({
+  key: ref('all'),
+  active: isTab('stacked-bar'),
+  load: loadStackedBar,
+});
+
+const comparisonRequest = useKeyedRequest({
+  key: computed(() => `${comparison.value}|${sortBy.value}`),
+  active: isTab('variant-comparison'),
+  load: loadComparison,
+});
+const comparisonData = comparisonRequest.data;
+const comparisonErrorText = computed(() =>
+  errorText(comparisonRequest.error.value, 'Failed to load comparison data. Please try again.')
+);
+
+const survivalRequest = useKeyedRequest({
+  key: computed(() => `${survivalComparison.value}|${survivalEndpoint.value}`),
+  active: isTab('survival'),
+  load: loadSurvival,
+});
+const survivalData = survivalRequest.data;
+const survivalErrorText = computed(() =>
+  errorText(survivalRequest.error.value, 'Failed to load survival data. Please try again.')
+);
+
+// Banner for the open tab only: a failed background preload is retried when its
+// tab is opened, and the banner goes away once a request succeeds.
+const pageError = computed(() => {
+  const sources = {
+    donut: ['Aggregation chart data', donut],
+    'stacked-bar': ['Phenotypic features data', stackedBar],
+    'variant-comparison': ['Variant comparison data', comparisonRequest],
+    survival: ['Survival data', survivalRequest],
+  };
+  const [label, request] = sources[getTabSlug(activeTabLabel.value)] ?? [];
+  return request?.error.value ? `${label} unavailable: ${request.error.value.message}` : null;
+});
 
 // Responsive chart sizing. Each chart sits in a measured container so its D3
 // SVG fills the available width on mobile and is capped on desktop. The width
@@ -598,234 +671,129 @@ const survivalSize = useResponsiveChartWidth(survivalContainer, {
 });
 
 // Computed properties
-const selectedAggregations = computed(() => {
-  const cat = donutCategories.find((c) => c.label === category.value);
-  return cat ? cat.aggregations : [];
-});
+const selectedAggregations = computed(() => donutSelection.value.category.aggregations);
 
-const isVariantAggregation = computed(() => {
-  const cat = donutCategories.find((c) => c.label === category.value);
-  const agg = cat?.aggregations.find((a) => a.value === aggregation.value);
-  return agg?.supportsCountMode || false;
-});
+const isVariantAggregation = computed(
+  () => donutSelection.value.aggregation.supportsCountMode ?? false
+);
 
-const currentColorMap = computed(() => {
-  return AGGREGATION_COLOR_MAPS[aggregation.value] || null;
-});
+// Same rows as the chart, so "Most Common" can name the combined CKD bar.
+const stackedBarFeatures = computed(() =>
+  combineCkdFeatures(
+    stackedBar.data.value?.features ?? [],
+    stackedBar.data.value?.ckdSummary ?? null
+  )
+);
 
 const displayLimitOptions = computed(() => {
-  const totalFeatures = stackedBarChartData.value?.length ?? 0;
+  const totalFeatures = stackedBarFeatures.value.length;
   return DISPLAY_LIMIT_OPTIONS.filter((option) => {
     if (option.threshold === 0) return true;
     return totalFeatures > option.threshold;
   });
 });
 
-const stackedBarStats = computed(() => {
-  return calculateStackedBarStats(stackedBarChartData.value || []);
-});
+const stackedBarStats = computed(() => calculateStackedBarStats(stackedBarFeatures.value));
 
-// Methods
-function formatLabel(label) {
-  return formatLabelUtil(label);
+// Loaders
+function errorText(error, fallback) {
+  return formatErrorDetail(error?.response?.data?.detail) || fallback;
 }
 
-function fetchStackedBarData() {
-  window.logService.debug('Fetching stacked bar chart data');
-
-  API.getPhenotypicFeaturesAggregation()
-    .then((response) => {
-      window.logService.info('Stacked bar chart data loaded', {
-        count: response.data?.length,
-      });
-      stackedBarChartData.value = response.data || [];
-    })
-    .catch((error) => {
-      window.logService.error('Error fetching stacked bar chart data', {
-        error: error.message,
-      });
-      pageError.value = `Phenotypic features data unavailable: ${error.message}`;
-    });
-}
-
-function fetchAggregationData() {
-  const cat = donutCategories.find((c) => c.label === category.value);
-  const agg = cat?.aggregations.find((a) => a.value === aggregation.value);
-  const funcName = aggregation.value;
-  const params = { ...(agg?.params || {}) };
-
-  if (agg?.supportsCountMode) {
-    params.count_mode = countMode.value;
-  }
-
-  window.logService.debug('Fetching aggregation data', {
-    category: category.value,
-    aggregation: agg?.label,
-    funcName: funcName,
-    params: params,
-    supportsCountMode: agg?.supportsCountMode || false,
-  });
-
-  if (API[funcName] && typeof API[funcName] === 'function') {
-    API[funcName](params)
-      .then((response) => {
-        window.logService.info('Donut chart data loaded', {
-          aggregation: agg?.title,
-          count: response.data?.length,
-        });
-
-        window.logService.debug('Transforming aggregation data for chart', {
-          rawDataCount: response.data?.length || 0,
-          totalCount: response.data?.reduce((sum, item) => sum + item.count, 0) || 0,
-          hasLimit: !!params.limit,
-          limit: params.limit,
-        });
-
-        let data = response.data || [];
-        const totalCount = data.reduce((sum, item) => sum + item.count, 0);
-
-        let groupedCounts;
-
-        if (params.limit && data.length > params.limit) {
-          const topItems = data.slice(0, params.limit);
-          const remainingItems = data.slice(params.limit);
-          const othersCount = remainingItems.reduce((sum, item) => sum + item.count, 0);
-
-          window.logService.debug('Applied client-side limit to data', {
-            originalCount: data.length,
-            limitedCount: topItems.length,
-            othersCount: othersCount,
-          });
-
-          groupedCounts = topItems.map((item) => ({
-            _id: formatLabel(item.label),
-            count: item.count || 0,
-          }));
-
-          if (othersCount > 0) {
-            groupedCounts.push({
-              _id: 'Others',
-              count: othersCount,
-            });
-          }
-        } else {
-          groupedCounts = data.map((item) => ({
-            _id: formatLabel(item.label),
-            count: item.count || 0,
-          }));
-        }
-
-        chartData.value = {
-          total_count: totalCount,
-          grouped_counts: groupedCounts,
-        };
-      })
-      .catch((error) => {
-        window.logService.error('Error fetching donut chart data', {
-          error: error.message,
-        });
-        pageError.value = `Aggregation chart data unavailable: ${error.message}`;
-      });
-  } else {
-    window.logService.error('API function not found', { funcName });
-  }
-}
-
-// quiet: background preload, so a failure stays on its own tab, not the page banner.
-async function fetchComparisonData({ quiet = false } = {}) {
-  comparisonLoading.value = true;
-  comparisonError.value = null;
-
-  window.logService.debug('Fetching variant comparison data', {
-    comparisonType: comparison.value,
-    sortBy: sortBy.value,
-  });
-
+async function loadDonut() {
+  const { aggregation: agg } = donutSelection.value;
+  const params = agg.supportsCountMode ? { count_mode: countMode.value } : {};
   try {
-    const response = await API.compareVariantTypes({
-      comparison: comparison.value,
+    const { data } = await DONUT_LOADERS[agg.value](params);
+    const items = data ?? [];
+    const colors = AGGREGATION_COLOR_MAPS[agg.value];
+    return {
+      title: agg.label,
+      // Keyed like the slices, which show formatted labels.
+      color_map: colors
+        ? Object.fromEntries(Object.entries(colors).map(([k, color]) => [formatLabel(k), color]))
+        : null,
+      total_count: items.reduce((sum, item) => sum + (item.count ?? 0), 0),
+      grouped_counts: items.map((item) => ({
+        _id: formatLabel(item.label),
+        count: item.count ?? 0,
+      })),
+    };
+  } catch (error) {
+    window.logService.error('Error fetching donut chart data', { error: error.message });
+    throw error;
+  }
+}
+
+async function loadStackedBar() {
+  const [features, ckdSummary] = await Promise.all([loadFeatures(), loadCkdSummary()]);
+  return { features, ckdSummary };
+}
+
+async function loadFeatures() {
+  try {
+    return (await API.getPhenotypicFeaturesAggregation()).data ?? [];
+  } catch (error) {
+    window.logService.error('Error fetching stacked bar chart data', { error: error.message });
+    throw error;
+  }
+}
+
+/** Null on failure: the chart then shows the CKD terms separately and says so. */
+async function loadCkdSummary() {
+  try {
+    const { data } = await API.getCkdSummary();
+    const complete = ['present', 'absent', 'not_reported'].every((k) =>
+      Number.isInteger(data?.[k])
+    );
+    return complete ? data : null;
+  } catch (error) {
+    window.logService.warn('CKD summary unavailable', { error: error.message });
+    return null;
+  }
+}
+
+async function loadComparison() {
+  const requestedType = comparison.value;
+  try {
+    const { data } = await API.compareVariantTypes({
+      comparison: requestedType,
       limit: 100,
       min_prevalence: 0,
       sort_by: sortBy.value,
     });
-
-    comparisonData.value = response.data;
-
-    window.logService.info('Variant comparison data loaded', {
-      groupNames: `${response.data.group1_name} vs ${response.data.group2_name}`,
-      group1Count: response.data.group1_count,
-      group2Count: response.data.group2_count,
-      phenotypesCount: response.data.phenotypes?.length || 0,
-      significantCount: response.data.metadata?.significant_count || 0,
-    });
+    // Bar labels depend on the comparison, so keep it with its data.
+    return { ...data, requested_type: requestedType };
   } catch (error) {
-    window.logService.error('Error fetching variant comparison data', {
-      error: error.message,
-    });
-    comparisonError.value =
-      error.response?.data?.detail || 'Failed to load comparison data. Please try again.';
-    if (!quiet) pageError.value = `Variant comparison data unavailable: ${error.message}`;
-  } finally {
-    comparisonLoading.value = false;
+    window.logService.error('Error fetching variant comparison data', { error: error.message });
+    throw error;
   }
 }
 
-// quiet: background preload, so a failure stays on its own tab, not the page banner.
-async function fetchSurvivalData({ quiet = false } = {}) {
-  survivalLoading.value = true;
-  survivalError.value = null;
-
-  window.logService.debug('Fetching survival data', {
-    comparison: survivalComparison.value,
-    endpoint: survivalEndpoint.value,
-  });
-
+async function loadSurvival() {
   try {
-    const response = await API.getSurvivalData({
+    const { data } = await API.getSurvivalData({
       comparison: survivalComparison.value,
       endpoint: survivalEndpoint.value,
     });
-
-    survivalData.value = response.data;
-
-    window.logService.info('Survival data loaded', {
-      comparisonType: response.data.comparison_type,
-      endpoint: response.data.endpoint,
-      groupsCount: response.data.groups?.length || 0,
-      statisticalTestsCount: response.data.statistical_tests?.length || 0,
-    });
+    return data;
   } catch (error) {
-    window.logService.error('Error fetching survival data', {
-      error: error.message,
-    });
-    survivalError.value =
-      error.response?.data?.detail || 'Failed to load survival data. Please try again.';
-    if (!quiet) pageError.value = `Survival data unavailable: ${error.message}`;
-  } finally {
-    survivalLoading.value = false;
+    window.logService.error('Error fetching survival data', { error: error.message });
+    throw error;
   }
 }
 
 // Watchers
-watch(aggregation, () => {
-  fetchAggregationData();
-});
 
-watch(category, () => {
-  const aggregations = selectedAggregations.value;
-  if (aggregations.length > 0 && !aggregations.find((a) => a.value === aggregation.value)) {
-    aggregation.value = aggregations[0].value;
-  }
-  fetchAggregationData();
-});
-
-watch(countMode, () => {
-  fetchAggregationData();
-});
-
-watch(displayLimit, () => {
-  // Stacked bar uses displayLimit reactively via prop, no need to refetch
-});
+// Keep the selectors and the URL on a combination that exists.
+watch(
+  donutSelection,
+  ({ category: cat, aggregation: agg }) => {
+    category.value = cat.label;
+    aggregation.value = agg.value;
+  },
+  { immediate: true }
+);
 
 watch(tab, (newTab, oldTab) => {
   // Reset parameters from other tabs to their defaults
@@ -855,14 +823,6 @@ watch(tab, (newTab, oldTab) => {
     });
   }
 
-  // Auto-fetch data when switching to specific tabs
-  if (newTab === 'variant-comparison' && !comparisonData.value) {
-    fetchComparisonData();
-  }
-  if (newTab === 'survival' && !survivalData.value) {
-    fetchSurvivalData();
-  }
-
   // A chart inside an inactive v-tabs-window-item measures 0 (display:none).
   // When its tab becomes visible, re-measure so the SVG gets the real width.
   remeasureActiveChart(newTab);
@@ -890,35 +850,19 @@ function remeasureActiveChart(slug) {
   });
 }
 
-watch([comparison, sortBy], () => {
-  if (tab.value === 'variant-comparison') {
-    fetchComparisonData();
-  }
-});
-
-watch([survivalComparison, survivalEndpoint], () => {
-  if (tab.value === 'survival') {
-    fetchSurvivalData();
-  }
-});
-
 // Lifecycle
-onMounted(() => {
-  fetchAggregationData();
-  fetchStackedBarData();
+let unmounted = false;
+onBeforeUnmount(() => {
+  unmounted = true;
+});
 
-  // If starting on a tab that needs data, fetch it
-  if (tab.value === 'variant-comparison') {
-    fetchComparisonData();
-  }
-  if (tab.value === 'survival') {
-    fetchSurvivalData();
-  }
+onMounted(() => {
   // Load the other API-backed tabs once idle, so switching to them is instant.
   const whenIdle = window.requestIdleCallback || ((cb) => setTimeout(cb, 1000));
   whenIdle(() => {
-    if (!comparisonData.value && !comparisonLoading.value) fetchComparisonData({ quiet: true });
-    if (!survivalData.value && !survivalLoading.value) fetchSurvivalData({ quiet: true });
+    [donut, stackedBar, comparisonRequest, survivalRequest].forEach((request) => {
+      if (!unmounted) request.ensure();
+    });
   });
 
   // Measure the chart for whichever tab we land on (deep-link / refresh) so it
@@ -942,6 +886,11 @@ onMounted(() => {
   width: 100%;
   max-width: 100%;
   overflow-x: hidden;
+}
+
+/* Still showing the previous selection while the new one loads. */
+.chart-stale {
+  opacity: 0.5;
 }
 
 /* Dense charts keep a readable size on phones and scroll sideways instead of
