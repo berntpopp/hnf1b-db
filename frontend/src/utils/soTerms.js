@@ -58,9 +58,7 @@ export const soIdFor = (consequence) => SO_TERMS[consequence];
  * `df['VariantType'].value_counts()` = Deletion 431, SNV 341, indel 131,
  * Duplication 36 -- exactly these four, nothing else.
  *
- * ids/labels match the historical migration mapping
- * (`backend/migration/phenopackets/extractors.py::_add_molecular_consequence`)
- * so a curator's selection lines up with what the 908 already-migrated
+ * ids/labels match the historical migration mapping so a curator's selection lines up with what the 908 already-migrated
  * records store on `molecularConsequences` for the same variant types. Note
  * SO:1000032's current formal SO name is "delins" (renamed from "indel" in
  * 2019, see `backend/app/ontology/data/ontology_snapshot.json`) -- the label

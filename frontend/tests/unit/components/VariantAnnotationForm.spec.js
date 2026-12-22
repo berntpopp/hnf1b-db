@@ -240,6 +240,7 @@ describe('VariantAnnotationForm — detailed variant entry (Task 5)', () => {
     expect(emitted).toBeTruthy();
     const interp = emitted[emitted.length - 1][0][0];
 
+    expect(descriptorOf(interp).geneContext).toEqual({ valueId: 'HGNC:11630', symbol: 'HNF1B' });
     expect(descriptorOf(interp).description).toBe(raw);
     // Not a "trimmed equals trimmed" comparison: identical, character for character.
     expect(descriptorOf(interp).description).not.toBe(raw.trim());
@@ -562,6 +563,11 @@ describe('VariantAnnotationForm — detailed variant entry (Task 5)', () => {
 
     expect(descriptorOf(afterEdit[0]).label).toBe('chr17-36459258-A-G');
     expect(descriptorOf(afterEdit[0]).xrefs).toEqual(['dbVar:nssv1184554']);
+    // Earlier versions stored HNF4A's id here; an edit corrects it.
+    expect(descriptorOf(afterEdit[0]).geneContext).toEqual({
+      valueId: 'HGNC:11630',
+      symbol: 'HNF1B',
+    });
     // The quick-add's own vcf expression must survive the edit untouched.
     expect(descriptorOf(afterEdit[0]).expressions).toContainEqual({
       syntax: 'vcf',

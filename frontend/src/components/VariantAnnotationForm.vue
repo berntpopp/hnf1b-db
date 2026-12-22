@@ -334,6 +334,8 @@ watch(variantInput, (notation) => {
   if (notation !== annotatedNotation.value) reset();
 });
 
+const HNF1B_GENE = Object.freeze({ valueId: 'HGNC:11630', symbol: 'HNF1B' });
+
 /**
  * Extract simplified variant info from interpretations array
  * For display purposes only. Interpretations without a variant are left out, so
@@ -464,10 +466,8 @@ const createInterpretation = (variantNotation, geneSymbol, annotationData = {}) 
   const variationDescriptor = {
     id: `var:${variantNotation}`,
     label: variantNotation,
-    geneContext: {
-      valueId: geneSymbol === 'HNF1B' ? 'HGNC:5024' : '',
-      symbol: geneSymbol,
-    },
+    geneContext:
+      geneSymbol === HNF1B_GENE.symbol ? { ...HNF1B_GENE } : { valueId: '', symbol: geneSymbol },
     moleculeContext: inferMoleculeContext(variantNotation),
     expressions: [{ syntax: inferExpressionSyntax(variantNotation), value: variantNotation }],
   };
@@ -617,7 +617,10 @@ function buildVariationDescriptor(editor, existingDescriptor) {
     descriptor.description = editor.variantReported;
   }
 
-  descriptor.geneContext = descriptor.geneContext || { valueId: 'HGNC:5024', symbol: 'HNF1B' };
+  // Also corrects variants this form once stored under HNF4A's id (HGNC:5024).
+  if (!descriptor.geneContext || descriptor.geneContext.symbol === HNF1B_GENE.symbol) {
+    descriptor.geneContext = { ...descriptor.geneContext, ...HNF1B_GENE };
+  }
   descriptor.moleculeContext =
     descriptor.moleculeContext ||
     inferMoleculeContext(editor.hg38 || editor.hg19 || editor.varsome || '');
