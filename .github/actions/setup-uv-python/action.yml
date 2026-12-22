@@ -1,16 +1,13 @@
 name: Setup uv + Python
 description: >-
-  Install uv with caching, pin Python, and run uv sync for a given working
-  directory and dependency groups. Reused by the backend, mcp, and e2e jobs.
+  Install uv with caching and run uv sync for a given working directory and
+  dependency groups, with the Python that directory's .python-version names.
+  Reused by the backend, mcp, and e2e jobs.
 
 inputs:
   working-directory:
     description: Directory containing pyproject.toml / uv.lock
     required: true
-  python-version:
-    description: Python version to pin
-    required: false
-    default: '3.12'
   groups:
     description: Space-separated dependency groups passed as repeated --group flags
     required: false
@@ -30,7 +27,7 @@ runs:
     - name: Set up Python
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
       with:
-        python-version: ${{ inputs.python-version }}
+        python-version-file: ${{ inputs.working-directory }}/.python-version
 
     - name: uv sync
       shell: bash

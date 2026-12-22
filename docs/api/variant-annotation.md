@@ -8,7 +8,7 @@ The Variant Annotation API provides comprehensive genetic variant validation, an
 
 **Supported Variant Notations:**
 - **HGVS** (Human Genome Variation Society): `NM_000458.4:c.544+1G>A`, `ENST00000366667.8:c.544+1G>A`
-- **VCF** (Variant Call Format): `17-36459258-A-G`, `chr17-36459258-A-G`
+- **VCF** (Variant Call Format): `17-37739439-C-T`, `chr17-37739439-C-T`
 - **rsID** (dbSNP reference SNP ID): `rs56116432`
 
 **Key Features:**
@@ -24,7 +24,8 @@ The Variant Annotation API provides comprehensive genetic variant validation, an
 
 ## Authentication
 
-All endpoints require JWT authentication via Bearer token.
+The variant endpoints are public. The `Authorization` header in the examples is
+optional; send it if you have an account.
 
 **Request Header:**
 ```http
@@ -103,9 +104,9 @@ Validates a variant notation and suggests corrections if invalid.
 | Input Format | Detected As | Example |
 |--------------|-------------|---------|
 | HGVS (transcript) | `hgvs` | `NM_000458.4:c.544+1G>A` |
-| HGVS (genomic) | `hgvs` | `NC_000017.11:g.36459258A>G` |
-| VCF | `vcf` | `17-36459258-A-G` |
-| VCF (chr prefix) | `vcf` | `chr17-36459258-A-G` |
+| HGVS (genomic) | `hgvs` | `NC_000017.11:g.37739439C>T` |
+| VCF | `vcf` | `17-37739439-C-T` |
+| VCF (chr prefix) | `vcf` | `chr17-37739439-C-T` |
 | rsID | `rsid` | `rs56116432` |
 
 **Example Requests:**
@@ -121,7 +122,7 @@ curl -X POST http://localhost:8000/api/v2/variants/validate \
 curl -X POST http://localhost:8000/api/v2/variants/validate \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G"}'
+  -d '{"variant": "17-37739439-C-T"}'
 
 # Valid rsID
 curl -X POST http://localhost:8000/api/v2/variants/validate \
@@ -142,13 +143,13 @@ curl -X POST http://localhost:8000/api/v2/variants/validate \
 - Must include transcript ID: `NM_*`, `ENST*`, `NC_*`
 - Must have `:` separator between transcript and variant
 - Coding variants use `c.` prefix: `c.544+1G>A`
-- Genomic variants use `g.` prefix: `g.36459258A>G`
+- Genomic variants use `g.` prefix: `g.37739439C>T`
 - Protein variants use `p.` prefix: `p.Arg182Trp`
 
 **VCF Format:**
 - Must have 4 parts: `chrom-position-ref-alt`
 - Chromosome can have `chr` prefix: `chr17` or `17`
-- Position must be integer: `36459258`
+- Position must be integer: `37739439`
 - Ref and Alt must be DNA bases: `A`, `G`, `C`, `T`
 
 **rsID Format:**
@@ -182,9 +183,9 @@ Retrieves comprehensive annotations from Ensembl VEP.
   "annotation": {
     "assembly_name": "GRCh38",
     "seq_region_name": "17",
-    "start": 36459258,
-    "end": 36459258,
-    "allele_string": "A/G",
+    "start": 37739439,
+    "end": 37739439,
+    "allele_string": "C/T",
     "strand": 1,
     "id": "rs56116432",
     "most_severe_consequence": "splice_donor_variant",
@@ -282,7 +283,7 @@ curl -X POST http://localhost:8000/api/v2/variants/annotate \
 curl -X POST http://localhost:8000/api/v2/variants/annotate \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G"}'
+  -d '{"variant": "17-37739439-C-T"}'
 
 # Annotate rsID
 curl -X POST http://localhost:8000/api/v2/variants/annotate \
@@ -318,7 +319,7 @@ Converts variant between different notation formats.
   "input": "rs56116432",
   "recoding": {
     "id": ["rs56116432"],
-    "hgvsg": ["NC_000017.11:g.36459258A>G"],
+    "hgvsg": ["NC_000017.11:g.37739439C>T"],
     "hgvsc": [
       "ENST00000366667.8:c.544+1G>A",
       "NM_000458.4:c.544+1G>A"
@@ -326,11 +327,11 @@ Converts variant between different notation formats.
     "hgvsp": [],
     "spdi": {
       "seq_id": "NC_000017.11",
-      "position": 36459257,
-      "deleted_sequence": "A",
-      "inserted_sequence": "G"
+      "position": 37739438,
+      "deleted_sequence": "C",
+      "inserted_sequence": "T"
     },
-    "vcf_string": "17:36459258-36459258:A:G"
+    "vcf_string": "17:37739439-37739439:C:T"
   }
 }
 ```
@@ -360,9 +361,9 @@ SPDI (Sequence Position Deletion Insertion) is an unambiguous variant representa
 ```json
 {
   "seq_id": "NC_000017.11",        // RefSeq sequence ID
-  "position": 36459257,             // 0-based position
-  "deleted_sequence": "A",          // Reference allele
-  "inserted_sequence": "G"          // Alternate allele
+  "position": 37739438,             // 0-based position
+  "deleted_sequence": "C",          // Reference allele
+  "inserted_sequence": "T"          // Alternate allele
 }
 ```
 
@@ -385,7 +386,7 @@ curl -X POST http://localhost:8000/api/v2/variants/recode \
 curl -X POST http://localhost:8000/api/v2/variants/recode \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G", "target_format": "hgvs"}'
+  -d '{"variant": "17-37739439-C-T", "target_format": "hgvs"}'
 ```
 
 **Conversion Examples:**
@@ -394,7 +395,7 @@ curl -X POST http://localhost:8000/api/v2/variants/recode \
 |--------------|---------------|----------------|
 | rsID | `rs56116432` | HGVS, VCF, SPDI |
 | HGVS | `NM_000458.4:c.544+1G>A` | rsID, VCF, SPDI |
-| VCF | `17-36459258-A-G` | rsID, HGVS, SPDI |
+| VCF | `17-37739439-C-T` | rsID, HGVS, SPDI |
 
 ---
 
@@ -426,9 +427,9 @@ Provides helpful suggestions for fixing invalid variant notations.
 |-------|---------------|------------|
 | Missing colon | `NM_000458.4c.544G>A` | Add `:` after transcript ID |
 | Missing dot in protein | `p.Arg182Trp` needs `p.` | Use `p.Arg182Trp` format |
-| Wrong separator | `17:36459258:A:G` | Use `-` for VCF: `17-36459258-A-G` |
-| Missing chr prefix | `17-36459258-A-G` | Optionally add `chr`: `chr17-36459258-A-G` |
-| Invalid bases | `17-36459258-X-Y` | Use valid DNA bases (A, C, G, T) |
+| Wrong separator | `17:37739439:C:T` | Use `-` for VCF: `17-37739439-C-T` |
+| Missing chr prefix | `17-37739439-C-T` | Optionally add `chr`: `chr17-37739439-C-T` |
+| Invalid bases | `17-37739439-X-Y` | Use valid DNA bases (A, C, G, T) |
 
 **Example Requests:**
 
@@ -438,7 +439,7 @@ curl -X GET http://localhost:8000/api/v2/variants/suggest/NM_000458.4c.544+1G>A 
   -H "Authorization: Bearer $TOKEN"
 
 # Get suggestions for wrong separator
-curl -X GET http://localhost:8000/api/v2/variants/suggest/17:36459258:A:G \
+curl -X GET http://localhost:8000/api/v2/variants/suggest/17:37739439:C:T \
   -H "Authorization: Bearer $TOKEN"
 
 # Get suggestions for incomplete notation
@@ -635,8 +636,8 @@ curl -X POST http://localhost:8000/api/v2/variants/recode \
 
 # Response includes:
 # - hgvsc: ["NM_000458.4:c.544+1G>A", ...]
-# - hgvsg: ["NC_000017.11:g.36459258A>G"]
-# - vcf_string: "17:36459258-36459258:A:G"
+# - hgvsg: ["NC_000017.11:g.37739439C>T"]
+# - vcf_string: "17:37739439-37739439:C:T"
 
 # Step 2: Use HGVS notation for annotation
 curl -X POST http://localhost:8000/api/v2/variants/annotate \
@@ -895,6 +896,6 @@ uv run pytest tests/test_variant_validator_api_integration.py -v
 ## Support
 
 For issues or questions:
-- **GitHub Issues:** [hnf1b-db/issues](https://github.com/yourusername/hnf1b-db/issues)
+- **GitHub Issues:** [hnf1b-db/issues](https://github.com/berntpopp/hnf1b-db/issues)
 - **API Version:** v2 (current)
 - **Last Updated:** 2025-01-15

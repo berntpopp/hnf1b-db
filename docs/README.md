@@ -32,6 +32,12 @@ implementation plans, and historical working notes live under
 ### [references/](references/)
 - External data source references and supporting material.
 
+### [curation-review-workflow.md](curation-review-workflow.md)
+- How a record goes from draft to published, with an independent reviewer.
+
+### [ontology-defect-report-2026-07-30.md](ontology-defect-report-2026-07-30.md)
+- Evidence for the ontology corrections; migrations and tests refer to it.
+
 ### [COLOR_STYLE_GUIDE.md](COLOR_STYLE_GUIDE.md)
 - Current UI color and styling reference for the frontend.
 

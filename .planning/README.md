@@ -10,6 +10,9 @@ durable reference documentation only.
 - `plans/` — active execution plans and implementation guides
 - `roadmaps/` — active multi-phase strategy documents
 - `reviews/` — active assessments and review documents
+- `reports/` — findings of individual review lanes that a review in `reviews/` refers to
+- `research/` — background research for a spec
+- `evidence/` — screenshots that a report or review relies on; no raw tool output
 - `tracking/` — active issue or milestone tracking material
 - `archive/specs/` — completed or superseded specs
 - `archive/plans/` — completed or superseded implementation plans
@@ -42,5 +45,6 @@ durable reference documentation only.
 ## Current Notes
 
 - The April 10 roadmap and the April 12-17 implementation specs/plans were implemented or superseded and have been archived.
+- The plans and specs formerly under `docs/superpowers/` shipped and are in `archive/plans/` and `archive/specs/`.
 - The former `codebase/*.md` snapshots were archived as GSD-era planning material.
 - The MCP server launch, 9/10 remediation, and 10/10 QA follow-up planning artifacts are complete as of PR #335 and have been archived.

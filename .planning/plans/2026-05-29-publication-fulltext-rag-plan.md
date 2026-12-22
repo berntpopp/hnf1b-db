@@ -1,6 +1,6 @@
 # Publication Full-Text RAG — Implementation Plan
 
-Derived from `docs/superpowers/specs/2026-05-29-publication-fulltext-rag-design.md`.
+Derived from `.planning/archive/specs/2026-05-29-publication-fulltext-rag-design.md`.
 Branch: `feat/publication-fulltext-rag`. Single PR. Autonomous execution.
 
 ## Ground-truth facts (verified against the repo, 2026-05-29)

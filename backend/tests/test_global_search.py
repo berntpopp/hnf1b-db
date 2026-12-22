@@ -67,6 +67,8 @@ async def search_test_data(db_session: AsyncSession, admin_user):
                         {
                             "variantInterpretation": {
                                 "variationDescriptor": {
+                                    # Variants without an id are not indexed.
+                                    "id": "var:SEARCHGENE:c.100A>G",
                                     "label": "SEARCHGENE:c.100A>G",
                                     "geneContext": {"symbol": "SEARCHGENE"},
                                     "moleculeContext": "transcript",
@@ -193,9 +195,8 @@ class TestGlobalSearchRepository:
         # Search for SEARCHGENE with Variant type filter (from fixture data)
         results = await repo.search("SEARCHGENE", type_filter="Variant", limit=10)
 
-        # Should find the variant from fixture
-        if results:
-            assert all(r["type"] == "Variant" for r in results)
+        assert results, "the fixture's variant should be found"
+        assert all(r["type"] == "Variant" for r in results)
 
     @pytest.mark.asyncio
     async def test_search_pagination(self, db_session: AsyncSession, search_test_data):
@@ -207,9 +208,9 @@ class TestGlobalSearchRepository:
         # Get second page
         page2 = await repo.search("SEARCHGENE", limit=1, offset=1)
 
-        # If there are multiple results, pages should differ
-        if len(page1) > 0 and len(page2) > 0:
-            assert page1[0]["id"] != page2[0]["id"]
+        # The fixture's variant and publication both match
+        assert len(page1) == len(page2) == 1
+        assert page1[0]["id"] != page2[0]["id"]
 
     @pytest.mark.asyncio
     async def test_search_empty_query(self, db_session: AsyncSession):
@@ -528,9 +529,8 @@ class TestGlobalSearchService:
 
         response = await service.search("SEARCHGENE", pagination, type_filter="Variant")
 
-        # All results should be of type Variant (from fixture data)
-        if response.results:
-            assert all(r.type == "Variant" for r in response.results)
+        assert response.results, "the fixture's variant should be found"
+        assert all(r.type == "Variant" for r in response.results)
 
     @pytest.mark.asyncio
     async def test_autocomplete_min_length(self, db_session: AsyncSession):

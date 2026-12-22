@@ -48,7 +48,8 @@ This guide is designed for:
 
 **1. Access to HNF1B Database**
 - API endpoint URL (e.g., `http://localhost:8000/api/v2`)
-- User account with authentication
+- No account is needed for the variant endpoints; the `Authorization` header in the
+  examples below is optional
 
 **2. Authentication Token**
 ```bash
@@ -68,7 +69,7 @@ The API accepts three notation formats:
 | Format | Example | When to Use |
 |--------|---------|-------------|
 | **HGVS** | `NM_000458.4:c.544+1G>A` | Lab reports, publications |
-| **VCF** | `17-36459258-A-G` | Sequencing data, pipelines |
+| **VCF** | `17-37739439-C-T` | Sequencing data, pipelines |
 | **rsID** | `rs56116432` | Literature references |
 
 ---
@@ -159,6 +160,8 @@ curl -X POST http://localhost:8000/api/v2/variants/annotate \
 }
 ```
 
+The `id` and frequency values here are examples.
+
 **Key Information Extracted:**
 - **Variant ID:** `rs56116432` (for literature searches)
 - **Gene:** `HNF1B` (confirms correct gene)
@@ -189,21 +192,21 @@ curl -X POST http://localhost:8000/api/v2/variants/recode \
   "input": "rs56116432",
   "recoding": {
     "id": ["rs56116432"],
-    "hgvsg": ["NC_000017.11:g.36459258A>G"],
+    "hgvsg": ["NC_000017.11:g.37739439C>T"],
     "hgvsc": [
       "ENST00000366667.8:c.544+1G>A",
       "NM_000458.4:c.544+1G>A"
     ],
     "hgvsp": [],
-    "vcf_string": "17:36459258-36459258:A:G"
+    "vcf_string": "17:37739439-37739439:C:T"
   }
 }
 ```
 
 **How to Use Each Format:**
-- **HGVS genomic** (`NC_000017.11:g.36459258A>G`): Reference genome coordinate
+- **HGVS genomic** (`NC_000017.11:g.37739439C>T`): Reference genome coordinate
 - **HGVS coding** (`NM_000458.4:c.544+1G>A`): Clinical reports, publications
-- **VCF** (`17:36459258-36459258:A:G`): Bioinformatics pipelines
+- **VCF** (`17:37739439-37739439:C:T`): Bioinformatics pipelines
 
 ---
 
@@ -331,9 +334,9 @@ print(f"✅ Annotated {len(results)} variants → variant_annotations.csv")
    ```json
    {
      "seq_region_name": "17",
-     "start": 36459258,
-     "end": 36459258,
-     "allele_string": "A/G"
+     "start": 37739439,
+     "end": 37739439,
+     "allele_string": "C/T"
    }
    ```
 
@@ -350,9 +353,9 @@ print(f"✅ Annotated {len(results)} variants → variant_annotations.csv")
    {
      "spdi": {
        "seq_id": "NC_000017.11",
-       "position": 36459257,
-       "deleted_sequence": "A",
-       "inserted_sequence": "G"
+       "position": 37739438,
+       "deleted_sequence": "C",
+       "inserted_sequence": "T"
      }
    }
    ```
@@ -366,12 +369,12 @@ print(f"✅ Annotated {len(results)} variants → variant_annotations.csv")
          "sequenceLocation": {
            "sequenceId": "NC_000017.11",
            "sequenceInterval": {
-             "startNumber": 36459257,
-             "endNumber": 36459258
+             "startNumber": 37739438,
+             "endNumber": 37739439
            }
          },
          "literalSequenceExpression": {
-           "sequence": "G"
+           "sequence": "T"
          }
        }
      }
@@ -398,12 +401,12 @@ curl -X GET http://localhost:8000/api/v2/variants/suggest/NM_000458.4c.544+1G>A 
 
 **Error 2: Wrong VCF separator**
 ```bash
-# Invalid: 17:36459258:A:G
-curl -X GET http://localhost:8000/api/v2/variants/suggest/17:36459258:A:G \
+# Invalid: 17:37739439:C:T
+curl -X GET http://localhost:8000/api/v2/variants/suggest/17:37739439:C:T \
   -H "Authorization: Bearer $TOKEN"
 
-# Suggestion: "Use '-' separator for VCF format → 17-36459258-A-G"
-# Fixed: 17-36459258-A-G
+# Suggestion: "Use '-' separator for VCF format → 17-37739439-C-T"
+# Fixed: 17-37739439-C-T
 ```
 
 **Error 3: Missing dot in protein notation**
@@ -506,7 +509,7 @@ VEP uses [Sequence Ontology (SO)](http://www.sequenceontology.org/) terms to des
 curl -X POST http://localhost:8000/api/v2/variants/annotate \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G"}'
+  -d '{"variant": "17-37739439-C-T"}'
 ```
 
 ---
@@ -635,7 +638,7 @@ except requests.exceptions.HTTPError as e:
 |---------|-----------------|---------|
 | Clinical reports | HGVS (RefSeq NM_*) | `NM_000458.4:c.544+1G>A` |
 | Publications | HGVS + rsID | `NM_000458.4:c.544+1G>A (rs56116432)` |
-| Bioinformatics | VCF | `17-36459258-A-G` |
+| Bioinformatics | VCF | `17-37739439-C-T` |
 | Database queries | rsID | `rs56116432` |
 
 ### 5. Monitor Rate Limits
@@ -722,7 +725,7 @@ Variant: NM_000458.4:c.544+1G>A
 
 1. **Use VCF coordinates:** VEP can predict consequences even without rsID
    ```bash
-   curl -X POST .../annotate -d '{"variant": "17-36459258-A-G"}'
+   curl -X POST .../annotate -d '{"variant": "17-37739439-C-T"}'
    ```
 
 2. **Check reference genome:** Ensure using GRCh38 (not GRCh37)
@@ -774,7 +777,7 @@ Variant: NM_000458.4:c.544+1G>A
 
 | Notation | Format | Use Case | Example |
 |----------|--------|----------|---------|
-| **Genomic (g.)** | `NC_*:g.position` | Reference genome coordinate | `NC_000017.11:g.36459258A>G` |
+| **Genomic (g.)** | `NC_*:g.position` | Reference genome coordinate | `NC_000017.11:g.37739439C>T` |
 | **Coding (c.)** | `NM_*:c.position` | Transcript-relative position | `NM_000458.4:c.544+1G>A` |
 
 **When to use each:**
@@ -786,7 +789,7 @@ Variant: NM_000458.4:c.544+1G>A
 # Use recode to get both
 curl -X POST .../recode -d '{"variant": "NM_000458.4:c.544+1G>A"}'
 # Returns:
-# - hgvsg: ["NC_000017.11:g.36459258A>G"]
+# - hgvsg: ["NC_000017.11:g.37739439C>T"]
 # - hgvsc: ["NM_000458.4:c.544+1G>A"]
 ```
 
@@ -859,14 +862,14 @@ curl -X POST .../annotate -d '{"variant": "NM_007294.3:c.5266dupC"}'
 
 ### API Documentation
 
-- **API Reference:** [docs/api/variant-annotation.md](/docs/api/variant-annotation.md)
+- **API Reference:** [docs/api/variant-annotation.md](../api/variant-annotation.md)
 
 ---
 
 ## Getting Help
 
 **For Technical Issues:**
-- GitHub Issues: [hnf1b-db/issues](https://github.com/yourusername/hnf1b-db/issues)
+- GitHub Issues: [hnf1b-db/issues](https://github.com/berntpopp/hnf1b-db/issues)
 - Tag: `variant-annotation`
 
 **For Clinical Interpretation:**

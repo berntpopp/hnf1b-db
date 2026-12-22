@@ -9,9 +9,9 @@
 
 ## Stack
 
-- Monorepo with `backend/` and `frontend/`.
-- Backend: FastAPI, Python 3.10+, async SQLAlchemy, asyncpg, Alembic, PostgreSQL JSONB, Redis, Pydantic, JWT, uv.
-- Frontend: Vue 3, Vuetify 3, Vite, Pinia, Axios, Vitest, Playwright, npm.
+- Monorepo with `backend/`, `frontend/` and `mcp/` (read-only MCP server).
+- Backend: FastAPI, Python 3.11+, async SQLAlchemy, asyncpg, Alembic, PostgreSQL JSONB, Redis, Pydantic, JWT, uv.
+- Frontend: Vue 3, Vuetify 4, Vite, Pinia, Axios, Vitest, Playwright, npm.
 - Domain standards: GA4GH Phenopackets v2 and VRS-aware variant handling.
 
 ## Architecture
@@ -56,6 +56,7 @@
 - Frontend tests use Vitest and Playwright with `*.spec.js`.
 - Prefer testing public behavior over implementation details.
 - Prefer fixtures, mocks, and deterministic inputs over live external dependencies.
+- The backend test database starts empty: seed what a test needs, and never guard an assertion with `if results:`.
 
 ## Environment Constraints
 

@@ -146,8 +146,8 @@ done > variants_hgvs.txt
 
 **Steps:**
 1. **Recode rsID → HGVS**
-   - Input: `rs56116432`
-   - Output: `NM_000458.4:c.544+1G>A`
+   - Input: the rsID from the paper
+   - Output: for example `NM_000458.4:c.544+1G>A`
 
 2. **Annotate for clinical details**
    - Get consequence, impact, CADD score
@@ -155,7 +155,7 @@ done > variants_hgvs.txt
 
 3. **Recode HGVS → VCF**
    - Input: `NM_000458.4:c.544+1G>A`
-   - Output: `17-36459258-A-G`
+   - Output: `17-37739439-C-T`
 
 4. **Add to phenopacket**
    - Use VCF format for database storage
@@ -314,7 +314,7 @@ Log annotation metadata (VEP version, date, assembly) for reproducibility.
 **For Usage Questions:**
 - Review this user guide
 - Check [../api/variant-annotation.md](../api/variant-annotation.md) for API details
-- Search [GitHub Issues](https://github.com/yourusername/hnf1b-db/issues)
+- Search [GitHub Issues](https://github.com/berntpopp/hnf1b-db/issues)
 
 **For Bug Reports:**
 - Open a GitHub issue with tag `variant-annotation`

@@ -62,8 +62,9 @@ or query it from an AI assistant through the read-only MCP server.
 Needs Docker, [uv](https://docs.astral.sh/uv/) and Node 22.
 
 ```bash
-make dev          # install backend + frontend dependencies
+make dev          # install backend, frontend and mcp dependencies
 make hybrid-up    # PostgreSQL + Redis in Docker
+make db-upgrade   # create or update the database schema
 make backend      # API on http://localhost:8000 (docs at /api/v2/docs)
 make frontend     # web app on http://localhost:5173
 ```
@@ -76,7 +77,7 @@ make dev-up                          # db, cache, api, mcp, frontend (http://loc
 make dev-down
 ```
 
-Migrations run on start-up. For role switching during development, set
+In the Docker stack, migrations run before the API starts. For role switching during development, set
 `ENABLE_DEV_AUTH=true` in `backend/.env` and run `make dev-seed-users`; the
 dev login is refused outside `ENVIRONMENT=development` and stripped from
 production builds. Production deployment: [docs/deployment/docker.md](docs/deployment/docker.md).

@@ -11,9 +11,7 @@ backend/
 │   └── services/      # Shared services
 ├── migration/          # Data migration scripts
 │   ├── phenopackets/  # Phenopacket builders
-│   ├── vrs/           # VRS variant representation
-│   ├── data_sources/  # Data source loaders
-│   └── database/      # Database storage
+│   └── data_sources/  # Data source loaders
 ├── tests/             # Test suite
 ├── alembic/           # Database migrations
 ├── examples/          # Example scripts
@@ -87,7 +85,7 @@ Comprehensive API for phenopacket operations, variant search, and clinical queri
 
 Comprehensive VEP-powered variant annotation, validation, and recoding system.
 
-**Module Documentation:** [app/phenopackets/validation/variant_validator.py](app/phenopackets/validation/variant_validator.py)
+**Module Documentation:** [app/phenopackets/validation/variant_validator/](app/phenopackets/validation/variant_validator/)
 
 **Key Features:**
 - **Variant Validation** - Validate HGVS, VCF, and rsID notations
@@ -136,7 +134,7 @@ make check            # Run lint + typecheck + tests
 - `test_variant_validator_api_integration.py` - Variant annotation API tests (18 tests)
 - `test_batch_endpoints.py` - Batch endpoint performance
 - `test_jsonb_indexes.py` - Database index verification
-- `test_phenopackets.py` - Core CRUD operations
+- `test_phenopackets_crud.py` - Core CRUD operations
 
 ## Database Migrations
 

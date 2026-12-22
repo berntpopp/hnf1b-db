@@ -35,15 +35,14 @@ Comprehensive reference for the VEP-powered variant annotation system.
 ### Variant Search API
 **File:** [VARIANT_SEARCH.md](VARIANT_SEARCH.md)
 
-Documentation for the phenopacket variant search functionality.
+Search and filter variants across all published individuals.
 
 **Endpoint:**
-- `POST /api/v2/phenopackets/search` - Search phenopackets by variant criteria
+- `GET /api/v2/phenopackets/aggregate/all-variants` - Search and filter variants
 
 **Features:**
 - 8 search fields (HGVS, coordinates, type, classification, etc.)
-- JSONB GIN index optimization (10x faster)
-- Batch operations
+- Offset pagination and sorting
 
 ---
 
@@ -62,7 +61,7 @@ http://localhost:8000/api/v2/docs
 
 ### ReDoc (Alternative)
 ```
-http://localhost:8000/redoc
+http://localhost:8000/api/v2/redoc
 ```
 - Clean, organized API reference
 - Better for reading and understanding API structure
@@ -126,9 +125,9 @@ curl -X POST http://localhost:8000/api/v2/variants/annotate \
 - Proper HTTP status codes
 
 ### Authentication
-- JWT bearer tokens for all endpoints
-- Token expiration: 24 hours
-- Refresh tokens available
+- Published data is public; curation and administration need a JWT bearer token
+- Access tokens expire after 30 minutes, and a refresh token in an `HttpOnly`
+  cookie renews them (see [ADR 0002](../adr/0002-cookie-refresh-and-memory-access-token.md))
 
 ### Error Handling
 - Consistent error response format
@@ -166,7 +165,7 @@ When adding new API endpoints, please:
 
 ## Support
 
-- **GitHub Issues:** [hnf1b-db/issues](https://github.com/yourusername/hnf1b-db/issues)
+- **GitHub Issues:** [hnf1b-db/issues](https://github.com/berntpopp/hnf1b-db/issues)
 - **Tag:** `api-documentation`
 
 **Last Updated:** 2025-01-15

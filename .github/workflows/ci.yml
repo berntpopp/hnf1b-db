@@ -43,10 +43,14 @@ jobs:
         id: filter
         with:
           filters: |
+            # The OpenAPI snapshot is compared with the live backend schema
+            # and is the source of the frontend's generated types.
             backend:
               - 'backend/**'
+              - 'mcp/contract/openapi.snapshot.json'
             frontend:
               - 'frontend/**'
+              - 'mcp/contract/openapi.snapshot.json'
             mcp:
               - 'mcp/**'
             docker_backend:
@@ -61,9 +65,12 @@ jobs:
             docker_config:
               - 'docker/**'
               - '.env.docker.example'
+            # Files that define the gates themselves: a change runs every job.
             ci:
               - '.github/workflows/**'
               - '.github/actions/**'
+              - 'Makefile'
+              - '.pre-commit-config.yaml'
 
   backend:
     name: Backend (lint / typecheck / tests)
@@ -406,35 +413,22 @@ jobs:
           retention-days: 7
 
   prod-config-guards:
-    name: Production config guards
+    name: Production config guards + backup/restore
     needs: changes
     if: ${{ needs.changes.outputs.docker_config == 'true' || needs.changes.outputs.ci == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Verify ENABLE_DEV_AUTH not truthy in prod compose
-        # Catch every YAML-truthy spelling (mapping or list form, bare or
-        # quoted). Moved out of the frontend job so Docker/compose-only PRs
-        # still get this guard.
-        run: |
-          if grep -Eq "^[[:space:]]*(-[[:space:]]*)?ENABLE_DEV_AUTH[[:space:]]*[:=][[:space:]]*['\"]?(true|True|TRUE|yes|Yes|YES|on|On|ON|1)['\"]?[[:space:]]*$" docker/docker-compose.npm.yml; then
-            echo "::error::ENABLE_DEV_AUTH must not be truthy in docker/docker-compose.npm.yml"
-            grep -nE "^[[:space:]]*(-[[:space:]]*)?ENABLE_DEV_AUTH" docker/docker-compose.npm.yml || true
-            exit 1
-          fi
-          echo "ENABLE_DEV_AUTH is not truthy in docker/docker-compose.npm.yml"
-
-      - name: Verify ENVIRONMENT=production in prod compose
-        run: |
-          if ! grep -Eq "^\s*(-\s*)?ENVIRONMENT\s*[:=]\s*production" docker/docker-compose.npm.yml; then
-            echo "::error::docker/docker-compose.npm.yml must set ENVIRONMENT=production explicitly"
-            exit 1
-          fi
-          echo "ENVIRONMENT=production is pinned in docker/docker-compose.npm.yml"
+      - name: Check the rendered production config, back up and restore
+        # check_prod_config.py checks what Compose renders for production (no
+        # host ports, no dev login, ENVIRONMENT=production, no secrets in the
+        # MCP container); the smoke test runs the real scripts against a
+        # throwaway PostgreSQL container.
+        run: make ci-docker
 
   hygiene:
     name: Hygiene (pre-commit upstream hooks + grep guards)

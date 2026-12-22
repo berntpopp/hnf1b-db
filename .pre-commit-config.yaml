@@ -11,6 +11,13 @@ repos:
     rev: v5.0.0
     hooks:
       - id: check-yaml
+        exclude: ^docker/docker-compose\.npm\.yml$
+      # Compose's `!reset` tag is unknown to the safe YAML loader; --unsafe
+      # still checks the syntax.
+      - id: check-yaml
+        name: check yaml (compose merge tags)
+        files: ^docker/docker-compose\.npm\.yml$
+        args: ['--unsafe']
       - id: check-json
       - id: check-toml
       - id: check-merge-conflict
@@ -28,6 +35,14 @@ repos:
       # rarely and drift is obvious in PR diffs.
       # Re-evaluate if the gap leaks drift the way Wave 5a follow-up #10
       # leaked D103/D209 findings.
+
+  # These scripts replace or delete databases and backups.
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        files: ^docker/
+        args: ['--external-sources']
 
   - repo: local
     hooks:

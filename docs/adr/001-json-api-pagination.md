@@ -292,7 +292,7 @@ const nextPageUrl = response.links.next;
 * [Pagination Design Patterns](https://www.moesif.com/blog/technical/api-design/REST-API-Design-Filtering-Sorting-and-Pagination/)
 * [Cursor vs Offset Pagination (Slack Engineering)](https://slack.engineering/evolving-api-pagination-at-slack/)
 * [GA4GH Phenopackets v2](https://phenopacket-schema.readthedocs.io/)
-* [Issue #62: JSON:API Pagination Implementation](../issues/issue-62-json-api-pagination.md)
+* [Issue #62: JSON:API Pagination Implementation](https://github.com/berntpopp/hnf1b-db/issues/62)
 
 ## Related Decisions
 

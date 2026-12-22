@@ -234,7 +234,7 @@ See [tests/README.md](../../tests/README.md) for detailed testing documentation.
         "variant_id": "ga4gh:VA.xxx",
         "label": "HNF1B:c.1654-2A>T",
         "gene_symbol": "HNF1B",
-        "gene_id": "HGNC:5024",
+        "gene_id": "HGNC:11630",
         "structural_type": "SNV",
         "pathogenicity": "PATHOGENIC",
         "classification_conflict": False,
