@@ -26,14 +26,21 @@ def pathogenicity_sql(gi: str = "gi") -> str:
     Documents imported from the spreadsheet keep the verdict in
     ``interpretationStatus``; the typed curation projection keeps it in
     ``acmgPathogenicityClassification`` and uses ``interpretationStatus`` for the
-    GA4GH contribution (e.g. ``CAUSATIVE``). Every reader must accept both.
+    GA4GH contribution (e.g. ``CAUSATIVE``), writing ``NOT_PROVIDED`` as the class
+    when none was stated. Only the five ACMG classes count, so neither a
+    contribution nor a placeholder is ever reported as a class.
 
     Args:
         gi: SQL expression or alias of the genomicInterpretation element.
+
+    Returns:
+        SQL yielding an ACMG class, or NULL when the document states none.
     """
+    stated = f"{gi}->'variantInterpretation'->>'acmgPathogenicityClassification'"
+    legacy = f"{gi}->>'interpretationStatus'"
     return (
-        f"COALESCE({gi}->'variantInterpretation'->>'acmgPathogenicityClassification', "
-        f"{gi}->>'interpretationStatus')"
+        f"(CASE WHEN {stated} = ANY({_SEVERITY_ARRAY}) THEN {stated} "
+        f"WHEN {legacy} = ANY({_SEVERITY_ARRAY}) THEN {legacy} END)"
     )
 
 
@@ -50,7 +57,7 @@ def most_severe_classification_sql(column: str) -> str:
     """
     return (
         f"(ARRAY_AGG({column} ORDER BY "
-        f"array_position({_SEVERITY_ARRAY}, {column}) NULLS LAST, {column}) "
+        f"array_position({_SEVERITY_ARRAY}, {column})) "
         f"FILTER (WHERE {column} IS NOT NULL))[1]"
     )
 
@@ -61,10 +68,7 @@ def classification_conflict_sql(column: str) -> str:
     Args:
         column: Column holding the output of :func:`pathogenicity_sql`.
     """
-    return (
-        f"(COUNT(DISTINCT {column}) "
-        f"FILTER (WHERE {column} = ANY({_SEVERITY_ARRAY})) > 1)"
-    )
+    return f"(COUNT(DISTINCT {column}) > 1)"
 
 
 def iso_age_sql(time_element: str) -> str:

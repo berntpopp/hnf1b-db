@@ -64,14 +64,19 @@ def _vep_extension_sql(vd: str, key: str) -> str:
 # Bare notation inside an expression value. HGVS contains no whitespace.
 _BARE_C = "c\\.\\S*"
 _BARE_P = "p\\.\\S*"
+# Structural event written as chromosome:start-end:type. No group (substring() would
+# return only that) and no bare ":DEL" (text() would read it as a bind parameter).
+_BREAKPOINT_NOTATION = "[0-9XY]+:[0-9]{4,}-[0-9]{4,}[:]D[EU][LP]$"
 
 
 def structural_length_sql(vd: str) -> str:
     """Return the length in bp of a deletion/duplication, or NULL when unknown.
 
     Read from the ``coordinates`` extension, else from the breakpoints in the
-    descriptor id (``var:HNF1B:17:36459258-37832869:DEL``) or in the VCF expression
-    (``17-36459258-37832869-C-<DEL>``), else from a label such as ``1.37Mb deletion``.
+    descriptor id (``var:HNF1B:17:36459258-37832869:DEL``), the VCF expression
+    (``17-36459258-37832869-C-<DEL>``) or the ``ga4gh`` expression
+    (``17:36459258-37832869:DEL``), else from a label such as ``1.37Mb deletion``.
+    Typed documents never have the extension.
 
     Args:
         vd: SQL expression for the variationDescriptor.
@@ -89,7 +94,8 @@ def structural_length_sql(vd: str) -> str:
                 FROM (
                     SELECT COALESCE(
                         regexp_match({vd}->>'id', '{breakpoints}'),
-                        regexp_match({get_vcf_id_extraction_sql(vd)}, '{breakpoints}')
+                        regexp_match({get_vcf_id_extraction_sql(vd)}, '{breakpoints}'),
+                        regexp_match({_expression_sql(vd, "ga4gh", _BREAKPOINT_NOTATION)}, '{breakpoints}')
                     ) AS span
                 ) breakpoints
             ),
@@ -128,6 +134,7 @@ def variant_facts_sql(vd: str) -> str:
             COALESCE(
                 (regexp_match(raw.descriptor_id, '{symbolic}'))[1],
                 (regexp_match(raw.vcf_id, '{symbolic}'))[1],
+                (regexp_match(raw.breakpoint_notation, '{symbolic}'))[1],
                 CASE COALESCE(va.most_severe_consequence, raw.ext_consequence)
                     WHEN 'transcript_ablation' THEN 'DEL'
                     WHEN 'transcript_amplification' THEN 'DUP'
@@ -161,6 +168,7 @@ def variant_facts_sql(vd: str) -> str:
                         translate(COALESCE({_expression_sql(vd, "hgvs.c", _BARE_C)}, substring({text_definition} FROM '{_BARE_C}')), '()', '') AS hgvs_c,
                         translate(COALESCE({_expression_sql(vd, "hgvs.p", _BARE_P)}, substring({text_definition} FROM '{_BARE_P}')), '()', '') AS hgvs_p,
                         {get_vcf_id_extraction_sql(vd)} AS vcf_id,
+                        {_expression_sql(vd, "ga4gh", _BREAKPOINT_NOTATION)} AS breakpoint_notation,
                         {structural_length_sql(vd)} AS length_bp,
                         {vd}->'structuralType'->>'label' AS structural_label,
                         {_vep_extension_sql(vd, "impact")} AS ext_impact,
