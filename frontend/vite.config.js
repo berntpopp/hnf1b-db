@@ -207,9 +207,6 @@ export default defineConfig({
           // Date utilities - split for better caching
           if (id.includes('date-fns')) return 'date-utils';
 
-          // Form validation - only needed on edit pages
-          if (id.includes('yup')) return 'validation';
-
           // File utilities - only needed for downloads
           if (id.includes('file-saver')) return 'file-utils';
 

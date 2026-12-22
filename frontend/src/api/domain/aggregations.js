@@ -23,15 +23,6 @@ export const getPhenotypicFeaturesAggregation = (params = {}) =>
   apiClient.get('/phenopackets/aggregate/by-feature', { params });
 
 /**
- * Get disease frequency aggregation.
- * @param {Object} params - Query parameters
- *   - limit: Max number of results (default: 20)
- * @returns {Promise} Axios promise with disease aggregation
- */
-export const getDiseaseAggregation = (params = {}) =>
-  apiClient.get('/phenopackets/aggregate/by-disease', { params });
-
-/**
  * Get variant pathogenicity distribution.
  * @param {Object} params - Query parameters
  * @param {string} params.count_mode - Count mode: 'all' (default) or 'unique'

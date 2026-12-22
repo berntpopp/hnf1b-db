@@ -190,6 +190,7 @@ Solution:
 <script>
 import HNF1BGeneVisualization from '@/components/gene/HNF1BGeneVisualization.vue';
 import HNF1BProteinVisualization from '@/components/gene/HNF1BProteinVisualization.vue';
+import { getAllVariants } from '@/utils/variantPages';
 
 export default {
   components: {
@@ -207,13 +208,8 @@ export default {
   },
   methods: {
     async loadAllVariants() {
-      // ⚠️ WARNING: Fetches all variants assuming database size < MAX_VARIANTS_FOR_PRIORITY_SORT
-      // See @/config/app.js API_CONFIG.MAX_VARIANTS_FOR_PRIORITY_SORT for details
-      const response = await getVariants({
-        page: 1,
-        page_size: API_CONFIG.MAX_VARIANTS_FOR_PRIORITY_SORT,
-      });
-      this.allVariants = response.data || [];
+      // Reads every page; the API returns at most 500 variants per request.
+      this.allVariants = await getAllVariants();
     },
     navigateToVariant(variant) {
       this.$router.push(`/variants/${variant.variant_id}`);
@@ -367,7 +363,7 @@ Ensure parent container has width: 100%:
 
 ### HNF1B Gene
 
-- **HGNC ID**: HGNC:5024
+- **HGNC ID**: HGNC:11630
 - **Chromosome**: 17q12
 - **Coordinates (GRCh38)**: chr17:37,686,430-37,745,059
 - **Transcript**: NM_000458.4 (MANE Select)
