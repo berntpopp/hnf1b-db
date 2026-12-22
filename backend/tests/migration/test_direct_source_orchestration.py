@@ -1,24 +1,25 @@
-"""The legacy CLI must fail closed instead of importing reviewer accounts or rows."""
+"""The import CLI types one pinned snapshot losslessly and fails closed."""
 
 import inspect
 import json
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 
-from migration.data_sources.source_adapter import SourceSnapshot
+from app.ontology.conformance import OntologySourceError
+from app.phenopackets.curation.models import AssessmentStatus, SourceStatus
 from migration.direct_sheets_to_phenopackets import (
     DirectSheetsToPhenopackets,
     source_import_cli_configuration,
     write_dry_run_atomically,
 )
-from migration.phenopackets.builder_simple import PhenopacketBuilder
-from migration.phenopackets.hpo_mapper import HPOMapper
-from migration.phenopackets.laterality import modifier_vocabulary_from_rows
-from migration.phenopackets.publication_mapping import publication_mapping_from_rows
-from migration.phenopackets.source_column_map import SOURCE_COLUMNS
-from migration.source_manifest import EXPECTED_HEADERS, build_source_manifest
+from migration.phenopackets.observation_extractor import ObservationExtractionError
+from tests.migration.source_fixtures import (
+    CNV_ROW,
+    REVIEWER,
+    SNV_ROW,
+    loaded_importer,
+)
 
 
 def test_direct_orchestration_has_no_embedded_sheet_authority_or_user_import():
@@ -27,108 +28,150 @@ def test_direct_orchestration_has_no_embedded_sheet_authority_or_user_import():
     assert "UserImportService" not in source
 
 
-def test_direct_orchestration_refuses_legacy_raw_storage_apply():
-    migration = DirectSheetsToPhenopackets(
-        "postgresql+asyncpg://test:test@localhost/test_db"
-    )
-    assert migration.legacy_apply_is_disabled is True
-
-
-class _FixtureAdapter:
-    def __init__(self, snapshot: SourceSnapshot) -> None:
-        self.snapshot = snapshot
-
-    async def load(self) -> SourceSnapshot:
-        return self.snapshot
-
-
-def _csv(headers: tuple[str, ...], values: list[str] | None = None) -> bytes:
-    row = values or ["NR"] * len(headers)
-    return (",".join(headers) + "\n" + ",".join(row) + "\n").encode()
-
-
 @pytest.mark.asyncio
 async def test_load_data_versions_laterality_from_modifier_sheet(monkeypatch):
-    raw_sheets = {
-        "Individuals": _csv(EXPECTED_HEADERS["Individuals"]),
-        "Phenotypes": _csv(
-            EXPECTED_HEADERS["Phenotypes"],
-            ["RenalCysts", "HP:0000107", "Renal cyst", ""],
-        ),
-        "Phenotype_modifier": _csv(
-            EXPECTED_HEADERS["Phenotype_modifier"], ["Bilateral", "HP:0012832"]
-        ),
-        "Publications": _csv(
-            EXPECTED_HEADERS["Publications"],
-            ["study-2026", "family-study", "123456", "10.1000/family.study"],
-        ),
-    }
-    # Four source terms are required; add the remaining three data rows.
-    raw_sheets["Phenotype_modifier"] += (
-        b"Unilateral,HP:0012833\nLeft,HP:0012835\nRight,HP:0012834\n"
-    )
-    manifest = build_source_manifest(
-        source_system="fixture", dataset_key="hnf1b-registry", sheets=raw_sheets
-    )
-    migration = DirectSheetsToPhenopackets(
-        "postgresql+asyncpg://test:test@localhost/test_db",
-        source_adapter=_FixtureAdapter(
-            SourceSnapshot(manifest=manifest, raw_sheets=raw_sheets)
-        ),
-    )
-    monkeypatch.setattr(
-        "migration.direct_sheets_to_phenopackets.settings.SOURCE_IMPORT_ENABLED", True
-    )
-
-    await migration.load_data()
+    importer = await loaded_importer(monkeypatch, SNV_ROW)
 
     assert (
-        migration.modifier_vocabulary.version_sha256
-        == manifest.sheets["Phenotype_modifier"].sha256
+        importer.modifier_vocabulary.version_sha256
+        == importer._source_manifest.sheets["Phenotype_modifier"].sha256
     )
-    assert migration.phenopacket_builder is None
-    assert migration.publication_mapping["family-study"].pmid == "123456"
-    assert migration.publication_mapping["family-study"].doi == "10.1000/family.study"
+    assert importer.publication_mapping["family-study"].pmid == "123456"
+    assert importer.publication_mapping["family-study"].doi == "10.1000/family.study"
 
 
 @pytest.mark.asyncio
-async def test_direct_import_refuses_to_use_live_google_adapter_as_input(monkeypatch):
-    migration = DirectSheetsToPhenopackets(
-        "postgresql+asyncpg://test:test@localhost/test_db"
-    )
+async def test_direct_import_requires_a_pinned_snapshot_adapter(monkeypatch):
     monkeypatch.setattr(
         "migration.direct_sheets_to_phenopackets.settings.SOURCE_IMPORT_ENABLED", True
     )
 
     with pytest.raises(RuntimeError, match="pinned source snapshot"):
-        await migration.load_data()
+        await DirectSheetsToPhenopackets().load_data()
 
 
-def test_production_builder_uses_injected_source_modifier_vocabulary():
-    vocabulary = modifier_vocabulary_from_rows(
-        [
-            {"modifier": "Bilateral", "modifier_id": "HP:0012832"},
-            {"modifier": "Unilateral", "modifier_id": "HP:0012833"},
-            {"modifier": "Left", "modifier_id": "HP:0012835"},
-            {"modifier": "Right", "modifier_id": "HP:0012834"},
-        ],
-        version_sha256="a" * 64,
+@pytest.mark.asyncio
+async def test_source_cells_reach_the_ledger_without_type_guessing(monkeypatch):
+    """A guessing CSV reader turns "NA"/"None" into blanks and 317 into 317.0."""
+    importer = await loaded_importer(
+        monkeypatch,
+        {**SNV_ROW, "individual_id": "317", "Gout": "NA", "Seizures": "None"},
+        {},
+        {**CNV_ROW, "individual_id": "318", "Gout": ""},
     )
-    builder = PhenopacketBuilder(HPOMapper(), modifier_vocabulary=vocabulary)
+    observations = importer._build_typed_observations()
 
-    phenopacket = builder.build_phenopacket(
-        "source-subject", pd.DataFrame([{"RenalCysts": "unilateral left"}])
-    )
+    assert set(observations) == {"317", "318"}
+    (first,), (second,) = observations["317"], observations["318"]
+    by_column = {item.column: item for item in first.phenotypes}
+    assert by_column["Gout"].source_status is SourceStatus.NOT_APPLICABLE
+    assert by_column["Seizures"].assessment_status is AssessmentStatus.EXCLUDED
+    blank = next(item for item in second.phenotypes if item.column == "Gout")
+    assert blank.source_status is SourceStatus.BLANK
+    assert [first.source.row_number, second.source.row_number] == [2, 4]
 
-    renal_cyst = next(
-        feature
-        for feature in phenopacket["phenotypicFeatures"]
-        if feature["type"]["id"] == "HP:0000107"
+
+@pytest.mark.asyncio
+async def test_vocabulary_sheet_naming_a_wrong_term_stops_the_import(monkeypatch):
+    """HP:0033133 is the opposite of the finding its row describes (defect T1)."""
+    with pytest.raises(OntologySourceError, match="HP:0033132"):
+        await loaded_importer(
+            monkeypatch,
+            SNV_ROW,
+            phenotypes=[
+                {
+                    "phenotype_category": "Hyperechogenicity",
+                    "phenotype_id": "HP:0033133",
+                    "phenotype_name": "Renal cortical hyperechogenicity",
+                    "phenotype_description": (
+                        "Increased echogenecity of the kidney cortex."
+                    ),
+                }
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_every_unusable_row_is_reported_without_source_content(monkeypatch):
+    importer = await loaded_importer(
+        monkeypatch,
+        {**SNV_ROW, "AgeReported": "12"},
+        CNV_ROW,
+        {**CNV_ROW, "report_id": "rep-3", "hg38_INFO": "NR"},
     )
-    assert [modifier["id"] for modifier in renal_cyst["modifiers"]] == [
-        "HP:0012833",
-        "HP:0012835",
+    with pytest.raises(ObservationExtractionError) as error:
+        importer._build_typed_observations()
+
+    message = str(error.value)
+    assert "2 Individuals rows" in message
+    assert "row 2: AgeReported" in message
+    assert "row 4: stated variant" in message
+    assert "17q12 deletion" not in message
+
+
+@pytest.mark.asyncio
+async def test_repeated_report_id_is_refused(monkeypatch):
+    """The report ID is the observation identity; one row would vanish silently."""
+    importer = await loaded_importer(
+        monkeypatch, SNV_ROW, {**CNV_ROW, "report_id": SNV_ROW["report_id"]}
+    )
+    with pytest.raises(ObservationExtractionError, match="row 3: repeats .* row 2"):
+        importer._build_typed_observations()
+
+
+@pytest.mark.asyncio
+async def test_realistic_rows_project_to_complete_phenopackets(monkeypatch):
+    """Sex, variant, verdict and citation of ordinary rows reach the projection."""
+    importer = await loaded_importer(monkeypatch, SNV_ROW, CNV_ROW)
+    snv, cnv = importer.build_typed_phenopackets()
+
+    assert snv["subject"] == {"id": "ind-1", "sex": "FEMALE"}
+    assert cnv["subject"] == {"id": "ind-2", "sex": "MALE"}
+    interpretations = [
+        item["diagnosis"]["genomicInterpretations"][0]["variantInterpretation"]
+        for packet in (snv, cnv)
+        for item in packet["interpretations"]
     ]
+    assert [item["acmgPathogenicityClassification"] for item in interpretations] == [
+        "LIKELY_PATHOGENIC",
+        "PATHOGENIC",
+    ]
+    assert interpretations[0]["variationDescriptor"]["id"].startswith("ga4gh:VA.")
+    assert (
+        interpretations[1]["variationDescriptor"]["id"]
+        == "var:HNF1B:17:36459258-37832869:DEL"
+    )
+    features = {
+        item["type"]["id"]: item["excluded"] for item in snv["phenotypicFeatures"]
+    }
+    assert features == {"HP:0000107": False, "HP:0002917": True}
+    assert snv["metaData"]["externalReferences"] == [
+        {"id": "DOI:10.1000/family.study", "reference": "case_series"},
+        {"id": "PMID:123456", "reference": "case_series"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_projection_omits_reviewer_and_source_only_comment(monkeypatch):
+    importer = await loaded_importer(monkeypatch, SNV_ROW)
+    (packet,) = importer.build_typed_phenopackets()
+
+    assert REVIEWER not in str(packet)
+    assert "source-only comment" not in str(packet)
+    assert "Family A" not in str(packet)
+    modifiers = packet["phenotypicFeatures"][0]["modifiers"]
+    assert [item["id"] for item in modifiers] == ["HP:0012833", "HP:0012835"]
+
+
+@pytest.mark.asyncio
+async def test_contradicting_reports_leave_only_the_disputed_field_out(monkeypatch):
+    """One contradiction must not keep every other individual from importing."""
+    importer = await loaded_importer(
+        monkeypatch, SNV_ROW, {**SNV_ROW, "report_id": "rep-1b", "Sex": "male"}
+    )
+    (packet,) = importer.build_typed_phenopackets()
+    assert packet["subject"] == {"id": "ind-1"}
+    assert len(packet["interpretations"]) == 1
 
 
 def test_dry_run_publication_is_atomic_when_serialization_fails(tmp_path, monkeypatch):
@@ -146,70 +189,11 @@ def test_dry_run_publication_is_atomic_when_serialization_fails(tmp_path, monkey
     assert list(tmp_path.iterdir()) == []
 
 
-def test_typed_direct_output_omits_reviewer_email_and_comment():
-    raw_sheets = {name: _csv(headers) for name, headers in EXPECTED_HEADERS.items()}
-    manifest = build_source_manifest(
-        source_system="local_fixture", dataset_key="hnf1b-registry", sheets=raw_sheets
-    )
-    row = {entry.header: "NR" for entry in SOURCE_COLUMNS}
-    row.update(
-        {
-            "individual_id": "fixture-subject",
-            "report_id": "fixture-report",
-            "ReviewBy": "reviewer@example.test",
-            "ReviewDate": "2026-08-09",
-            "Comment": "source-only comment",
-            "Publication": "family-study",
-            "RenalCysts": "unilateral left",
-            "KidneyBiopsy": "no",
-        }
-    )
-    migration = DirectSheetsToPhenopackets(
-        "postgresql+asyncpg://test:test@localhost/test_db",
-        reviewer_mapping={"reviewer@example.test": ("reviewer-1", "Reviewer 1")},
-        row_hmac_key=b"test-only-key",
-    )
-    migration.individuals_df = pd.DataFrame([row])
-    migration._source_manifest = manifest
-    migration.modifier_vocabulary = modifier_vocabulary_from_rows(
-        [
-            {"modifier": "Bilateral", "modifier_id": "HP:0012832"},
-            {"modifier": "Unilateral", "modifier_id": "HP:0012833"},
-            {"modifier": "Left", "modifier_id": "HP:0012835"},
-            {"modifier": "Right", "modifier_id": "HP:0012834"},
-        ],
-        version_sha256=manifest.sheets["Phenotype_modifier"].sha256,
-    )
-    migration.publication_mapping = publication_mapping_from_rows(
-        [
-            {
-                "publication_id": "study-2026",
-                "publication_alias": "family-study",
-                "PMID": "123456",
-                "DOI": "10.1000/family.study",
-            }
-        ]
-    )
-
-    output = migration.build_typed_phenopackets()
-
-    serialized = str(output)
-    assert "reviewer@example.test" not in serialized
-    assert "source-only comment" not in serialized
-    assert output[0]["phenotypicFeatures"][0]["modifiers"][0]["id"] == "HP:0012833"
-    assert {item["id"] for item in output[0]["metaData"]["externalReferences"]} == {
-        "PMID:123456",
-        "DOI:10.1000/family.study",
-    }
-
-
 @pytest.mark.asyncio
 async def test_migrate_uses_typed_apply_when_session_and_actor_are_injected(
     monkeypatch,
 ):
-    migration = DirectSheetsToPhenopackets(
-        "postgresql+asyncpg://test:test@localhost/test_db"
-    )
+    migration = DirectSheetsToPhenopackets()
     observations = {"fixture-subject": []}
     applied: list[tuple[object, object, object]] = []
 
@@ -227,7 +211,6 @@ async def test_migrate_uses_typed_apply_when_session_and_actor_are_injected(
         migration, "_build_typed_observations", lambda **_: observations
     )
     monkeypatch.setattr(migration, "_project_typed_observations", lambda _: [])
-    monkeypatch.setattr(migration.storage, "close", lambda: _async_none())
     monkeypatch.setattr(migration, "apply_typed", apply_typed)
 
     session, actor = object(), object()
@@ -236,8 +219,11 @@ async def test_migrate_uses_typed_apply_when_session_and_actor_are_injected(
     assert applied == [(session, actor, observations)]
 
 
-async def _async_none() -> None:
-    return None
+@pytest.mark.asyncio
+async def test_limited_import_is_refused_before_loading_unless_dry_run():
+    """A partial snapshot would retire every individual it leaves out."""
+    with pytest.raises(RuntimeError, match="dry-run"):
+        await DirectSheetsToPhenopackets().migrate(limit=20, test_mode=True)
 
 
 def test_cli_configuration_requires_pinned_local_snapshot_and_safe_identities(tmp_path):

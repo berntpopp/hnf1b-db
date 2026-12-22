@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from app.phenopackets.curation.definitions import (
@@ -15,6 +15,11 @@ from app.phenopackets.curation.identifiers import (
     assessment_id_for,
     observation_id_for,
     row_hmac_sha256,
+)
+from app.phenopackets.curation.laterality import (
+    ModifierVocabulary,
+    ModifierVocabularyError,
+    parse_laterality,
 )
 from app.phenopackets.curation.models import (
     AssessmentStatus,
@@ -36,11 +41,6 @@ from app.phenopackets.curation.models import (
     TemporalObservation,
     VariantObservation,
 )
-from migration.phenopackets.laterality import (
-    ModifierVocabulary,
-    ModifierVocabularyError,
-    parse_laterality,
-)
 from migration.phenopackets.publication_mapping import (
     PublicationMappingError,
     PublicationReference,
@@ -48,6 +48,10 @@ from migration.phenopackets.publication_mapping import (
 )
 from migration.phenopackets.source_column_map import SOURCE_COLUMNS
 from migration.phenopackets.strict_age_parser import AgeParseError, parse_source_age
+from migration.phenopackets.variant_descriptor import (
+    VariantDescriptorError,
+    build_variant_descriptor,
+)
 
 
 class ObservationExtractionError(ValueError):
@@ -56,6 +60,42 @@ class ObservationExtractionError(ValueError):
 
 _NOT_REPORTED = {"nr", "not reported"}
 _NOT_APPLICABLE = {"na", "n/a", "not applicable"}
+# Source spellings, compared as lowercase words, of the closed values the
+# projection and the curation vocabularies accept. A stated spelling outside
+# its map is rejected: passing it through would store a draft that no curator
+# can save, or drop the statement on projection.
+_SEXES = {
+    "f": "FEMALE",
+    "female": "FEMALE",
+    "m": "MALE",
+    "male": "MALE",
+    "other": "OTHER_SEX",
+}
+_VERDICTS = {
+    "pathogenic": "PATHOGENIC",
+    "p": "PATHOGENIC",
+    "likely pathogenic": "LIKELY_PATHOGENIC",
+    "lp": "LIKELY_PATHOGENIC",
+    "uncertain significance": "UNCERTAIN_SIGNIFICANCE",
+    "variant of uncertain significance": "UNCERTAIN_SIGNIFICANCE",
+    "vus": "UNCERTAIN_SIGNIFICANCE",
+    "likely benign": "LIKELY_BENIGN",
+    "lb": "LIKELY_BENIGN",
+    "benign": "BENIGN",
+    "b": "BENIGN",
+}
+_PUBLICATION_TYPES = {
+    "case report": "case_report",
+    "case series": "case_series",
+    "review": "review",
+    "review and cases": "review_and_cases",
+    "research": "research",
+    "screening multiple": "screening_multiple",
+}
+_CLASSIFICATION_SYSTEMS = {
+    "acmg": "acmg",
+    "clingen cnv": "clingen_cnv",
+}
 _PSEUDONYMOUS_REVIEWER_ID = re.compile(r"^reviewer-[a-z0-9][a-z0-9-]{0,62}$")
 _PSEUDONYMOUS_REVIEWER_LABEL = re.compile(r"^(?:[Ss]ource )?[Rr]eviewer [0-9]+$")
 
@@ -87,18 +127,89 @@ def _observed(value: Any, *, normalized: Any | None = None) -> ObservedValue[Any
     )
 
 
-def _age(value: Any, *, context: str | None = None) -> ObservedValue[Any]:
-    observed = _observed(value)
+def _controlled(
+    row: Mapping[str, Any], header: str, spellings: Mapping[str, str]
+) -> ObservedValue[Any]:
+    """Return a cell normalized to its closed vocabulary, or fail closed."""
+    observed = _observed(row[header])
+    if observed.source_status is not SourceStatus.STATED:
+        return observed
+    words = " ".join(re.findall(r"[a-z0-9]+", observed.raw.casefold()))
+    normalized = spellings.get(words)
+    if normalized is None:
+        raise ObservationExtractionError(f"unsupported value in {header}")
+    return _observed(row[header], normalized=normalized)
+
+
+def _iso_date(row: Mapping[str, Any], header: str) -> ObservedValue[Any]:
+    """Return a date cell, refusing spellings whose day/month order is a guess."""
+    observed = _observed(row[header])
+    if observed.source_status is SourceStatus.STATED:
+        try:
+            date.fromisoformat(observed.raw)
+        except ValueError as exc:
+            raise ObservationExtractionError(
+                f"{header} must be an ISO-8601 date"
+            ) from exc
+    return observed
+
+
+def _variant(row: Mapping[str, Any]) -> VariantObservation:
+    """Retain every raw variant cell and attach its normalized descriptor.
+
+    A row that names a variant must also identify one: the projection can only
+    show a normalized descriptor, so an unreadable variant would otherwise
+    disappear from the public record without a trace.
+    """
+    cells = {
+        name: _observed(row[header])
+        for name, header in (
+            ("variant_type", "VariantType"),
+            ("reported", "VariantReported"),
+            ("source_id", "ID"),
+            ("hg19_info", "hg19_INFO"),
+            ("hg19", "hg19"),
+            ("hg38_info", "hg38_INFO"),
+            ("hg38", "hg38"),
+            ("varsome", "Varsome"),
+            ("detection_method", "DetecionMethod"),
+            ("segregation", "Segregation"),
+        )
+    }
+    stated = {
+        name: cell.raw
+        for name, cell in cells.items()
+        if cell.source_status is SourceStatus.STATED
+    }
+    normalized = None
+    if stated.keys() - {"detection_method", "segregation"}:
+        try:
+            normalized = build_variant_descriptor(
+                variant_type=stated.get("variant_type"),
+                reported=stated.get("reported"),
+                hg38=stated.get("hg38"),
+                hg38_info=stated.get("hg38_info"),
+                varsome=stated.get("varsome"),
+            )
+        except VariantDescriptorError as exc:
+            raise ObservationExtractionError(
+                f"stated variant cannot be normalized: {exc}"
+            ) from exc
+    return VariantObservation(**cells, normalized=normalized)
+
+
+def _age(row: Mapping[str, Any], header: str) -> ObservedValue[Any]:
+    """Return an age cell with its typed value; weeks need a prenatal cohort."""
+    observed = _observed(row[header])
     if observed.source_status is not SourceStatus.STATED:
         return observed
     try:
-        return ObservedValue(
-            raw=observed.raw,
-            source_status=SourceStatus.STATED,
-            value=parse_source_age(observed.raw, context=context),
-        )
+        parsed = parse_source_age(observed.raw, context=_string(row["Cohort"]))
     except AgeParseError as exc:
-        raise ObservationExtractionError(str(exc)) from exc
+        raise ObservationExtractionError(f"{header}: {exc}") from exc
+    return ObservedValue(
+        raw=observed.raw, source_status=SourceStatus.STATED, value=parsed
+    )
 
 
 def _approved_reviewer(
@@ -229,7 +340,11 @@ def extract_observation(
         )
     individual_id = _string(row["individual_id"])
     report_id = _string(row["report_id"])
-    if not individual_id or not report_id:
+    if any(
+        _observed(identifier).source_status is not SourceStatus.STATED
+        for identifier in (individual_id, report_id)
+    ):
+        # "NR" is not an identifier: it would merge unrelated people.
         raise ObservationExtractionError("individual_id and report_id are required")
     reviewer_source = _string(row["ReviewBy"])
     mapped_reviewer = _approved_reviewer(reviewer_mapping, reviewer_source)
@@ -263,11 +378,11 @@ def extract_observation(
             source_subject_id=individual_id,
             report_id=report_id,
             individual_identifier=_observed(row["IndividualIdentifier"]),
-            sex=_observed(row["Sex"]),
+            sex=_controlled(row, "Sex", _SEXES),
         ),
         publication=PublicationObservation(
             source_key=_observed(row["Publication"]),
-            publication_type=_observed(row["PublicationType"]),
+            publication_type=_controlled(row, "PublicationType", _PUBLICATION_TYPES),
             pmid=publication.pmid if publication is not None else None,
             doi=publication.doi if publication is not None else None,
         ),
@@ -278,27 +393,16 @@ def extract_observation(
             family_history=_observed(row["FamilyHistory"]),
         ),
         ages=TemporalObservation(
-            onset=_age(row["AgeOnset"], context=_string(row["Cohort"])),
-            reported=_age(row["AgeReported"], context=_string(row["Cohort"])),
+            onset=_age(row, "AgeOnset"),
+            reported=_age(row, "AgeReported"),
         ),
-        variant=VariantObservation(
-            variant_type=_observed(row["VariantType"]),
-            reported=_observed(row["VariantReported"]),
-            source_id=_observed(row["ID"]),
-            hg19_info=_observed(row["hg19_INFO"]),
-            hg19=_observed(row["hg19"]),
-            hg38_info=_observed(row["hg38_INFO"]),
-            hg38=_observed(row["hg38"]),
-            varsome=_observed(row["Varsome"]),
-            detection_method=_observed(row["DetecionMethod"]),
-            segregation=_observed(row["Segregation"]),
-        ),
+        variant=_variant(row),
         classification=ClassificationObservation(
-            verdict=_observed(row["verdict_classification"]),
+            verdict=_controlled(row, "verdict_classification", _VERDICTS),
             criteria=_observed(row["criteria_classification"]),
             comment=_observed(row["comment_classification"]),
-            system=_observed(row["system_classification"]),
-            date=_observed(row["date_classification"]),
+            system=_controlled(row, "system_classification", _CLASSIFICATION_SYSTEMS),
+            date=_iso_date(row, "date_classification"),
         ),
         phenotypes=_phenotypes(
             observation_id, row, modifier_vocabulary=modifier_vocabulary

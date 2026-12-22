@@ -2,7 +2,10 @@
 
 import pytest
 
-from migration.source_manifest import SourceManifestError, validate_sheet_headers
+from app.phenopackets.curation.source_manifest import (
+    SourceManifestError,
+    validate_sheet_headers,
+)
 
 
 @pytest.mark.parametrize(

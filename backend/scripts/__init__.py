@@ -10,6 +10,6 @@ This package contains standalone scripts for:
 docs/ontology-defect-report-2026-07-30.md §4.1): it rewrote curator labels
 to match their stored identifier -- a sixth instance of the label-laundering
 defect family, and the one that most directly defeated the importer fix in
-``migration/phenopackets/hpo_mapper.py``. ``app.ontology.conformance.check_label``
+``app/ontology/hpo_mapper.py``. ``app.ontology.conformance.check_label``
 plus ``scripts/ontology_preflight.py`` supersede it.
 """

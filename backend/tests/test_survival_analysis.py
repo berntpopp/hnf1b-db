@@ -133,16 +133,6 @@ class TestParseOnsetOntology:
         )
         assert infantile == 0.5
 
-    def test_age_parser_weeks(self):
-        """Test AgeParser with week string '28w' produces P28W instead of P28Y."""
-        from migration.phenopackets.age_parser import AgeParser
-
-        result = AgeParser.parse_age("28w")
-        assert result == {"iso8601duration": "P28W"}
-
-        result_weeks_days = AgeParser.parse_age("28w3d")
-        assert result_weeks_days == {"iso8601duration": "P28W3D"}
-
     def test_none_input(self):
         """Return None for None input."""
         assert parse_onset_ontology(None) is None

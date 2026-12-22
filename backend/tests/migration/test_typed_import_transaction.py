@@ -13,6 +13,7 @@ from app.phenopackets.curation.import_models import (
     SourceReportBinding,
     SourceSnapshot,
 )
+from app.phenopackets.curation.laterality import modifier_vocabulary_from_rows
 from app.phenopackets.curation.models import (
     AssessmentStatus,
     CurationCorrection,
@@ -20,6 +21,10 @@ from app.phenopackets.curation.models import (
     ProjectionResolution,
 )
 from app.phenopackets.curation.projection import project_individual
+from app.phenopackets.curation.source_manifest import (
+    EXPECTED_HEADERS,
+    build_source_manifest,
+)
 from app.phenopackets.models import (
     ApprovalAttestation,
     Phenopacket,
@@ -27,10 +32,8 @@ from app.phenopackets.models import (
 )
 from app.phenopackets.services.state_service import PhenopacketStateService
 from migration.direct_sheets_to_phenopackets import run_source_import_transaction
-from migration.phenopackets.laterality import modifier_vocabulary_from_rows
 from migration.phenopackets.observation_extractor import extract_observation
 from migration.phenopackets.source_column_map import SOURCE_COLUMNS
-from migration.source_manifest import EXPECTED_HEADERS, build_source_manifest
 from migration.typed_import_service import TypedObservationImportService
 
 
@@ -421,16 +424,13 @@ async def test_complete_changed_snapshot_retires_missing_subject_binding(
     )
 
     subject_bindings = (
-        (
-            await db_session.execute(
-                select(PhenopacketSubjectBinding.source_subject_id).order_by(
-                    PhenopacketSubjectBinding.source_subject_id
-                )
-            )
+        await db_session.execute(
+            select(
+                PhenopacketSubjectBinding.source_subject_id,
+                PhenopacketSubjectBinding.active,
+            ).order_by(PhenopacketSubjectBinding.source_subject_id)
         )
-        .scalars()
-        .all()
-    )
+    ).all()
     report_bindings = (
         await db_session.execute(
             select(SourceReportBinding.report_id, SourceReportBinding.active).order_by(
@@ -438,7 +438,11 @@ async def test_complete_changed_snapshot_retires_missing_subject_binding(
             )
         )
     ).all()
-    assert subject_bindings == ["new-source-subject"]
+    # The record outlives the row, so its binding is retired rather than deleted.
+    assert subject_bindings == [
+        ("new-source-subject", True),
+        ("source-subject", False),
+    ]
     assert report_bindings == [
         ("new-source-report", True),
         ("source-report", False),
@@ -508,19 +512,21 @@ async def test_changed_snapshot_preserves_a_valid_curator_resolution(
 ):
     report_ids = ("source-report-1", "source-report-2")
     manifest, observations = _input(report_ids=report_ids)
-    service = TypedObservationImportService(db_session, actor=curator_user)
-    await service.apply(manifest=manifest, observations_by_subject=observations)
-    record = (await db_session.execute(select(Phenopacket))).scalar_one()
-    initial_revision = (
-        await db_session.execute(select(PhenopacketRevision))
-    ).scalar_one()
-
     conflicted = [
         observations["source-subject"][0],
         _with_renal_cyst_status(
             observations["source-subject"][1], AssessmentStatus.EXCLUDED
         ),
     ]
+    service = TypedObservationImportService(db_session, actor=curator_user)
+    await service.apply(
+        manifest=manifest, observations_by_subject={"source-subject": conflicted}
+    )
+    record = (await db_session.execute(select(Phenopacket))).scalar_one()
+    initial_revision = (
+        await db_session.execute(select(PhenopacketRevision))
+    ).scalar_one()
+
     conflict = project_individual(
         conflicted, [], algorithm_version="1.0"
     ).blocking_conflicts[0]
@@ -538,13 +544,7 @@ async def test_changed_snapshot_preserves_a_valid_curator_resolution(
     record.phenopacket = {
         **record.phenopacket,
         "hnf1bCuration": current.model_copy(
-            update={
-                "observations_by_id": {
-                    str(observation.observation_id): observation
-                    for observation in conflicted
-                },
-                "resolutions_by_id": {resolution.resolution_id: resolution},
-            }
+            update={"resolutions_by_id": {resolution.resolution_id: resolution}}
         ).model_dump(by_alias=True, mode="json"),
     }
     await _finish_import_draft_as_published(

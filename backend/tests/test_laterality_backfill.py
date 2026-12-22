@@ -20,7 +20,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from app.core.config import settings
-from migration.phenopackets.laterality import (
+from app.phenopackets.curation.laterality import (
     modifier_vocabulary_from_rows,
     parse_laterality,
 )
@@ -51,7 +51,7 @@ def test_frozen_parser_matches_the_shared_implementation():
     """The migration's frozen ``_parse_laterality`` must match Task 1's shared one.
 
     The migration deliberately does not import
-    ``migration.phenopackets.laterality.parse_laterality`` -- see the
+    ``app.phenopackets.curation.laterality.parse_laterality`` -- see the
     migration's module docstring "Frozen parsing logic" -- so parity is
     enforced here instead, over every real source value plus edge cases.
     """

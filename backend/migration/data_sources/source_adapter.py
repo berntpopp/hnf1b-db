@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping, Protocol
 
-from migration.source_manifest import SourceManifest
+from app.phenopackets.curation.source_manifest import SourceManifest
 
 
 @dataclass(frozen=True)

@@ -3,7 +3,10 @@
 import pytest
 
 from app.phenopackets.curation.import_repository import ImportRepository
-from migration.source_manifest import EXPECTED_HEADERS, build_source_manifest
+from app.phenopackets.curation.source_manifest import (
+    EXPECTED_HEADERS,
+    build_source_manifest,
+)
 
 
 def _csv(headers: list[str], row: list[str] | None = None) -> bytes:
