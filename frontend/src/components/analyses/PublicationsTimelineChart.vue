@@ -125,16 +125,36 @@
 </template>
 
 <script>
-import { Chart, registerables } from 'chart.js';
-import { ref, computed } from 'vue';
+import {
+  CategoryScale,
+  Chart,
+  Legend,
+  LinearScale,
+  LineController,
+  LineElement,
+  PointElement,
+  Title,
+  Tooltip,
+} from 'chart.js';
+import { ref, computed, markRaw } from 'vue';
+import { useTheme } from 'vuetify';
 import { saveAs } from 'file-saver';
 import { exportDataAsCsv, buildExportFilename } from '@/utils/chartExport';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
 import { useAnnouncer } from '@/composables/useAccessibility';
 import * as API from '@/api';
 
-// Register Chart.js components
-Chart.register(...registerables);
+// Only what a line chart needs, so the rest of Chart.js is tree-shaken.
+Chart.register(
+  CategoryScale,
+  Legend,
+  LinearScale,
+  LineController,
+  LineElement,
+  PointElement,
+  Title,
+  Tooltip
+);
 
 export default {
   name: 'PublicationsTimelineChart',
@@ -155,7 +175,10 @@ export default {
     const summary = computed(() => summarySource.value);
     const a11y = useChartAccessibility({ chartName: props.chartName, summary });
     const { announce } = useAnnouncer();
-    return { ...a11y, summarySource, announce, titleElId };
+    // Canvas text cannot inherit CSS colours, so the theme's are passed in.
+    const theme = useTheme();
+    const themeColors = computed(() => theme.current.value.colors);
+    return { ...a11y, summarySource, announce, titleElId, themeColors };
   },
   data() {
     return {
@@ -181,6 +204,9 @@ export default {
     },
   },
   watch: {
+    themeColors() {
+      if (this.chart) this.renderChart();
+    },
     mode() {
       // Re-process and render chart when mode changes
       if (this.rawPublications.length > 0) {
@@ -240,7 +266,7 @@ export default {
 
         // Render chart
         this.$nextTick(() => {
-          this.renderChart();
+          this.renderChart(); // no-op if unmounted meanwhile: the canvas ref is gone
           window.logService.info('Publications timeline chart rendered successfully');
         });
       } catch (err) {
@@ -269,7 +295,7 @@ export default {
       pubsWithYears.forEach((pub) => {
         const year = pub.year;
         const type = pub.publication_type;
-        const count = pub.phenopacket_count;
+        const count = pub.phenopacket_count || 0;
 
         if (!yearTypeMap[year]) {
           yearTypeMap[year] = {};
@@ -330,8 +356,9 @@ export default {
       if (years.length === 0) {
         this.summarySource = `${this.chartName}: no data.`;
       } else {
-        const totalCount = datasets.reduce(
-          (sum, ds) => sum + ds.data.reduce((s, v) => s + v, 0),
+        // From the annual counts: cumulative values would count each year again.
+        const totalCount = pubsWithYears.reduce(
+          (sum, pub) => sum + (pub.phenopacket_count || 0),
           0
         );
         const typeList = datasets.map((d) => d.label).join(', ');
@@ -352,16 +379,20 @@ export default {
       }
 
       const ctx = this.$refs.chartCanvas.getContext('2d');
+      const textColor = this.themeColors['on-surface'];
+      const grid = { color: `${textColor}26` }; // 15% opacity
 
-      this.chart = new Chart(ctx, {
+      const config = {
         type: 'line',
         data: this.chartData,
         options: {
+          color: textColor,
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
             title: {
               display: true,
+              color: textColor,
               text:
                 this.chartMode === 'cumulative'
                   ? 'Cumulative Phenopackets by Publication Type Over Years'
@@ -381,8 +412,11 @@ export default {
           },
           scales: {
             x: {
+              grid,
+              ticks: { color: textColor },
               title: {
                 display: true,
+                color: textColor,
                 text: 'Year',
                 font: {
                   size: 14,
@@ -390,8 +424,10 @@ export default {
               },
             },
             y: {
+              grid,
               title: {
                 display: true,
+                color: textColor,
                 text:
                   this.chartMode === 'cumulative'
                     ? 'Cumulative Phenopackets'
@@ -402,6 +438,7 @@ export default {
               },
               beginAtZero: true,
               ticks: {
+                color: textColor,
                 precision: 0,
               },
               stacked: false, // Don't stack in cumulative mode (lines show individual totals)
@@ -413,7 +450,9 @@ export default {
             intersect: false,
           },
         },
-      });
+      };
+      // Chart.js tracks its own state; a reactive proxy would only slow it down.
+      this.chart = markRaw(new Chart(ctx, config));
     },
 
     /**
