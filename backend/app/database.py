@@ -4,7 +4,6 @@
 Pool settings and timeouts are loaded from config.yaml.
 """
 
-import logging
 from typing import AsyncGenerator
 
 import sqlalchemy.exc
@@ -18,8 +17,6 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Session, with_loader_criteria
 
 from app.core.config import settings
-
-logger = logging.getLogger(__name__)
 
 
 def build_engine(environment: str) -> AsyncEngine:
@@ -105,47 +102,6 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
-
-
-async def init_db() -> None:
-    """Initialize database tables.
-
-    This should be called on application startup.
-    """
-    logger.info("Initializing database connection...")
-
-    try:
-        async with engine.begin():
-            pass  # Models are registered via explicit imports in routers
-
-            # Create all tables (in production, use Alembic migrations instead)
-            # await conn.run_sync(Base.metadata.create_all)
-
-        logger.info("Database initialized successfully")
-        logger.info(
-            f"Connected to database: {settings.DATABASE_URL.split('@')[1]}"
-        )  # Log without credentials
-
-    except (ConnectionRefusedError, OSError):
-        logger.error("Failed to connect to PostgreSQL database!")
-        logger.error("Make sure to start the database services first:")
-        logger.error("  1. Run: make hybrid-up")
-        logger.error("  2. Wait for containers to be healthy")
-        logger.error("  3. Then run: make server")
-        raise
-    except sqlalchemy.exc.SQLAlchemyError as e:
-        logger.error(f"Failed to initialize database: {e}")
-        raise
-
-
-async def close_db() -> None:
-    """Close database connections.
-
-    This should be called on application shutdown.
-    """
-    logger.info("Closing database connections...")
-    await engine.dispose()
-    logger.info("Database connections closed")
 
 
 def _register_soft_delete_filter() -> None:

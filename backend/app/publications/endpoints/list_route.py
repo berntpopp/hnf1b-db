@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.json_api import JsonApiResponse
 from app.utils.pagination import build_offset_response, parse_sort_parameter
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,13 @@ def _format_authors(raw_authors) -> Optional[str]:
 )
 async def list_publications(
     request: Request,
-    page_number: int = Query(1, alias="page[number]", ge=1, description="Page number"),
+    page_number: int = Query(
+        1,
+        alias="page[number]",
+        ge=1,
+        le=MAX_PAGE_NUMBER,
+        description="Page number",
+    ),
     page_size: int = Query(
         20, alias="page[size]", ge=1, le=1000, description="Page size"
     ),

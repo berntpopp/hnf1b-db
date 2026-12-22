@@ -173,7 +173,6 @@ class MaterializedViewsConfig(BaseModel):
     """Materialized views configuration for aggregation optimization."""
 
     enabled: bool = True
-    auto_refresh_after_import: bool = True
     views: List[str] = [
         "mv_feature_aggregation",
         "mv_disease_aggregation",

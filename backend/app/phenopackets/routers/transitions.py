@@ -41,12 +41,12 @@ from app.phenopackets.models import (
 )
 from app.phenopackets.query_builders import build_phenopacket_response
 from app.phenopackets.repositories import PhenopacketRepository
-from app.phenopackets.routers.crud_helpers import MAX_PAGE_NUMBER
 from app.phenopackets.routers.state_errors import (
     STATE_SERVICE_ERRORS,
     state_http_exception,
 )
 from app.phenopackets.services.state_service import PhenopacketStateService
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 router = APIRouter(tags=["phenopackets-state"])
 logger = logging.getLogger(__name__)

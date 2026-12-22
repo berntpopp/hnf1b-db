@@ -62,8 +62,6 @@ http_cache:
 materialized_views:
   # Enable using materialized views for aggregation queries
   enabled: true
-  # Refresh views automatically after phenopacket import
-  auto_refresh_after_import: true
   # List of views to manage
   views:
     - mv_feature_aggregation

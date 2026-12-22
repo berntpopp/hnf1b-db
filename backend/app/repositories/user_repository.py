@@ -212,16 +212,17 @@ class UserRepository:
             user: User instance to delete
 
         Raises:
-            UserReferencedError: If comments, revisions or review events still
-                reference the user.
+            UserReferencedError: If comments, revisions, review events or an
+                open draft still reference the user.
         """
         await self.db.delete(user)
         try:
             await self.db.commit()
         except IntegrityError as exc:
             await self.db.rollback()
-            # foreign_key_violation / restrict_violation
-            if _sqlstate(exc) in {"23503", "23001"}:
+            # foreign_key_violation / restrict_violation / check_violation: an open
+            # draft must keep its owner (ck_phenopackets_active_edit_owner).
+            if _sqlstate(exc) in {"23503", "23001", "23514"}:
                 raise UserReferencedError from exc
             raise
 

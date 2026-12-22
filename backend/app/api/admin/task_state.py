@@ -154,13 +154,12 @@ class SyncTaskStore:
     Concurrency contract
     --------------------
 
-    The update methods (``increment_processed`` / ``increment_errors`` /
-    ``update_counts``) are **read-modify-write** against the cache and
-    are **not atomic**. This is safe by design because every admin sync
+    ``update_counts`` is **read-modify-write** against the cache and
+    **not atomic**. This is safe by design because every admin sync
     task spawns exactly one writer coroutine for a given ``task_id``
     (see ``sync_service.run_*``), so counter updates never race. If a
     future refactor parallelises a single task across workers, replace
-    these helpers with a Redis ``HINCRBY``-style atomic path before
+    it with a Redis ``HINCRBY``-style atomic path before
     letting the parallel writers loose.
     """
 
@@ -269,24 +268,6 @@ class SyncTaskStore:
         state.recompute_progress()
         await self._save(state)
         return state
-
-    async def increment_processed(self, task_id: str) -> None:
-        """Bump ``processed`` by one and recompute ``progress``."""
-        state = await self._load(task_id)
-        if state is None:
-            return
-        state.processed += 1
-        state.recompute_progress()
-        await self._save(state)
-
-    async def increment_errors(self, task_id: str, count: int = 1) -> None:
-        """Bump the ``errors`` counter (accepts a per-batch count)."""
-        state = await self._load(task_id)
-        if state is None:
-            return
-        state.errors += count
-        state.recompute_progress()
-        await self._save(state)
 
     async def complete(self, task_id: str) -> None:
         """Finish a task, as ``completed_with_errors`` if any item failed."""

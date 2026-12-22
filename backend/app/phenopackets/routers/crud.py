@@ -73,7 +73,7 @@ from app.phenopackets.repositories import (
     resolve_public_contents,
 )
 from app.phenopackets.review.structural import structural_capabilities
-from app.phenopackets.routers.crud_helpers import MAX_PAGE_NUMBER, parse_sort_parameter
+from app.phenopackets.routers.crud_helpers import parse_sort_parameter
 from app.phenopackets.routers.state_errors import (
     STATE_SERVICE_ERRORS,
     state_http_exception,
@@ -94,6 +94,7 @@ from app.phenopackets.services.representation_service import (
 from app.phenopackets.services.revision_ledger import published_origin_id
 from app.phenopackets.services.state_service import PhenopacketStateService
 from app.utils.pagination import build_offset_response
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 router = APIRouter(tags=["phenopackets-crud"])
 logger = logging.getLogger(__name__)

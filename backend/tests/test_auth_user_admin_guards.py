@@ -135,6 +135,40 @@ async def test_user_with_comments_cannot_be_deleted(
 
 
 @pytest.mark.asyncio
+async def test_user_with_an_open_draft_cannot_be_deleted(
+    async_client, admin_headers, db_session
+):
+    """Dropping the owner would leave a draft nobody owns, which a CHECK forbids."""
+    author = await _add_user(db_session, "drafter", role="curator")
+    author_id = author.id
+    created = await async_client.post(
+        "/api/v2/phenopackets/",
+        json={
+            "phenopacket": {
+                "id": "owned-draft",
+                "subject": {"id": "S-1", "sex": "MALE"},
+                "phenotypicFeatures": [
+                    {"type": {"id": "HP:0000107", "label": "Renal cyst"}}
+                ],
+                "metaData": {
+                    "created": "2026-04-11T00:00:00Z",
+                    "createdBy": "test",
+                    "phenopacketSchemaVersion": "2.0",
+                    "resources": [{"id": "hp", "name": "HPO", "namespacePrefix": "HP"}],
+                },
+            }
+        },
+        headers=_headers(author),
+    )
+    assert created.status_code == 200, created.text
+
+    response = await async_client.delete(f"{USERS}/{author_id}", headers=admin_headers)
+
+    assert response.status_code == 409
+    assert "Deactivate" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path",
     [

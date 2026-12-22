@@ -35,6 +35,7 @@ from app.core.api_models import ApiErrorEnvelope
 from app.database import get_db
 from app.models.user import User
 from app.phenopackets.review.policy import ReviewPolicyError
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +254,7 @@ async def list_comments(
     record_id: UUID = Query(..., alias="filter[record_id]"),
     resolved: Optional[str] = Query(None, alias="filter[resolved]"),
     include: Optional[str] = Query(None),
-    page_number: int = Query(1, alias="page[number]", ge=1),
+    page_number: int = Query(1, alias="page[number]", ge=1, le=MAX_PAGE_NUMBER),
     page_size: int = Query(50, alias="page[size]", ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),

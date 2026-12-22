@@ -18,7 +18,7 @@ from app.phenopackets.review.schemas import (
     ReviewQueueQuery,
     ReviewQueueResponse,
 )
-from app.phenopackets.routers.crud_helpers import MAX_PAGE_NUMBER
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 router = APIRouter(tags=["phenopackets-review"])
 

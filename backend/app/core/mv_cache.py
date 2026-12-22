@@ -163,12 +163,3 @@ async def init_mv_cache(db: AsyncSession) -> None:
         db: Database session for checking view availability
     """
     await mv_cache.initialize(db)
-
-
-def get_mv_cache() -> MaterializedViewCache:
-    """Get the global MV cache instance.
-
-    Returns:
-        The singleton MaterializedViewCache instance
-    """
-    return mv_cache
