@@ -20,7 +20,7 @@ from fastmcp import FastMCP
 from hnf1b_mcp.client.api_client import ApiClient
 from hnf1b_mcp.config import char_budget
 from hnf1b_mcp.services.errors import McpToolError
-from hnf1b_mcp.services.individuals import get_individuals
+from hnf1b_mcp.services.individuals import get_individual, get_individuals
 from hnf1b_mcp.services.publications import (
     get_publication_citing_individuals,
     list_publications,
@@ -124,6 +124,26 @@ async def test_stubs_fall_back_when_search_cannot_page(
     await client.aclose()
     assert _ids(seen) == IDS
     assert set(seen[0]) == {"phenopacket_id", "uri"}
+
+
+async def test_stub_page_loads_no_more_than_the_answer_can_hold(
+    backend: respx.MockRouter,
+) -> None:
+    ids = [str(i) for i in range(900)]
+    search = backend.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=listing([{"id": i, "attributes": {"id": i}} for i in ids])
+    )
+    client = ApiClient(base_url=BASE)
+    result = await get_individuals(client, page_size=1000)
+    seen = await _walk(
+        lambda offset: get_individuals(client, page_size=1000, offset=offset),
+        "individuals",
+    )
+    await client.aclose()
+    assert result["page_size"] == 1000
+    assert result["_dropped"]["dropped_records"] > 0  # the budget still decides
+    assert search.calls[0].request.url.params["page[size]"] == "240"
+    assert _ids(seen) == ids
 
 
 async def test_expand_reads_everything_without_a_request_per_record(
@@ -433,3 +453,46 @@ def test_trimming_a_long_list_takes_linear_time() -> None:
     assert len(json.dumps(shaped)) <= 40_000
     one_more = {"rows": payload["rows"][: len(shaped["rows"]) + 1]}
     assert len(json.dumps(one_more)) > 40_000
+
+
+async def test_fields_switched_off_by_a_flag_are_reported(
+    backend: respx.MockRouter,
+) -> None:
+    backend.get(f"{BASE}/phenopackets/pp-1").mock(
+        return_value=httpx.Response(200, json=record("pp-1"))
+    )
+    client = ApiClient(base_url=BASE)
+    result = await get_individual(
+        client, "pp-1", fields=["variants", "subject"], include_variants=False
+    )
+    await client.aclose()
+    assert "variants" not in result
+    assert result["_meta"]["omitted_fields"] == ["variants"]
+
+
+@pytest.mark.parametrize(
+    ("acmg", "expected"), [("BENIGN", "BENIGN"), (None, "PATHOGENIC")]
+)
+async def test_acmg_class_wins_over_interpretation_status(
+    backend: respx.MockRouter, acmg: str | None, expected: str
+) -> None:
+    interpretation = {
+        "interpretationStatus": "PATHOGENIC",
+        "variantInterpretation": {
+            "acmgPathogenicityClassification": acmg,
+            "variationDescriptor": {"id": "v1"},
+        },
+    }
+    row = record(
+        "pp-1",
+        interpretations=[
+            {"id": "i", "diagnosis": {"genomicInterpretations": [interpretation]}}
+        ],
+    )
+    backend.get(f"{BASE}/phenopackets/pp-1").mock(
+        return_value=httpx.Response(200, json=row)
+    )
+    client = ApiClient(base_url=BASE)
+    result = await get_individual(client, "pp-1", response_mode="full")
+    await client.aclose()
+    assert result["variants"][0]["classification"] == expected

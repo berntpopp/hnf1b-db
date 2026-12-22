@@ -32,6 +32,7 @@ from .shaping import (
 #: around 12 KB upstream, so the latter bounds what one call can load.
 MAX_STUB_PAGE_SIZE = 1000
 MAX_RECORD_PAGE_SIZE = 100
+_MIN_STUB_CHARS = 50  # below the size of ``{"phenopacket_id": …, "uri": …}``
 #: Most ids accepted by one batch call, and how many go into one upstream request.
 MAX_IDS = 200
 _BATCH_CHUNK = 100
@@ -688,8 +689,10 @@ async def get_individuals(
         # Copies: an id given twice yields the same record object twice.
         records = [dict(ind) for ind in found[offset:]]
     elif stubs_only:
+        # No more stubs than this can fit the answer, so do not load more.
+        fetch = min(size, char_budget(response_mode) // _MIN_STUB_CHARS)
         records, total = await fetch_window(
-            lambda page: _fetch_stub_page(client, filters, page, size), offset, size
+            lambda page: _fetch_stub_page(client, filters, page, fetch), offset, fetch
         )
         extra_meta["stub_note"] = (
             "Only ids are listed. Pass expand=true, or the ids to"

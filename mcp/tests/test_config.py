@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 from pydantic import ValidationError
 
@@ -60,3 +63,12 @@ def test_settings_are_read_once():
 def test_char_budget_of_unknown_mode_is_compact():
     assert char_budget("minimal") == 4000
     assert char_budget("nonsense") == char_budget("compact") == 12000
+
+
+def test_starting_the_server_does_not_load_the_response_models():
+    """They serve the contract tests only and take memory and start-up time."""
+    code = (
+        "import sys, hnf1b_mcp.server;"
+        "sys.exit('hnf1b_mcp.contract._generated_models' in sys.modules)"
+    )
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
