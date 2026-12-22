@@ -12,18 +12,18 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.utils.search_text import escape_like
+from app.utils.search_text import escape_like, websearch_text
 
 # Search operators of websearch_to_tsquery: "phrase", OR and leading minus.
-_OPERATORS = re.compile(r'"|(?:^|\s)-\w|\sor\s', re.IGNORECASE)
+_OPERATORS = re.compile(r'"|(?:^|[\s(])-[^\W\d_]|\sor\s', re.IGNORECASE)
 
 # Every word must match, honouring operators. 'english' matches the
 # configuration of the index; 'simple' takes over when the query consists of
 # English stop words only, such as the surname "Do".
 _ALL_WORDS = """(CASE
-    WHEN numnode(websearch_to_tsquery('english', :query)) > 0
-    THEN websearch_to_tsquery('english', :query)
-    ELSE websearch_to_tsquery('simple', :query)
+    WHEN numnode(websearch_to_tsquery('english', :words)) > 0
+    THEN websearch_to_tsquery('english', :words)
+    ELSE websearch_to_tsquery('simple', :words)
 END)"""
 
 # Any word may match, as a prefix.
@@ -66,13 +66,14 @@ class GlobalSearchRepository:
         if not any_prefix:
             return None
         if _OPERATORS.search(query):
-            return f"search_vector @@ {_ALL_WORDS}", {"query": query}
+            return f"search_vector @@ {_ALL_WORDS}", {"words": websearch_text(query)}
         return (
             f"(search_vector @@ {_ALL_WORDS}"
             f" OR search_vector @@ {_ANY_PREFIX}"
             " OR label ILIKE :contains)",
             {
                 "query": query,
+                "words": websearch_text(query),
                 "any_prefix": any_prefix,
                 "contains": f"%{escape_like(query)}%",
             },
@@ -218,6 +219,7 @@ class GlobalSearchRepository:
             sql,
             {
                 "query": query,
+                "words": websearch_text(query),
                 "any_prefix": any_prefix,
                 "prefix": f"{escaped}%",
                 "contains": f"%{escaped}%",

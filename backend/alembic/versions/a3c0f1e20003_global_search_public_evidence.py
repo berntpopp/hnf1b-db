@@ -12,6 +12,9 @@
   kept unstemmed as well, because some surnames are English stop words.
 * Diseases marked as excluded no longer label or describe an individual, as
   was already the case for excluded phenotypes.
+* Text of records that contains "@" is left out, because public responses redact
+  strings that hold an email address. A variant identified by such text is
+  omitted; a label falls back to the next best value.
 * JSON arrays are read with lax jsonpath, so one malformed record cannot make
   every later refresh fail.
 
@@ -33,6 +36,9 @@ branch_labels = None
 depends_on = None
 
 _PREVIOUS_DEFINITION = "f9b2c7e1a4d8_search_mv_descriptive_individual_label.py"
+
+# jsonpath filter for strings that may be shown to the public.
+_PUBLIC = '? (!(@ like_regex "@"))'
 
 _CREATE_VIEW = """
 CREATE MATERIALIZED VIEW global_search_index AS
@@ -126,67 +132,87 @@ UNION ALL
 SELECT
     'pp_' || h.phenopacket_id,
     'Individual '
-        || COALESCE(h.content->'subject'->>'id', h.phenopacket_id)
+        || COALESCE(subject.id, h.phenopacket_id)
         || COALESCE(': ' || COALESCE(
             jsonb_path_query_first(
-                h.content, '$.diseases[*] ? (!(@.excluded == true)).term.label'
+                h.content, '$.diseases[*] ? (!(@.excluded == true)).term.label <public>'
             ) #>> '{}',
             jsonb_path_query_first(
                 h.content,
-                '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label'
+                '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label <public>'
             ) #>> '{}'
         ), ''),
     'Phenopacket'::text,
     'Individual'::text,
     setweight(to_tsvector(
         'english',
-        h.phenopacket_id || ' ' || COALESCE(h.content->'subject'->>'id', '')
+        h.phenopacket_id || ' ' || COALESCE(subject.id, '')
     ), 'A') ||
     setweight(to_tsvector('english', COALESCE((
         SELECT string_agg(DISTINCT label #>> '{}', ' ')
         FROM jsonb_path_query(
-            h.content, '$.diseases[*] ? (!(@.excluded == true)).term.label'
+            h.content, '$.diseases[*] ? (!(@.excluded == true)).term.label <public>'
         ) AS label
     ), '')), 'B') ||
     setweight(to_tsvector('english', COALESCE((
         SELECT string_agg(DISTINCT label #>> '{}', ' ')
         FROM jsonb_path_query(
             h.content,
-            '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label'
+            '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label <public>'
         ) AS label
     ), '')), 'C'),
     NULL::text
 FROM public_heads h
+CROSS JOIN LATERAL (
+    SELECT jsonb_path_query_first(h.content, '$.subject.id <public>') #>> '{}' AS id
+) AS subject
 
 UNION ALL
 SELECT * FROM (
-    SELECT DISTINCT ON (descriptor->>'id')
-        'var_' || (descriptor->>'id'),
+    SELECT DISTINCT ON (v.id)
+        'var_' || v.id,
         v.label,
         'Variant'::text,
-        COALESCE(descriptor->>'moleculeContext', 'genomic'),
-        to_tsvector('english', concat_ws(' ',
-            descriptor->>'label',
-            descriptor->'geneContext'->>'symbol',
-            (SELECT string_agg(value #>> '{}', ' ')
-             FROM jsonb_path_query(descriptor, '$.expressions[*].value') AS value)
-        )),
-        pathogenicity
-    FROM variant_records
-    CROSS JOIN LATERAL (
-        SELECT COALESCE(
-            descriptor->>'label',
-            COALESCE(descriptor->'geneContext'->>'symbol', 'Unknown') || ':' ||
-            COALESCE(descriptor->'expressions'->0->>'value', 'unknown')
-        ) AS label
+        COALESCE(v.molecule_context, 'genomic'),
+        to_tsvector('english', concat_ws(' ', v.stated_label, v.symbol, (
+            SELECT string_agg(value #>> '{}', ' ')
+            FROM jsonb_path_query(
+                v.descriptor, '$.expressions[*].value <public>'
+            ) AS value
+        ))),
+        v.pathogenicity
+    FROM (
+        SELECT
+            texts.*,
+            COALESCE(
+                stated_label,
+                COALESCE(symbol, 'Unknown') || ':' ||
+                COALESCE(first_expression, 'unknown')
+            ) AS label
+        FROM (
+            SELECT
+                descriptor,
+                pathogenicity,
+                jsonb_path_query_first(descriptor, '$.id <public>')
+                    #>> '{}' AS id,
+                jsonb_path_query_first(descriptor, '$.label <public>')
+                    #>> '{}' AS stated_label,
+                jsonb_path_query_first(descriptor, '$.geneContext.symbol <public>')
+                    #>> '{}' AS symbol,
+                jsonb_path_query_first(descriptor, '$.moleculeContext <public>')
+                    #>> '{}' AS molecule_context,
+                jsonb_path_query_first(descriptor, '$.expressions[0].value <public>')
+                    #>> '{}' AS first_expression
+            FROM variant_records
+        ) AS texts
     ) AS v
-    WHERE descriptor->>'id' IS NOT NULL
+    WHERE v.id IS NOT NULL
     ORDER BY
-        descriptor->>'id',
+        v.id,
         array_position(
             ARRAY['PATHOGENIC', 'LIKELY_PATHOGENIC', 'UNCERTAIN_SIGNIFICANCE',
                   'LIKELY_BENIGN', 'BENIGN'],
-            pathogenicity
+            v.pathogenicity
         ),
         v.label
 ) AS unique_variants
@@ -211,7 +237,7 @@ def _replace_view(create_statement: str) -> None:
 
 def upgrade() -> None:
     """Create (and thereby populate) the corrected view."""
-    _replace_view(_CREATE_VIEW)
+    _replace_view(_CREATE_VIEW.replace("<public>", _PUBLIC))
 
 
 def downgrade() -> None:

@@ -174,6 +174,54 @@ async def test_variant_shows_only_acmg_classes(
     assert [item["extra_info"] for item in results] == [shown]
 
 
+@pytest.mark.asyncio
+async def test_index_leaves_out_text_that_responses_redact(
+    async_client, db_session, index
+):
+    mail = "alice@clinic.test"
+
+    def variant(descriptor):
+        interpretation = {"variationDescriptor": descriptor}
+        return {"genomicInterpretations": [{"variantInterpretation": interpretation}]}
+
+    await index(
+        "mail-1",
+        {
+            "subject": {"id": mail},
+            "diseases": [
+                {"term": {"label": f"told {mail}"}},
+                {"term": {"label": "Quokka syndrome"}},
+            ],
+            "phenotypicFeatures": [{"type": {"label": f"asked {mail}"}}],
+            "interpretations": [
+                {"diagnosis": variant({"id": f"var:{mail}", "label": "hiddenvariant"})},
+                {
+                    "diagnosis": variant(
+                        {
+                            "id": "var:ok",
+                            "label": mail,
+                            "geneContext": {"symbol": "HNF1B"},
+                            "expressions": [{"value": "c.1A>G"}, {"value": mail}],
+                        }
+                    )
+                },
+            ],
+        },
+    )
+
+    leaks = await db_session.execute(
+        text(
+            "SELECT * FROM global_search_index i "
+            "WHERE i::text LIKE '%@clinic%' OR i::text LIKE '%alice%'"
+        )
+    )
+    assert leaks.all() == []
+    results = (await _search(async_client, q="quokka"))["results"]
+    assert [item["label"] for item in results] == ["Individual mail-1: Quokka syndrome"]
+    results = (await _search(async_client, q="c.1A>G", type="Variant"))["results"]
+    assert [item["label"] for item in results] == ["HNF1B:c.1A>G"]
+
+
 # --- queries ----------------------------------------------------------------
 
 
@@ -206,6 +254,9 @@ async def test_total_follows_the_type_filter(async_client, catalogue):
 @pytest.mark.asyncio
 async def test_search_operators(async_client, catalogue):
     assert await _ids(async_client, q="quokka cysts -diabetes") == ["pub_PMID:81"]
+    # Only a minus before a word excludes.
+    assert "pub_PMID:82" in await _ids(async_client, q="cysts - diabetes")
+    assert "pub_PMID:82" in await _ids(async_client, q="diabetes -50")
     assert await _ids(async_client, q='"cysts renal"') == []
     assert await _ids(async_client, q='"renal cysts"') == ["pub_PMID:81"]
     assert set(await _ids(async_client, q="cysts OR diabetes")) == {
