@@ -1,29 +1,17 @@
-"""Optimistic locking enforcement regression coverage [BUG-04]."""
+"""Optimistic locking enforcement of the edit route [BUG-04]."""
 
 from __future__ import annotations
 
 import pytest
 
-from app.phenopackets.models import PhenopacketCreate, PhenopacketUpdate
-from app.phenopackets.repositories import PhenopacketRepository
-from app.phenopackets.services.phenopacket_service import (
-    PhenopacketService,
-    ServiceConflict,
-)
+URL = "/api/v2/phenopackets"
+RECORD_ID = "LOCK-1"
 
 
-@pytest.fixture
-def make_service(db_session):
-    def _factory() -> PhenopacketService:
-        return PhenopacketService(PhenopacketRepository(db_session))
-
-    return _factory
-
-
-def _minimal_packet(phenopacket_id: str = "LOCK-1") -> dict:
+def _minimal_packet() -> dict:
     return {
-        "id": phenopacket_id,
-        "subject": {"id": f"sub-{phenopacket_id}", "sex": "FEMALE"},
+        "id": RECORD_ID,
+        "subject": {"id": f"sub-{RECORD_ID}", "sex": "FEMALE"},
         "metaData": {
             "created": "2026-08-09T00:00:00Z",
             "createdBy": "test",
@@ -32,59 +20,57 @@ def _minimal_packet(phenopacket_id: str = "LOCK-1") -> dict:
     }
 
 
-@pytest.mark.asyncio
-async def test_phenopacket_update_requires_revision(make_service):
-    """PhenopacketService.update rejects omission of revision [BUG-04]."""
-    service = make_service()
-    await service.create(
-        PhenopacketCreate(phenopacket=_minimal_packet("LOCK-MISSING")),
-        actor_id=None,
+@pytest.fixture
+async def edit(async_client, curator_headers):
+    """Create a record and return a function that sends one edit of it."""
+    created = await async_client.post(
+        f"{URL}/", json={"phenopacket": _minimal_packet()}, headers=curator_headers
     )
-    missing_payload = PhenopacketUpdate(
-        phenopacket=_minimal_packet("LOCK-MISSING"),
-        change_reason="missing revision",
-    )
-    with pytest.raises(ServiceConflict) as excinfo:
-        await service.update("LOCK-MISSING", missing_payload, actor_id=None)
-    assert excinfo.value.code == "revision_mismatch"
+    assert created.status_code == 200, created.text
+    assert created.json()["revision"] == 1
+
+    async def _edit(record_id: str = RECORD_ID, headers=None, **body):
+        return await async_client.put(
+            f"{URL}/{record_id}",
+            json={"phenopacket": _minimal_packet(), "change_reason": "edit", **body},
+            headers={**curator_headers, **(headers or {})},
+        )
+
+    return _edit
 
 
-@pytest.mark.asyncio
-async def test_update_enforces_optimistic_locking_conflict(make_service):
-    """PhenopacketService.update raises ServiceConflict when revision does not match [BUG-04]."""
-    service = make_service()
-    created = await service.create(
-        PhenopacketCreate(phenopacket=_minimal_packet("LOCK-CONFLICT")),
-        actor_id=None,
-    )
-    current_rev = created.revision
-
-    wrong_payload = PhenopacketUpdate(
-        phenopacket=_minimal_packet("LOCK-CONFLICT"),
-        revision=current_rev + 5,
-        change_reason="stale edit",
-    )
-    with pytest.raises(ServiceConflict) as excinfo:
-        await service.update("LOCK-CONFLICT", wrong_payload, actor_id=None)
-    assert excinfo.value.code == "revision_mismatch"
-    assert excinfo.value.detail["current_revision"] == current_rev
-    assert excinfo.value.detail["expected_revision"] == current_rev + 5
+async def test_update_requires_revision(edit):
+    """An edit without a revision is refused instead of overwriting blindly."""
+    response = await edit()
+    assert response.status_code == 428
+    assert response.json()["detail"]["code"] == "precondition_required"
 
 
-@pytest.mark.asyncio
-async def test_update_succeeds_with_matching_revision(make_service):
-    """PhenopacketService.update succeeds and increments revision when revision matches."""
-    service = make_service()
-    created = await service.create(
-        PhenopacketCreate(phenopacket=_minimal_packet("LOCK-OK")),
-        actor_id=None,
-    )
-    current_rev = created.revision
+async def test_update_rejects_a_stale_revision(edit):
+    """An edit based on another revision is a conflict and changes nothing."""
+    response = await edit(revision=6)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "revision_mismatch"
+    assert (await edit(revision=1)).status_code == 200
 
-    valid_payload = PhenopacketUpdate(
-        phenopacket=_minimal_packet("LOCK-OK"),
-        revision=current_rev,
-        change_reason="valid edit",
-    )
-    updated = await service.update("LOCK-OK", valid_payload, actor_id=None)
-    assert updated.revision == current_rev + 1
+
+@pytest.mark.parametrize(
+    "precondition", [{"revision": 1}, {"headers": {"If-Match": '"1"'}}]
+)
+async def test_update_succeeds_with_matching_revision(edit, precondition):
+    """Body field and ETag header both satisfy the precondition."""
+    response = await edit(**precondition)
+    assert response.status_code == 200, response.text
+    assert response.json()["revision"] == 2
+
+
+async def test_update_reports_a_missing_record(edit):
+    """An unknown id is 404 whatever revision is sent."""
+    assert (await edit("LOCK-NONE", revision=1)).status_code == 404
+
+
+async def test_update_reports_validation_errors(edit):
+    """An invalid document is 400 with the reasons."""
+    response = await edit(revision=1, phenopacket={"id": RECORD_ID})
+    assert response.status_code == 400
+    assert response.json()["detail"]["validation_errors"]
