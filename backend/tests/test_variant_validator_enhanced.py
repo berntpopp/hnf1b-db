@@ -280,7 +280,11 @@ class TestVEPAnnotation:
             # Mock successful response with low rate limit
             mock_response = AsyncMock()
             mock_response.status_code = 200
-            mock_response.json = MagicMock(return_value=[{"id": "test"}])
+            mock_response.json = MagicMock(
+                return_value=[
+                    {"id": "test", "most_severe_consequence": "intron_variant"}
+                ]
+            )
             mock_response.headers = {
                 "X-RateLimit-Remaining": "5",  # 5 remaining
                 "X-RateLimit-Limit": "100",  # out of 100 (5% remaining)
@@ -431,7 +435,11 @@ class TestCaching:
         """Test cache miss triggers API call and stores result."""
         validator = VariantValidator()
 
-        mock_response_data = {"cadd_phred": 28.5, "test": "data"}
+        mock_response_data = {
+            "most_severe_consequence": "missense_variant",
+            "cadd_phred": 28.5,
+            "test": "data",
+        }
 
         with (
             patch("httpx.AsyncClient") as mock_client,
@@ -468,7 +476,10 @@ class TestCaching:
 
         # With Redis, cache eviction is handled by Redis TTL
         # We just verify TTL is passed to set_json
-        mock_response_data = {"cadd_phred": 28.5}
+        mock_response_data = {
+            "most_severe_consequence": "missense_variant",
+            "cadd_phred": 28.5,
+        }
 
         with (
             patch("httpx.AsyncClient") as mock_client,

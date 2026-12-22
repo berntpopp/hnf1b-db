@@ -175,7 +175,9 @@ class VEPRecoder:
             return []
         if not isinstance(items, list):
             raise VEPAPIError("Variant Recoder response is not a list")
-        records = [flatten_recoder_result(item) for item in items]
+        records = [
+            flatten_recoder_result(item) for item in items if isinstance(item, dict)
+        ]
         return [record for record in records if record is not None]
 
     @staticmethod

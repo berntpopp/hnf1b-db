@@ -295,6 +295,46 @@ async def test_row_that_the_database_rejects_does_not_stop_the_others(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda result: "not an object",
+        lambda result: result | {"transcript_consequences": [None]},
+        lambda result: result | {"colocated_variants": [{"frequencies": ["x"]}]},
+        lambda result: {k: result[k] for k in ("id", "input")},
+        lambda result: result | {"most_severe_consequence": None},
+        lambda result: {
+            k: v for k, v in result.items() if k != "transcript_consequences"
+        },
+    ],
+)
+async def test_unusable_item_fails_only_itself(ensembl, db_session, damage):
+    """It must neither end the batch nor replace the stored annotation."""
+    good, other = vep_result("splice_donor"), vep_result("frequencies")
+    ensembl.post = _vep_server(good, other)
+    await get_variant_annotations_batch([SNV, OTHER_SNV], db_session)
+
+    ensembl.post = AsyncMock(return_value=_response([damage(good), other]))
+    results = await get_variant_annotations_batch(
+        [SNV, OTHER_SNV], db_session, fetched_by="second", force=True
+    )
+    assert results[SNV] is None
+    assert results[OTHER_SNV] is not None
+    stored = await _stored(db_session)
+    assert stored[SNV].fetched_by != "second"
+    assert stored[SNV].most_severe_consequence == "splice_donor_variant"
+    assert stored[OTHER_SNV].fetched_by == "second"
+
+
+@pytest.mark.asyncio
+async def test_interactive_annotation_refuses_an_incomplete_result(ensembl):
+    """It would otherwise be cached for a day."""
+    ensembl.get = AsyncMock(return_value=_response([{"id": "x"}, "y"]))
+    with pytest.raises(VEPAPIError):
+        await VariantValidator().annotate_variant_with_vep("NM_000458.4:c.544+1G>A")
+
+
+@pytest.mark.asyncio
 async def test_long_indels_can_be_stored(ensembl, db_session):
     """Ids over 100 characters never fitted into the column."""
     long_id = f"17-37739439-C-C{'A' * 150}"

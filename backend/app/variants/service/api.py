@@ -6,7 +6,6 @@ import asyncio
 import logging
 from typing import Dict, List, Optional
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -72,9 +71,9 @@ async def get_variant_annotations_batch(
         except VEPError as exc:
             logger.error("VEP gave no answer for %s variants: %s", len(batch), exc)
             continue
-        except SQLAlchemyError:
+        except Exception:  # noqa: BLE001 - isolate per request, continue with the rest
             await db.rollback()
-            logger.exception("Could not store %s annotations", len(batch))
+            logger.exception("Could not annotate %s variants", len(batch))
             continue
         results.update({vid: annotations[vid] for vid in stored})
 

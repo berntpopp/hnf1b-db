@@ -115,7 +115,15 @@ class VEPAnnotator:
             # VEP drops lines that it cannot parse and still answers 200.
             return None
 
-        annotation = _prefer_chromosome(results)
+        usable = [
+            result
+            for result in results
+            if isinstance(result, dict) and result.get("most_severe_consequence")
+        ]
+        if not usable:
+            raise VEPAPIError("VEP sent an incomplete result")
+
+        annotation = _prefer_chromosome(usable)
         if _vv_pkg.settings.external_apis.vep.cache_enabled:
             await _vv_pkg.cache.set_json(cache_key, annotation, ttl=self._cache_ttl)
         return annotation

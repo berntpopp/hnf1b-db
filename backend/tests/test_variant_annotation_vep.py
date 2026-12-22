@@ -218,7 +218,9 @@ class TestVariantValidator:
 
             mock_200_response = Mock()
             mock_200_response.status_code = 200
-            mock_200_response.json.return_value = [{"id": "test"}]
+            mock_200_response.json.return_value = [
+                {"id": "test", "most_severe_consequence": "intron_variant"}
+            ]
             mock_200_response.headers = {}
 
             mock_client_instance = AsyncMock()
@@ -277,7 +279,9 @@ class TestVariantValidator:
 
             mock_200_response = Mock()
             mock_200_response.status_code = 200
-            mock_200_response.json.return_value = [{"id": "test"}]
+            mock_200_response.json.return_value = [
+                {"id": "test", "most_severe_consequence": "intron_variant"}
+            ]
             mock_200_response.headers = {}
 
             mock_client_instance = AsyncMock()
