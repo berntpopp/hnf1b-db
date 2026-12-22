@@ -10,6 +10,18 @@
 import { extractPNotation } from './hgvs';
 
 /**
+ * Amino-acid ranges of the HNF1B domains (UniProt P35680), by short name.
+ * Must match HNF1B_PROTEIN_DOMAINS in the backend. The 2D plot replaces them
+ * with the API's values when it has them.
+ */
+export const HNF1B_DOMAIN_RANGES = Object.freeze({
+  Dim: { start: 1, end: 31 },
+  'POU-S': { start: 90, end: 173 },
+  'POU-H': { start: 232, end: 305 },
+  TAD: { start: 314, end: 557 },
+});
+
+/**
  * Extract amino acid position from HGVS protein notation.
  * This is extracted from HNF1BProteinVisualization.vue:extractAAPosition()
  *
@@ -44,94 +56,4 @@ export function extractAAPosition(variant) {
   }
 
   return null;
-}
-
-/**
- * Check if an amino acid position falls within any protein domain.
- *
- * @param {number} position - Amino acid position (1-indexed)
- * @param {Array} domains - Array of domain objects with 'start' and 'end' properties
- * @returns {boolean} - True if position is in any domain
- */
-export function isPositionInDomain(position, domains) {
-  if (typeof position !== 'number' || !Array.isArray(domains)) {
-    return false;
-  }
-
-  const pos = parseInt(position);
-  return domains.some((domain) => pos >= domain.start && pos <= domain.end);
-}
-
-/**
- * Get the specific domain for a given amino acid position.
- *
- * @param {number} position - Amino acid position (1-indexed)
- * @param {Array} domains - Array of domain objects with 'start' and 'end' properties
- * @returns {Object|null} - Domain object or null if not in any domain
- */
-export function getDomainForPosition(position, domains) {
-  if (typeof position !== 'number' || !Array.isArray(domains)) {
-    return null;
-  }
-
-  const pos = parseInt(position);
-  // Return first matching domain (domains can overlap)
-  return domains.find((domain) => pos >= domain.start && pos <= domain.end) || null;
-}
-
-/**
- * Get the domain for a variant based on its protein notation.
- *
- * @param {Object} variant - Variant object with 'protein' field
- * @param {Array} domains - Array of domain objects
- * @returns {Object|null} - Domain object or null if not in any domain
- */
-export function getVariantDomain(variant, domains) {
-  const position = extractAAPosition(variant);
-  if (position === null) {
-    return null;
-  }
-  return getDomainForPosition(position, domains);
-}
-
-/**
- * Filter variants by protein domain name.
- *
- * @param {Array} variants - Array of variant objects
- * @param {string} domainName - Domain name to filter by
- * @param {Array} domains - Array of domain objects
- * @returns {Array} - Filtered variants
- */
-export function filterVariantsByDomain(variants, domainName, domains) {
-  if (!Array.isArray(variants) || !domainName || !Array.isArray(domains)) {
-    return variants;
-  }
-
-  return variants.filter((variant) => {
-    const domain = getVariantDomain(variant, domains);
-    return domain && domain.name === domainName;
-  });
-}
-
-/**
- * Get unique domain names from variants (for populating filter dropdowns).
- *
- * @param {Array} variants - Array of variant objects
- * @param {Array} domains - Array of domain objects
- * @returns {Array} - Array of unique domain names
- */
-export function getDomainsFromVariants(variants, domains) {
-  if (!Array.isArray(variants) || !Array.isArray(domains)) {
-    return [];
-  }
-
-  const domainNames = new Set();
-  variants.forEach((variant) => {
-    const domain = getVariantDomain(variant, domains);
-    if (domain) {
-      domainNames.add(domain.name);
-    }
-  });
-
-  return Array.from(domainNames).sort();
 }

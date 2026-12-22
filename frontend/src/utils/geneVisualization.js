@@ -7,6 +7,8 @@
  * @module utils/geneVisualization
  */
 
+import { getSpliceConsequence } from './variants';
+
 /**
  * HNF1B exon coordinates (GRCh38, NM_000458.4)
  * Note: Gene is on minus strand, so exon 1 is at higher genomic coordinates
@@ -102,7 +104,7 @@ export function isVariantCNV(variant) {
   if (match) {
     const start = parseInt(match[1]);
     const end = parseInt(match[2]);
-    const size = end - start;
+    const size = end - start + 1;
     return size >= 50;
   }
   return false;
@@ -123,7 +125,7 @@ export function isVariantIndel(variant) {
     if (match) {
       const start = parseInt(match[1]);
       const end = parseInt(match[2]);
-      const size = end - start;
+      const size = end - start + 1;
       return size < 50;
     }
   }
@@ -142,18 +144,14 @@ export function isVariantIndel(variant) {
 }
 
 /**
- * Check if variant is a splice site variant
+ * Check if variant is a splice site variant (donor +1 to +6, acceptor -1 to -3)
+ * without a protein consequence.
  * @param {Object} variant - Variant object with transcript and protein fields
  * @returns {boolean} True if variant is a splice variant
  */
 export function isVariantSpliceVariant(variant) {
-  if (!variant) return false;
-
-  const hasTranscript = variant.transcript && variant.transcript !== '-';
-  const noProtein = !variant.protein || variant.protein === '-';
-  const isSpliceSite = hasTranscript && /[+-]\d+/.test(variant.transcript);
-
-  return hasTranscript && noProtein && isSpliceSite;
+  if (!variant || (variant.protein && variant.protein !== '-')) return false;
+  return ['Splice Donor', 'Splice Acceptor'].includes(getSpliceConsequence(variant.transcript));
 }
 
 /**

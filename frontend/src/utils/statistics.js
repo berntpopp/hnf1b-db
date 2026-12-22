@@ -8,14 +8,31 @@
  */
 
 /**
+ * Quantile of an ascending-sorted array by linear interpolation (type 7, the
+ * default of R's `quantile` and NumPy's `percentile`).
+ *
+ * @param {number[]} sorted - Values sorted ascending
+ * @param {number} p - Probability between 0 and 1
+ * @returns {number|null} Quantile, or null for an empty array
+ */
+export function quantile(sorted, p) {
+  if (!sorted.length) return null;
+  const position = (sorted.length - 1) * p;
+  const lower = Math.floor(position);
+  const upper = Math.min(lower + 1, sorted.length - 1);
+  return sorted[lower] + (position - lower) * (sorted[upper] - sorted[lower]);
+}
+
+/**
  * Calculate descriptive statistics for an array of numeric values.
+ * `stdDev` is the sample standard deviation (n - 1), null for a single value.
  *
  * @param {number[]} values - Array of numeric values
  * @returns {Object|null} Statistics object or null if empty array
  *
  * @example
  * calculateDescriptiveStats([1, 2, 3, 4, 5])
- * // Returns: { count: 5, mean: 3, median: 3, stdDev: 1.41, min: 1, max: 5, q1: 2, q3: 4 }
+ * // Returns: { count: 5, mean: 3, median: 3, stdDev: 1.58, min: 1, max: 5, q1: 2, q3: 4 }
  */
 export function calculateDescriptiveStats(values) {
   if (!Array.isArray(values) || values.length === 0) return null;
@@ -26,25 +43,18 @@ export function calculateDescriptiveStats(values) {
   const sum = sorted.reduce((a, b) => a + b, 0);
   const mean = sum / n;
 
-  const mid = Math.floor(n / 2);
-  const median = n % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-
-  const squaredDiffs = sorted.map((v) => Math.pow(v - mean, 2));
-  const avgSquaredDiff = squaredDiffs.reduce((a, b) => a + b, 0) / n;
-  const stdDev = Math.sqrt(avgSquaredDiff);
-
-  const q1Index = Math.floor(n * 0.25);
-  const q3Index = Math.floor(n * 0.75);
+  const sumOfSquares = sorted.reduce((total, v) => total + (v - mean) ** 2, 0);
+  const stdDev = n > 1 ? Math.sqrt(sumOfSquares / (n - 1)) : null;
 
   return {
     count: n,
     mean,
-    median,
+    median: quantile(sorted, 0.5),
     stdDev,
     min: sorted[0],
     max: sorted[n - 1],
-    q1: sorted[q1Index],
-    q3: sorted[q3Index],
+    q1: quantile(sorted, 0.25),
+    q3: quantile(sorted, 0.75),
     values: sorted,
   };
 }
@@ -52,13 +62,17 @@ export function calculateDescriptiveStats(values) {
 /**
  * Perform Mann-Whitney U test (non-parametric comparison of two groups).
  *
+ * `rankBiserial` is signed: positive when values in `x` tend to be higher than
+ * in `y`, negative when they tend to be lower (share of pairs with x > y minus
+ * share of pairs with x < y).
+ *
  * @param {number[]} x - First group values
  * @param {number[]} y - Second group values
  * @returns {Object} Test results including U statistic, p-value, and effect size
  *
  * @example
  * mannWhitneyU([1, 2, 3], [4, 5, 6])
- * // Returns: { U: 0, pValue: 0.05, rankBiserial: -1, effectMagnitude: 'large', ... }
+ * // Returns: { U: 0, pValue: 0.1, rankBiserial: -1, effectMagnitude: 'large', ... }
  */
 export function mannWhitneyU(x, y) {
   // Combine and rank
@@ -113,12 +127,13 @@ export function mannWhitneyU(x, y) {
     const variance = (n1 * n2 * (n + 1)) / 12 - (n1 * n2 * tieCorrection) / (12 * n * (n - 1));
     const sigma = Math.sqrt(variance);
     const z = sigma > 0 ? (Math.abs(U - mu) - 0.5) / sigma : 0;
-    pValue = 2 * (1 - normalCDF(z));
+    // The continuity correction makes z negative when U is within 0.5 of its mean.
+    pValue = Math.min(1, 2 * (1 - normalCDF(z)));
     method = tieGroups.length > 0 ? 'normal_tie_corrected' : 'normal';
   }
 
-  // Effect size: Rank-biserial correlation
-  const rankBiserial = 1 - (2 * U) / (n1 * n2);
+  // Effect size: signed rank-biserial correlation. U1 counts pairs with x > y.
+  const rankBiserial = (2 * U1) / (n1 * n2) - 1;
 
   // Interpret effect size magnitude
   const absR = Math.abs(rankBiserial);
@@ -248,4 +263,17 @@ export function getRankBiserialColor(r) {
   if (absR >= 0.3) return 'warning';
   if (absR >= 0.1) return 'info';
   return 'grey';
+}
+
+/**
+ * Say in words what the sign of a rank-biserial correlation means.
+ *
+ * @param {number} r - Rank-biserial correlation from `mannWhitneyU(x, y)`
+ * @param {string} xLabel - Name of the first group (x)
+ * @param {string} yLabel - Name of the second group (y)
+ * @returns {string} Plain-language direction
+ */
+export function describeRankBiserial(r, xLabel, yLabel) {
+  if (!r) return 'Neither group tends to be higher';
+  return `${xLabel} values tend to be ${r > 0 ? 'higher' : 'lower'} than ${yLabel}`;
 }

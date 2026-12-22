@@ -180,4 +180,78 @@ describe('PageVariant.vue (characterization)', () => {
     expect(wrapper.findComponent({ name: 'PhenotypeHeatmap' }).exists()).toBe(true);
     expect(wrapper.vm.heatmapIndividuals[0].features).toHaveLength(3);
   });
+
+  it('requests the variant list once and reads every page of it', async () => {
+    const api = await import('@/api');
+    api.getVariants.mockReset().mockImplementation(async ({ page = 1 }) => ({
+      data: page === 2 ? [variantSample] : [{ ...variantSample, variant_id: 'OTHER' }],
+      meta: { totalPages: 2 },
+    }));
+    const wrapper = await mountPageVariant();
+    await flushPromises();
+    expect(api.getVariants).toHaveBeenCalledTimes(2); // page 1 and page 2, each once
+    expect(wrapper.vm.variant.variant_id).toBe('VAR-001');
+  });
+
+  it('shows an error with retry when loading fails', async () => {
+    const api = await import('@/api');
+    api.getVariants.mockReset().mockRejectedValueOnce(new Error('offline'));
+    const wrapper = await mountPageVariant();
+    await flushPromises();
+    const alert = () => wrapper.find('[data-testid="variant-load-error"]');
+    expect(alert().text()).toContain('offline');
+
+    api.getVariants.mockResolvedValue({ data: [variantSample] });
+    await alert().find('button').trigger('click');
+    await flushPromises();
+    expect(alert().exists()).toBe(false);
+    expect(wrapper.text()).toContain('NM_000458.4:c.544+1G>A');
+  });
+
+  it('keeps the variant of the current route when an earlier response arrives late', async () => {
+    const api = await import('@/api');
+    api.getVariants.mockResolvedValue({
+      data: [variantSample, { ...variantSample, variant_id: 'VAR-002' }],
+    });
+    const answers = {};
+    api.getPhenopacketsByVariant.mockReset().mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          answers[id] = () => resolve({ data: [{ ...phenopacketSample, phenopacket_id: id }] });
+        })
+    );
+    const wrapper = await mountPageVariant();
+    await flushPromises();
+    await wrapper.vm.$router.push('/variants/VAR-002');
+    await flushPromises();
+    answers['VAR-002']();
+    await flushPromises();
+    answers['VAR-001']();
+    await flushPromises();
+    expect(wrapper.vm.variant.variant_id).toBe('VAR-002');
+    expect(wrapper.vm.phenopacketsWithVariant[0].phenopacket_id).toBe('VAR-002');
+  });
+
+  it('marks conflicting classifications, and only those', async () => {
+    const api = await import('@/api');
+    const plain = await mountPageVariant();
+    await flushPromises();
+    expect(plain.text()).not.toContain('Conflicting classifications');
+
+    api.getVariants.mockResolvedValue({
+      data: [{ ...variantSample, classification_conflict: true }],
+    });
+    const conflicting = await mountPageVariant();
+    await flushPromises();
+    expect(conflicting.text()).toContain('Conflicting classifications');
+  });
+
+  it("does not call a 5' UTR variant intronic", async () => {
+    const wrapper = await mountPageVariant();
+    await flushPromises();
+    const consequence = (transcript) => wrapper.vm.getMolecularConsequence({ transcript });
+    expect(consequence('NM_000458.4:c.-150C>T')).toBe('Coding Sequence Variant');
+    expect(consequence('NM_000458.4:c.544+1G>T')).toBe('Splice Donor');
+    expect(consequence('NM_000458.4:c.1046-15C>T')).toBe('Intronic Variant');
+  });
 });

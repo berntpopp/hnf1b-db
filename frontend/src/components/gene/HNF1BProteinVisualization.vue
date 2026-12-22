@@ -112,6 +112,10 @@
           :width="svgWidth"
           :height="svgHeight"
           class="protein-visualization"
+          tabindex="0"
+          role="group"
+          aria-label="HNF1B protein plot. Press plus or minus to zoom, the arrow keys to pan and 0 to reset."
+          @keydown="handleKeyboardShortcuts"
           @mouseleave="hideTooltip"
         >
           <!-- Visible range coordinate labels -->
@@ -135,7 +139,7 @@
               :y1="backboneY"
               :x2="svgWidth - margin.right"
               :y2="backboneY"
-              stroke="#424242"
+              stroke="#9E9E9E"
               stroke-width="4"
             />
 
@@ -150,7 +154,11 @@
                 :height="domainHeight"
                 :fill="domain.color"
                 :opacity="isDomainActive(domain) ? 1 : 0.7"
-                :stroke="isDomainActive(domain) ? '#1976D2' : '#424242'"
+                :stroke="
+                  isDomainActive(domain)
+                    ? 'rgb(var(--v-theme-primary))'
+                    : 'rgb(var(--v-theme-on-surface))'
+                "
                 :stroke-width="isDomainActive(domain) ? 3 : 1.5"
                 class="domain-rect"
                 @mouseenter="showDomainTooltip($event, domain)"
@@ -165,6 +173,7 @@
                 :y="backboneY + 5"
                 text-anchor="middle"
                 class="domain-label"
+                fill="#000000"
               >
                 {{ domain.shortName }}
               </text>
@@ -201,7 +210,8 @@
                 :stroke="getGroupColor(group)"
                 :stroke-width="2"
               />
-              <!-- Lollipop circles (stacked if multiple) -->
+              <!-- Lollipop circles (stacked if multiple). The outline is the background
+                   colour, so neighbours stay apart without hiding their own colour. -->
               <g
                 v-for="(variant, vIndex) in group"
                 :key="`variant-${variant.variant_id}-${vIndex}`"
@@ -211,8 +221,8 @@
                   :cy="backboneY - domainHeight / 2 - getLollipopHeight(group.slice(0, vIndex + 1))"
                   :r="8"
                   :fill="getVariantColor(variant)"
-                  :stroke="'#424242'"
-                  :stroke-width="1.5"
+                  stroke="rgb(var(--v-theme-surface))"
+                  :stroke-width="1"
                   class="lollipop-circle"
                   @mouseenter="showVariantTooltip($event, variant)"
                   @mousemove="updateTooltipPosition($event)"
@@ -343,19 +353,14 @@ import {
   getVariantColorByMode,
   isVariantVisibleByFilters,
 } from '@/utils/variantFilters';
-import { extractAAPosition as extractAAPositionUtil } from '@/utils/proteinDomains';
+import {
+  extractAAPosition as extractAAPositionUtil,
+  HNF1B_DOMAIN_RANGES,
+} from '@/utils/proteinDomains';
 import { calculateTooltipPosition } from '@/utils/tooltip';
-import { isVariantCNV } from '@/utils/geneVisualization';
+import { isVariantCNV, isVariantSpliceVariant } from '@/utils/geneVisualization';
+import { isPlainKey, isWheelZoom } from '@/utils/plotInteraction';
 import VariantPlotControls from '@/components/gene/VariantPlotControls.vue';
-
-// Amino-acid boundaries used by the spatial "Domain" filter. Kept in sync with
-// the fallback domains in data() / UniProt P35680.
-const DOMAIN_BOUNDARIES = {
-  Dimerization: { start: 1, end: 31 },
-  'POU-Specific': { start: 8, end: 173 },
-  'POU-Homeodomain': { start: 232, end: 305 },
-  Transactivation: { start: 314, end: 557 },
-};
 
 // Maps the full domain names (used by the SVG domain rects) to the compact
 // filter values used by the domain chips / activeDomain state.
@@ -413,32 +418,28 @@ export default {
         {
           name: 'Dimerization Domain',
           shortName: 'Dim',
-          start: 1,
-          end: 31, // Corrected from 32
+          ...HNF1B_DOMAIN_RANGES.Dim,
           color: '#FFB74D',
           function: 'Mediates homodimer or heterodimer formation',
         },
         {
           name: 'POU-Specific Domain',
           shortName: 'POU-S',
-          start: 8, // Corrected from 101
-          end: 173, // Corrected from 157
+          ...HNF1B_DOMAIN_RANGES['POU-S'],
           color: '#64B5F6',
           function: 'DNA binding (part 1) - IPR000327',
         },
         {
           name: 'POU Homeodomain',
           shortName: 'POU-H',
-          start: 232, // Corrected from 183
-          end: 305, // Corrected from 243
+          ...HNF1B_DOMAIN_RANGES['POU-H'],
           color: '#4FC3F7',
           function: 'DNA binding (part 2) - IPR001356',
         },
         {
           name: 'Transactivation Domain',
           shortName: 'TAD',
-          start: 314, // Corrected from 400
-          end: 557,
+          ...HNF1B_DOMAIN_RANGES.TAD,
           color: '#81C784',
           function: 'Transcriptional activation',
         },
@@ -448,16 +449,6 @@ export default {
   computed: {
     backboneY() {
       return this.svgHeight / 2;
-    },
-    scaleMarkers() {
-      const markers = [];
-      for (let i = 0; i <= this.proteinLength; i += 100) {
-        markers.push(i);
-      }
-      if (!markers.includes(this.proteinLength)) {
-        markers.push(this.proteinLength);
-      }
-      return markers;
     },
     variantsWithPositions() {
       // If currentVariantId is provided, show only that variant (used on variant detail page)
@@ -493,7 +484,8 @@ export default {
       let result = this.snvVariants.filter((v) => isVariantVisibleByFilters(v, this.filterState));
 
       if (this.activeDomain) {
-        const bounds = DOMAIN_BOUNDARIES[this.activeDomain];
+        // The plotted domains, so the filter always matches the drawn boxes.
+        const bounds = this.domains.find((d) => this.domainFilterValue(d) === this.activeDomain);
         if (bounds) {
           result = result.filter((v) => v.aaPosition >= bounds.start && v.aaPosition <= bounds.end);
         }
@@ -528,13 +520,9 @@ export default {
       const currentVariant = this.variants.find((v) => v.variant_id === this.currentVariantId);
       if (!currentVariant) return false;
 
-      // Splice variants have transcript notation but no protein notation
-      // Also check for splice site indicators: +/- positions or specific consequences
-      const hasTranscript = currentVariant.transcript && currentVariant.transcript !== '-';
+      // Without protein notation the variant has no place in this plot.
       const noProtein = !currentVariant.protein || currentVariant.protein === '-';
-      const isSpliceSite = hasTranscript && /[+-]\d+/.test(currentVariant.transcript);
-
-      return hasTranscript && noProtein && isSpliceSite;
+      return noProtein && isVariantSpliceVariant(currentVariant);
     },
     currentVariantTranscript() {
       if (!this.currentVariantId) return '';
@@ -546,28 +534,27 @@ export default {
     this.updateSVGWidth();
     window.addEventListener('resize', this.updateSVGWidth);
     this.initializeD3Zoom();
-    window.addEventListener('keydown', this.handleKeyboardShortcuts);
 
     // Fetch protein domains from API
     await this.fetchProteinDomains();
   },
   beforeUnmount() {
     window.removeEventListener('resize', this.updateSVGWidth);
-    window.removeEventListener('keydown', this.handleKeyboardShortcuts);
   },
   methods: {
     toggleDomain(value) {
       // Single-select spatial filter: clicking the active domain clears it.
       this.activeDomain = this.activeDomain === value ? null : value;
     },
+    domainFilterValue(domain) {
+      return DOMAIN_NAME_TO_VALUE[domain.name] || domain.shortName;
+    },
     handleDomainClick(domain) {
-      const filterValue = DOMAIN_NAME_TO_VALUE[domain.name] || domain.shortName;
-      this.toggleDomain(filterValue);
+      this.toggleDomain(this.domainFilterValue(domain));
     },
     isDomainActive(domain) {
       if (!this.activeDomain) return false;
-      const filterValue = DOMAIN_NAME_TO_VALUE[domain.name] || domain.shortName;
-      return this.activeDomain === filterValue;
+      return this.activeDomain === this.domainFilterValue(domain);
     },
     getBoundaryLabelOffset(domain, boundaryType) {
       // Check if this boundary label would overlap with an adjacent domain's label
@@ -616,7 +603,9 @@ export default {
 
           // Update protein length from API if available
           if (response.data.length) {
+            const showsAll = this.visibleStart === 1 && this.visibleEnd === this.proteinLength;
             this.proteinLength = response.data.length;
+            if (showsAll) this.visibleEnd = this.proteinLength;
           }
 
           window.logService.info('Successfully loaded protein domains from API', {
@@ -839,22 +828,25 @@ export default {
       // Apply drag behavior
       svg.call(drag);
       svg.style('cursor', 'grab');
+      // d3.drag claims all touches; leave vertical swipes to the page.
+      svg.style('touch-action', 'pan-y');
 
       // Add wheel zoom handler separately
       svg.on('wheel.zoom', (event) => {
-        event.preventDefault();
-        const direction = event.deltaY < 0 ? 'in' : 'out';
-        if (direction === 'in') {
+        if (!isWheelZoom(event, this.$refs.proteinSvg)) return;
+        const before = [this.visibleStart, this.visibleEnd];
+        if (event.deltaY < 0) {
           this.zoomIn();
         } else {
           this.zoomOut();
         }
+        // At either limit nothing changes, so the page scrolls on.
+        const changed = before[0] !== this.visibleStart || before[1] !== this.visibleEnd;
+        if (changed) event.preventDefault();
       });
     },
     handleKeyboardShortcuts(event) {
-      // Only trigger if focused on body or SVG (not in input fields)
-      const target = event.target;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
+      if (!isPlainKey(event)) return;
 
       if (event.key === '+' || event.key === '=') {
         event.preventDefault();
@@ -952,25 +944,25 @@ export default {
 }
 
 .protein-visualization {
-  border: 1px solid #e0e0e0;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
   border-radius: 4px;
-  background-color: #fafafa;
+  background-color: rgb(var(--v-theme-surface));
   display: block;
   cursor: grab;
+}
+
+.protein-visualization:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
 }
 
 .protein-visualization:active {
   cursor: grabbing;
 }
 
-.scale-label {
-  font-size: 10px;
-  fill: #757575;
-}
-
 .coordinate-label {
   font-size: 11px;
-  fill: #757575;
+  fill: rgba(var(--v-theme-on-surface), 0.75);
   font-weight: 500;
 }
 
@@ -990,14 +982,13 @@ export default {
 .domain-label {
   font-size: 11px;
   font-weight: 600;
-  fill: #424242;
   pointer-events: none;
 }
 
 .domain-boundary-label {
   font-size: 9px;
   font-weight: 500;
-  fill: #1565c0;
+  fill: rgb(var(--v-theme-on-surface));
   pointer-events: none;
 }
 
@@ -1008,15 +999,6 @@ export default {
 
 .lollipop-circle:hover {
   opacity: 0.9;
-}
-
-.functional-site {
-  cursor: help;
-  transition: transform 0.2s;
-}
-
-.functional-site:hover {
-  transform: scale(1.3);
 }
 
 .custom-tooltip {

@@ -4,7 +4,6 @@ import vue from '@vitejs/plugin-vue';
 import path from 'path';
 import vuetify from 'vite-plugin-vuetify';
 import { visualizer } from 'rollup-plugin-visualizer';
-import compression from 'vite-plugin-compression';
 import fs from 'fs';
 import { createHash } from 'crypto';
 import subsetFont from 'subset-font';
@@ -98,31 +97,15 @@ export default defineConfig({
       styles: { configFile: 'src/styles/settings.scss' },
     }),
 
-    // Brotli compression (best compression, ~20% smaller than gzip)
-    compression({
-      algorithm: 'brotliCompress',
-      ext: '.br',
-      threshold: 1024,
-      exclude: [/\.(png|jpg|jpeg|gif|webp|avif|ico)$/i],
-    }),
-
-    // Gzip compression (fallback for older browsers)
-    compression({
-      algorithm: 'gzip',
-      ext: '.gz',
-      threshold: 1024,
-      exclude: [/\.(png|jpg|jpeg|gif|webp|avif|ico)$/i],
-    }),
-
-    // Bundle size visualization (all environments)
-    // Creates dist/bundle-analysis.html after build
-    visualizer({
-      filename: 'dist/bundle-analysis.html',
-      open: false,
-      gzipSize: true,
-      brotliSize: true,
-      template: 'treemap',
-    }),
+    // Bundle size report, on request only so it is never published:
+    //   ANALYZE=1 npx vite build  ->  <outDir>/bundle-analysis.html
+    process.env.ANALYZE &&
+      visualizer({
+        filename: 'bundle-analysis.html',
+        emitFile: true, // write into outDir
+        gzipSize: true,
+        template: 'treemap',
+      }),
   ],
 
   resolve: {
@@ -183,8 +166,9 @@ export default defineConfig({
   },
 
   build: {
-    // Hidden sourcemaps for error tracking (not linked from JS)
-    sourcemap: 'hidden',
+    // The whole outDir is published. For a debuggable local build use
+    // `npx vite build --sourcemap`.
+    sourcemap: false,
 
     rollupOptions: {
       output: {
@@ -222,9 +206,6 @@ export default defineConfig({
 
           // Date utilities - split for better caching
           if (id.includes('date-fns')) return 'date-utils';
-
-          // Form validation - only needed on edit pages
-          if (id.includes('yup')) return 'validation';
 
           // File utilities - only needed for downloads
           if (id.includes('file-saver')) return 'file-utils';

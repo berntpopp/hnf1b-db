@@ -20,7 +20,7 @@ export function parseAge(iso8601duration) {
   const weeks = parseInt(matches[3] || 0);
   const days = parseInt(matches[4] || 0);
 
-  return years + months / 12 + (weeks * 7) / 365.25 + days / 365;
+  return years + months / 12 + (weeks * 7 + days) / 365.25;
 }
 
 /**
@@ -48,7 +48,12 @@ export function formatAge(age) {
  * @returns {number|null} Age in years or null
  */
 export function onsetClassToAge(hpoId) {
+  // Same values as the backend's parse_onset_ontology. HPO intervals: juvenile
+  // 5-15 years, adult (the parent class) from 16, young adult 16-40, middle
+  // age 40-60, late after 60.
   const onsetMapping = {
+    'HP:0011460': -0.5, // Embryonal onset
+    'HP:0011461': -0.25, // Fetal onset
     'HP:0030674': -0.25, // Antenatal onset
     'HP:0003577': 0, // Congenital onset
     'HP:0003623': 0, // Neonatal onset (0-4 weeks)
@@ -57,12 +62,15 @@ export function onsetClassToAge(hpoId) {
     // uses it (docs/ontology-defect-report-2026-07-30.md T4; corrected to
     // HP:0003577 "Congenital onset" by backend migration efa98cccfa51).
     'HP:0003593': 0.5, // Infantile onset (1-12 months)
-    'HP:0410280': 3, // Pediatric onset (midpoint ~age 3)
-    'HP:0003621': 5, // Juvenile onset (midpoint ~age 5)
-    'HP:0011462': 12, // Young adult onset (midpoint ~age 12)
-    'HP:0003581': 25, // Adult onset (midpoint ~age 25)
-    'HP:0003596': 40, // Middle age onset (midpoint ~age 40)
-    'HP:0003584': 65, // Late onset (midpoint ~age 65)
+    'HP:0003674': 1, // Postnatal onset (approximate)
+    'HP:0011463': 5, // Childhood onset
+    'HP:0410280': 5, // Pediatric onset
+    'HP:0003621': 10, // Juvenile onset
+    'HP:0025709': 15, // Adolescent onset
+    'HP:0003581': 18, // Adult onset
+    'HP:0011462': 25, // Young adult onset
+    'HP:0003596': 40, // Middle age onset
+    'HP:0003584': 60, // Late onset
   };
 
   // `|| null` would silently turn a legitimate age of 0 (Congenital /
