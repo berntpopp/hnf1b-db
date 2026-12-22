@@ -78,7 +78,7 @@ Variants must have:
 - **Splice variant alert**: Informational alert explaining why splice site variants cannot be displayed in protein view, with biological rationale about RNA splicing effects
 - **Interactive tooltips**: Hover for variant details including amino acid position
 - **Zoom controls**: Zoom in/out/reset for detailed inspection
-- **Data source information**: UniProt link in card title (P35680) and protein reference (NP_000449.3)
+- **Data source information**: UniProt link in card title (P35680) and protein reference (NP_000449.1)
 
 **Note:** Functional DNA-binding site markers were intentionally excluded from this visualization due to inability to verify accuracy against authoritative protein structure references.
 
@@ -111,7 +111,7 @@ Variants must have:
 Variants must have:
 
 - `variant_id`: Unique identifier
-- `protein`: HGVS protein notation (e.g., `NP_000449.3:p.Arg177Ter`)
+- `protein`: HGVS protein notation (e.g., `NP_000449.1:p.Arg177Ter`)
 - `classificationVerdict`: Pathogenicity classification
 - `simple_id`: Display label
 - `transcript`: HGVS transcript notation (optional, for tooltip)
@@ -370,7 +370,7 @@ Ensure parent container has width: 100%:
 - **Chromosome**: 17q12
 - **Coordinates (GRCh38)**: chr17:37,686,430-37,745,059
 - **Transcript**: NM_000458.4 (MANE Select)
-- **Protein**: NP_000449.3 (557 amino acids)
+- **Protein**: NP_000449.1 (557 amino acids)
 - **Gene size**: 58.6 kb
 - **Exons**: 9 coding exons
 - **Strand**: Minus (reverse complement)

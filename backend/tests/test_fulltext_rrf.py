@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from app.core.config import PublicationsRagConfig
 from app.publications.fulltext.rrf import rrf_fuse
 
 
@@ -62,7 +63,7 @@ def test_section_boost_lifts_abstract_above_intro():
     # b is boosted above a despite equal base scores.
     assert ids[0] == "b"
     assert ids[1] == "a"
-    assert math.isclose(score_by_id["b"], 1 / 61 + 1 / 62 + 0.1)
+    assert math.isclose(score_by_id["b"], (1 / 61 + 1 / 62) * 1.1)
     assert math.isclose(score_by_id["a"], 1 / 61 + 1 / 62)
     assert score_by_id["b"] > score_by_id["a"]
 
@@ -122,3 +123,25 @@ def test_boosts_require_both_maps():
     plain = rrf_fuse(["a", "b"], ["b", "a"], k=60)
     assert only_sections == plain
     assert only_boosts == plain
+
+
+def test_configured_boosts_never_override_a_better_match():
+    """The defaults once put an abstract at rank 35 before the best match."""
+    boosts = PublicationsRagConfig().section_boosts
+    ids = [f"p{n:02d}" for n in range(1, 51)]
+    sections = {pid: "methods" for pid in ids} | {"p35": "abstract"}
+    fused = rrf_fuse(ids, [], section_by_id=sections, section_boosts=boosts)
+    assert [pid for pid, _ in fused] == ids
+
+
+def test_configured_boosts_decide_between_equal_matches():
+    """Equal matches share a rank, so the preferred section wins."""
+    boosts = PublicationsRagConfig().section_boosts
+    fused = rrf_fuse(
+        ["a", "b"],
+        [],
+        section_by_id={"a": "methods", "b": "abstract"},
+        section_boosts=boosts,
+        lexical_ranks={"a": 1, "b": 1},
+    )
+    assert [pid for pid, _ in fused] == ["b", "a"]

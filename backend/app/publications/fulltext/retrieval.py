@@ -126,6 +126,12 @@ async def _dense_candidates(
     dense-only passages too (those not present in the lexical leg), before the
     full passage rows are materialized.
     """
+    # An HNSW scan returns at most ``ef_search`` rows (default 40), whatever the
+    # LIMIT is. The setting ends with this transaction.
+    await db.execute(
+        text("SELECT set_config('hnsw.ef_search', :ef_search, true)"),
+        {"ef_search": str(min(1000, max(40, limit)))},
+    )
     params: dict[str, Any] = {
         "model": model_name,
         "qvec": to_vector_literal(qvec),
@@ -320,6 +326,13 @@ async def search_passages(
     lexical_ids = [r.passage_id for r in lexical_rows]
     rows_by_id: dict[str, Any] = {r.passage_id: r for r in lexical_rows}
     lexical_rank = {pid: i + 1 for i, pid in enumerate(lexical_ids)}
+    # Equal lexical scores share the best rank for fusion; the row order among
+    # them is only by PMID and must not beat a section boost.
+    first_rank_of_score: dict[float, int] = {}
+    fusion_rank = {
+        r.passage_id: first_rank_of_score.setdefault(r.lex_score, i)
+        for i, r in enumerate(lexical_rows, start=1)
+    }
 
     # --- dense leg (optional) ---
     dense_ids: list[str] = []
@@ -385,6 +398,7 @@ async def search_passages(
             k=rrf_k,
             section_by_id=section_by_id or None,
             section_boosts=section_boosts or None,
+            lexical_ranks=fusion_rank,
         )
         ordered_ids = [pid for pid, _ in fused]
         scores = dict(fused)

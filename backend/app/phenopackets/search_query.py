@@ -29,6 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
+from app.phenopackets.classification_sql import pathogenicity_sql
 from app.phenopackets.models import Phenopacket, PhenopacketRevision
 from app.phenopackets.query_builders import add_has_variants_filter, add_sex_filter
 from app.phenopackets.repositories.visibility import curator_filter, public_head_query
@@ -89,25 +90,6 @@ def _path(document: Any, *keys: str) -> Any:
 def _text_at(document: Any, path: str) -> ColumnElement[Optional[str]]:
     """Return ``document #>> '{path}'``; ``path`` is a constant of this module."""
     return document.op("#>>", return_type=Text())(literal_column(f"'{{{path}}}'"))
-
-
-def pathogenicity_sql(gi: str) -> str:
-    """Return the ACMG class of the genomicInterpretation ``gi``, or NULL.
-
-    Typed records state it in ``acmgPathogenicityClassification``, imported ones
-    in ``interpretationStatus``. Both fields can hold other values, such as
-    ``NOT_PROVIDED`` or ``CAUSATIVE``, that are no class.
-    """
-    classes = (
-        "ARRAY['PATHOGENIC', 'LIKELY_PATHOGENIC', 'UNCERTAIN_SIGNIFICANCE', "
-        "'LIKELY_BENIGN', 'BENIGN']"
-    )
-    stated = f"{gi}->'variantInterpretation'->>'acmgPathogenicityClassification'"
-    legacy = f"{gi}->>'interpretationStatus'"
-    return (
-        f"(CASE WHEN {stated} = ANY({classes}) THEN {stated} "
-        f"WHEN {legacy} = ANY({classes}) THEN {legacy} END)"
-    )
 
 
 def _json_values(document: Any, path: str, name: str) -> Any:

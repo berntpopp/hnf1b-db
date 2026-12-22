@@ -33,9 +33,10 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 # values read when a new ``VariantValidator`` is constructed after the
 # patch. See the longer comment in ``vep_annotate.py``.
 from app.phenopackets.validation import variant_validator as _vv_pkg
+from app.services.rate_limiter import get_limiter
+from app.variants.service.ensembl import warn_if_quota_is_low
 
 from . import format_validators
-from .rate_limiter import RateLimiter, check_rate_limit_headers
 from .suggestions import get_notation_suggestions
 from .vep_annotate import VEPAnnotator
 from .vep_recoder import VEPRecoder
@@ -49,7 +50,7 @@ class VariantValidator:
     Public API is unchanged from the pre-Wave-4 flat module. Internals
     delegate to four extracted components: the ``format_validators``
     module of pure regex checks, ``suggestions`` for the fuzzy-match
-    helper, ``RateLimiter`` for the Ensembl 15-req/sec budget, and
+    helper, the shared limiter for the Ensembl 15-req/sec budget, and
     the ``VEPAnnotator`` / ``VEPRecoder`` HTTP clients.
     """
 
@@ -65,11 +66,12 @@ class VariantValidator:
         """
         _s = _vv_pkg.settings
 
-        self._rate_limiter = RateLimiter(
-            requests_per_second=_s.rate_limiting.vep.requests_per_second,
+        # Ensembl counts requests per server, so all clients share one limiter.
+        self._rate_limiter = get_limiter(
+            "ensembl", _s.rate_limiting.vep.requests_per_second
         )
         self._annotator = VEPAnnotator(self._rate_limiter)
-        self._recoder = VEPRecoder(self._rate_limiter, self._annotator)
+        self._recoder = VEPRecoder(self._rate_limiter)
 
     # ----------------------------------------------------------------
     # Legacy attribute surface.
@@ -82,32 +84,9 @@ class VariantValidator:
     # ----------------------------------------------------------------
 
     @property
-    def _requests_per_second(self) -> int:
+    def _requests_per_second(self) -> float:
         """Read-only proxy to the shared rate limiter's rps cap."""
         return self._rate_limiter._requests_per_second
-
-    @_requests_per_second.setter
-    def _requests_per_second(self, value: int) -> None:
-        """Write-through to the rate limiter."""
-        self._rate_limiter._requests_per_second = value
-
-    @property
-    def _last_request_time(self) -> float:
-        """Proxy to ``RateLimiter._last_request_time`` (legacy field)."""
-        return self._rate_limiter._last_request_time
-
-    @_last_request_time.setter
-    def _last_request_time(self, value: float) -> None:
-        self._rate_limiter._last_request_time = value
-
-    @property
-    def _request_count(self) -> int:
-        """Proxy to ``RateLimiter._request_count`` (legacy field)."""
-        return self._rate_limiter._request_count
-
-    @_request_count.setter
-    def _request_count(self, value: int) -> None:
-        self._rate_limiter._request_count = value
 
     @property
     def _max_retries(self) -> int:
@@ -302,8 +281,8 @@ class VariantValidator:
         await self._rate_limiter.acquire()
 
     def _check_rate_limit_headers(self, headers: Mapping[str, str]) -> None:
-        """Proxy to the module-level :func:`check_rate_limit_headers`."""
-        check_rate_limit_headers(headers)
+        """Proxy to :func:`warn_if_quota_is_low`."""
+        warn_if_quota_is_low(headers)
 
     @staticmethod
     def _format_error(kind: str, value: str) -> str:

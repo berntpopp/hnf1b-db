@@ -9,6 +9,11 @@ import pytest
 
 from app.core.config import settings
 from app.phenopackets.validation.variant_validator import VariantValidator
+from app.phenopackets.validation.variant_validator.vep_recoder import (
+    flatten_recoder_result,
+)
+from app.variants.service import VEPAPIError
+from tests.ensembl_responses import recoder_response
 
 
 @pytest.fixture
@@ -54,22 +59,7 @@ def mock_vep_annotation_response():
 @pytest.fixture
 def mock_vep_recoder_response():
     """Mock VEP variant_recoder API response."""
-    return [
-        {
-            "input": "rs56116432",
-            "id": ["rs56116432"],
-            "hgvsg": ["NC_000017.11:g.36459258A>G"],
-            "hgvsc": ["ENST00000366667.8:c.544+1G>A", "NM_000458.4:c.544+1G>A"],
-            "hgvsp": [],
-            "spdi": {
-                "seq_id": "NC_000017.11",
-                "position": 36459257,
-                "deleted_sequence": "A",
-                "inserted_sequence": "G",
-            },
-            "vcf_string": "17:36459258-36459258:A:G",
-        }
-    ]
+    return recoder_response("rs1568670479")
 
 
 class TestVariantValidator:
@@ -77,10 +67,6 @@ class TestVariantValidator:
 
     def test_init(self, validator):
         """Test validator initialization with config values."""
-        # Rate limiting state
-        assert validator._last_request_time == 0.0
-        assert validator._request_count == 0
-
         # Values from config (may differ from defaults)
         assert (
             validator._requests_per_second
@@ -330,13 +316,13 @@ class TestVariantValidator:
             mock_client_instance.__aexit__.return_value = AsyncMock()
             mock_client.return_value = mock_client_instance
 
-            result = await validator.recode_variant_with_vep("rs56116432")
+            result = await validator.recode_variant_with_vep("rs1568670479")
 
             assert result is not None
-            assert result["input"] == "rs56116432"
-            assert "hgvsg" in result
-            assert "hgvsc" in result
-            assert "vcf_string" in result
+            assert result["input"] == "rs1568670479"
+            assert result["hgvsg"] == ["NC_000017.11:g.37739439C>T"]
+            assert "NM_000458.4:c.544+1G>A" in result["hgvsc"]
+            assert result["vcf_string"] == "17-37739439-C-T"
 
     @pytest.mark.asyncio
     async def test_recode_variant_vcf_format(
@@ -380,24 +366,10 @@ class TestBatchRecoding:
 
     @pytest.fixture
     def mock_batch_recoder_response(self):
-        """Mock VEP variant_recoder POST API response."""
+        """Two answers of the VEP variant_recoder POST API."""
         return [
-            {
-                "input": "rs56116432",
-                "id": ["rs56116432"],
-                "hgvsg": ["NC_000017.11:g.36459258A>G"],
-                "hgvsc": ["NM_000458.4:c.544+1G>A"],
-                "hgvsp": [],
-                "vcf_string": "17-36459258-A-G",
-            },
-            {
-                "input": "NM_000458.4:c.721C>T",
-                "id": ["rs1169288"],
-                "hgvsg": ["NC_000017.11:g.36459400C>T"],
-                "hgvsc": ["NM_000458.4:c.721C>T"],
-                "hgvsp": ["NP_000449.3:p.Ile241Thr"],
-                "vcf_string": "17-36459400-C-T",
-            },
+            *recoder_response("rs1568670479"),
+            *recoder_response("rs56116432"),
         ]
 
     @pytest.mark.asyncio
@@ -425,14 +397,14 @@ class TestBatchRecoding:
             mock_client.return_value = mock_client_instance
 
             results = await validator.recode_variants_batch(
-                ["rs56116432", "NM_000458.4:c.721C>T"]
+                ["rs56116432", "rs1568670479"]
             )
 
             # Both variants should be recoded
             assert len(results) == 2
             assert results["rs56116432"] is not None
-            assert results["NM_000458.4:c.721C>T"] is not None
-            assert results["rs56116432"]["vcf_string"] == "17-36459258-A-G"
+            assert results["rs1568670479"] is not None
+            assert results["rs56116432"]["vcf_string"] == "9-133256042-C-A"
 
     @pytest.mark.asyncio
     async def test_recode_variants_batch_empty_input(self, validator):
@@ -445,7 +417,7 @@ class TestBatchRecoding:
         self, validator, mock_batch_recoder_response
     ):
         """Test batch recoding with some variants already cached."""
-        cached_result = mock_batch_recoder_response[0]
+        cached_result = flatten_recoder_result(mock_batch_recoder_response[1])
 
         with (
             patch("httpx.AsyncClient") as mock_client,
@@ -462,7 +434,7 @@ class TestBatchRecoding:
 
             mock_response = Mock()
             mock_response.status_code = 200
-            mock_response.json.return_value = [mock_batch_recoder_response[1]]
+            mock_response.json.return_value = [mock_batch_recoder_response[0]]
             mock_response.headers = {}
 
             mock_client_instance = AsyncMock()
@@ -472,13 +444,13 @@ class TestBatchRecoding:
             mock_client.return_value = mock_client_instance
 
             results = await validator.recode_variants_batch(
-                ["rs56116432", "NM_000458.4:c.721C>T"]
+                ["rs56116432", "rs1568670479"]
             )
 
             # Both should have results
             assert len(results) == 2
             # Cached variant should return cached data
-            assert results["rs56116432"]["vcf_string"] == "17-36459258-A-G"
+            assert results["rs56116432"]["vcf_string"] == "9-133256042-C-A"
 
     @pytest.mark.asyncio
     async def test_recode_variants_batch_partial_failure(self, validator):
@@ -493,14 +465,7 @@ class TestBatchRecoding:
             # Only return result for first variant
             mock_response = Mock()
             mock_response.status_code = 200
-            mock_response.json.return_value = [
-                {
-                    "input": "rs56116432",
-                    "id": ["rs56116432"],
-                    "hgvsg": ["NC_000017.11:g.36459258A>G"],
-                    "vcf_string": "17-36459258-A-G",
-                }
-            ]
+            mock_response.json.return_value = recoder_response("rs56116432")
             mock_response.headers = {}
 
             mock_client_instance = AsyncMock()
@@ -534,13 +499,7 @@ class TestBatchRecoding:
 
             mock_200_response = Mock()
             mock_200_response.status_code = 200
-            mock_200_response.json.return_value = [
-                {
-                    "input": "rs56116432",
-                    "id": ["rs56116432"],
-                    "vcf_string": "17-36459258-A-G",
-                }
-            ]
+            mock_200_response.json.return_value = recoder_response("rs56116432")
             mock_200_response.headers = {}
 
             mock_client_instance = AsyncMock()
@@ -564,8 +523,8 @@ class TestRecoderUnexpectedError:
     """Test VEP recoder batch with unexpected HTTP error codes."""
 
     @pytest.mark.asyncio
-    async def test_recode_batch_unexpected_error_returns_none(self, validator):
-        """Test that an unexpected VEP recoder status code returns None for all variants."""
+    async def test_recode_batch_raises_when_ensembl_is_down(self, validator):
+        """Test that an unexpected VEP recoder status code is not reported as unknown variants."""
         with (
             patch("httpx.AsyncClient") as mock_client,
             patch("app.phenopackets.validation.variant_validator.cache") as mock_cache,
@@ -584,9 +543,8 @@ class TestRecoderUnexpectedError:
             mock_client_instance.__aexit__.return_value = AsyncMock()
             mock_client.return_value = mock_client_instance
 
-            results = await validator.recode_variants_batch(["rs56116432"])
-
-            assert results["rs56116432"] is None
+            with patch("asyncio.sleep"), pytest.raises(VEPAPIError):
+                await validator.recode_variants_batch(["rs56116432"])
 
 
 class TestParseVepResponse:

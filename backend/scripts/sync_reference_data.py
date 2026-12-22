@@ -48,6 +48,7 @@ from app.reference.service import (
     initialize_reference_data,
     sync_chr17q12_genes,
 )
+from app.search.mv_refresh import schedule_refresh_if_stale
 
 # Configure logging
 logging.basicConfig(
@@ -84,6 +85,9 @@ async def run_init(session: AsyncSession) -> bool:
             for msg in result.error_messages:
                 print(f"  Error: {msg}")
         return False
+
+    if result.imported:
+        await schedule_refresh_if_stale(max_age_seconds=0)
 
     status = await get_reference_data_status(session)
     print()
@@ -149,7 +153,9 @@ async def run_genes_sync(
 
     if dry_run:
         print("DRY RUN complete - no changes were made")
-    else:
+    elif result.errors == 0:
+        # Genes are part of the global search index.
+        await schedule_refresh_if_stale(max_age_seconds=0)
         print("Gene sync completed successfully!")
 
     return result.errors == 0

@@ -39,7 +39,6 @@ from .ctes import (
     get_variant_sync_status_query,
 )
 from .paths import (
-    CLASSIFICATION_SEVERITY,
     CURRENT_AGE_PATH,
     GI_VARIATION_DESCRIPTOR,
     classification_conflict_sql,
@@ -61,7 +60,6 @@ __all__ = [
     # Paths
     "CURRENT_AGE_PATH",
     "GI_VARIATION_DESCRIPTOR",
-    "CLASSIFICATION_SEVERITY",
     "classification_conflict_sql",
     "has_feature_sql",
     "is_pathogenic_sql",

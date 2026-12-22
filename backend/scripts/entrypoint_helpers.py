@@ -3,6 +3,10 @@
 
 This module provides database query functions that are called from the
 entrypoint script, avoiding complex shell escaping for SQL queries.
+
+The pairs ``publication_metadata``/``pmids`` and
+``variant_annotations``/``variants`` cover the same set that the matching sync
+works on. The entrypoint starts a sync while the first is below the second.
 """
 
 import asyncio
@@ -10,7 +14,10 @@ import sys
 
 from sqlalchemy import text
 
+from app.api.admin.queries import fetch_vep_sync_stats
 from app.database import async_session_maker
+from app.publications.sync import plan_publication_sync
+from app.reference.service import get_reference_data_status
 
 
 async def count_phenopackets() -> int:
@@ -23,82 +30,44 @@ async def count_phenopackets() -> int:
 
 
 async def count_publication_metadata() -> int:
-    """Count cached publication metadata entries."""
+    """Count cited publications whose citation is stored."""
     async with async_session_maker() as session:
-        result = await session.execute(
-            text("SELECT COUNT(*) FROM publication_metadata")
-        )
-        return result.scalar() or 0
+        plan = await plan_publication_sync(session, include_fulltext=False)
+        return plan.cited_with_citation
 
 
 async def count_unique_pmids() -> int:
-    """Count unique PMIDs referenced in phenopackets."""
+    """Count publications cited by phenopackets."""
     async with async_session_maker() as session:
-        result = await session.execute(
-            text("""
-                SELECT COUNT(DISTINCT REPLACE(ext_ref->>'id', 'PMID:', ''))
-                FROM phenopackets,
-                     jsonb_array_elements(
-                         phenopacket->'metaData'->'externalReferences'
-                     ) as ext_ref
-                WHERE ext_ref->>'id' LIKE 'PMID:%'
-                  AND deleted_at IS NULL
-            """)
-        )
-        return result.scalar() or 0
+        plan = await plan_publication_sync(session, include_fulltext=False)
+        return plan.cited
 
 
 async def count_variant_annotations() -> int:
-    """Count cached variant annotations."""
+    """Count variants of published phenopackets that have an annotation."""
     async with async_session_maker() as session:
-        result = await session.execute(text("SELECT COUNT(*) FROM variant_annotations"))
-        return result.scalar() or 0
+        _, annotated = await fetch_vep_sync_stats(session)
+        return annotated
 
 
 async def count_unique_variants() -> int:
-    """Count unique VCF variants in phenopackets."""
+    """Count variants of published phenopackets that VEP can annotate."""
     async with async_session_maker() as session:
-        result = await session.execute(
-            text("""
-                SELECT COUNT(DISTINCT expr->>'value')
-                FROM phenopackets,
-                     jsonb_array_elements(
-                         phenopacket->'interpretations'
-                     ) as interp,
-                     jsonb_array_elements(
-                         interp->'diagnosis'->'genomicInterpretations'
-                     ) as gi,
-                     jsonb_array_elements(
-                         gi->'variantInterpretation'
-                           ->'variationDescriptor'->'expressions'
-                     ) as expr
-                WHERE expr->>'syntax' = 'vcf'
-                  AND deleted_at IS NULL
-            """)
-        )
-        return result.scalar() or 0
+        total, _ = await fetch_vep_sync_stats(session)
+        return total
 
 
 async def count_chr17q12_genes() -> int:
-    """Count genes in chr17q12 region."""
+    """Count genes in the chr17q12 region."""
     async with async_session_maker() as session:
-        result = await session.execute(
-            text("""
-                SELECT COUNT(*)
-                FROM genes
-                WHERE chromosome = '17'
-                  AND start_position >= 36000000
-                  AND end_position <= 39900000
-            """)
-        )
-        return result.scalar() or 0
+        return (await get_reference_data_status(session)).chr17q12_gene_count
 
 
 async def count_genomes(assembly_name: str = "GRCh38") -> int:
     """Count genomes with given assembly name."""
     async with async_session_maker() as session:
         result = await session.execute(
-            text("SELECT COUNT(*) FROM genomes WHERE assembly_name = :name"),
+            text("SELECT COUNT(*) FROM reference_genomes WHERE name = :name"),
             {"name": assembly_name},
         )
         return result.scalar() or 0

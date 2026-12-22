@@ -158,19 +158,6 @@ def test_check_source_row_against_the_real_curation_vocabulary():
     )
 
 
-def test_ontology_service_hardcoded_terms_are_conformant():
-    """Three independent hardcoded maps is how these defects multiplied (§5).
-
-    ``ADDITIONAL_TERMS`` is a module-level constant precisely so this test
-    can import and check every entry, rather than a dict built inline inside
-    a method body.
-    """
-    from app.services.ontology_service import ADDITIONAL_TERMS
-
-    for term_id, label in ADDITIONAL_TERMS.items():
-        assert check_label(term_id, label) is None, f"{term_id}: {label}"
-
-
 def test_hpo_mapper_fallback_is_conformant():
     """T7-T11: every entry in HPOMapper's Sheets-outage fallback dict must be conformant.
 

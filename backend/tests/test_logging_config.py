@@ -174,3 +174,21 @@ def test_mask_email():
     """Enough is left to recognise an address, not to use it."""
     assert mask_email("jane@example.org") == "j***@example.org"
     assert mask_email("not-an-address") == "***"
+
+
+def test_database_detail_is_hidden(log_output):
+    """PostgreSQL quotes the failing row in DETAIL, password hash included."""
+    try:
+        raise ValueError(
+            "null value in column violates not-null constraint\n"
+            "DETAIL:  Failing row contains (7, a@example.org,\nargon2-hash-value).\n"
+            "HINT:  keep me"
+        )
+    except ValueError as exc:
+        logging.getLogger("app.test").exception("insert failed: %s", exc)
+
+    output = log_output()
+
+    assert "insert failed" in output and "keep me" in output
+    assert "DETAIL: [hidden]" in output
+    assert "a@example.org" not in output and "argon2-hash-value" not in output

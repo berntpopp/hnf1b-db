@@ -32,7 +32,9 @@ async def create_admin_user(reset: bool = False) -> None:
     """
     username = settings.ADMIN_USERNAME
 
-    engine = create_async_engine(settings.DATABASE_URL, echo=False)
+    engine = create_async_engine(
+        settings.DATABASE_URL, echo=False, hide_parameters=True
+    )
     async_session_maker = async_sessionmaker(
         engine, class_=AsyncSession, expire_on_commit=False
     )

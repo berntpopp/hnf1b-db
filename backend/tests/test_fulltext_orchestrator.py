@@ -8,16 +8,35 @@ embedding backfill driver with the deterministic FakeEmbeddingProvider.
 import pytest
 from sqlalchemy import text
 
-from app.publications.fulltext import orchestrator, persistence
+from app.publications.fulltext import persistence
 from app.publications.fulltext.embeddings import FakeEmbeddingProvider
 from app.publications.fulltext.orchestrator import (
     PublicationFetchers,
     backfill_embeddings,
     process_publication,
 )
-from app.publications.fulltext.types import AbstractResult, FullTextResult, RawSection
+from app.publications.fulltext.types import (
+    AbstractResult,
+    FullTextResult,
+    RawSection,
+    UpstreamFetchError,
+)
 
 ALLOWED = ["CC0", "CC-BY", "CC-BY-NC", "PMC-OA"]
+
+
+@pytest.fixture(autouse=True)
+async def _citations(db_session):
+    """Store a citation for every PMID below: full text is only added to those."""
+    await db_session.execute(
+        text(
+            "INSERT INTO publication_metadata (pmid, title, authors) "
+            "SELECT 'PMID:' || n, 'A title', '[]'::jsonb "
+            "FROM unnest(ARRAY[10, 11, 12, 13, 14, 15, 30]) AS n"
+        )
+    )
+    await db_session.commit()
+
 
 _BODY = (
     RawSection(
@@ -188,68 +207,6 @@ async def test_passage_ids_unique_across_repeated_sections(db_session):
 
 
 @pytest.mark.asyncio
-async def test_sync_publications_aggregates_and_degrades_fetch_failures(
-    db_session, monkeypatch
-):
-    # A fetch failure degrades gracefully (the pub lands in a lower tier), it is
-    # NOT counted as a hard error — that is the per-leg resilience contract.
-    ft = FullTextResult("PMID:20", "PMC20", "cc by", True, _BODY, "pubtator_full_bioc")
-
-    def fake_build(session, *, abstract_api_key=None):
-        async def fa(pmid):
-            if pmid == "99":
-                raise RuntimeError("transient network blip")
-            return AbstractResult(f"PMID:{pmid}", "abs")
-
-        async def ff(pmid):
-            return ft if pmid == "20" else None
-
-        return PublicationFetchers(fetch_abstract=fa, fetch_fulltext=ff)
-
-    monkeypatch.setattr(orchestrator, "build_fetchers", fake_build)
-    counts = await orchestrator.sync_publications(
-        db_session,
-        ["20", "21", "99"],
-        session=None,
-        allowed_licenses=ALLOWED,
-        rate_limit_delay=0,
-    )
-    assert counts.processed == 3  # all completed (99 degraded to title_only)
-    assert counts.errors == 0  # fetch blips are degraded, not errored
-    assert counts.full_text_fetched == 1  # 20
-    assert counts.abstracts_fetched == 2  # 20 + 21 (99's abstract failed)
-
-
-@pytest.mark.asyncio
-async def test_sync_publications_isolates_hard_errors(db_session, monkeypatch):
-    # A hard failure inside process_publication is counted and the batch
-    # continues (the session is rolled back so later PMIDs still commit).
-    real = orchestrator.process_publication
-
-    async def flaky(db, pmid, **kwargs):
-        if pmid == "99":
-            raise RuntimeError("hard failure")
-        return await real(db, pmid, **kwargs)
-
-    ft = FullTextResult("PMID:20", "PMC20", "cc by", True, _BODY, "pubtator_full_bioc")
-
-    def fake_build(session, *, abstract_api_key=None):
-        return _fetchers("abs", ft)
-
-    monkeypatch.setattr(orchestrator, "build_fetchers", fake_build)
-    monkeypatch.setattr(orchestrator, "process_publication", flaky)
-    counts = await orchestrator.sync_publications(
-        db_session,
-        ["20", "99", "21"],
-        session=None,
-        allowed_licenses=ALLOWED,
-        rate_limit_delay=0,
-    )
-    assert counts.errors == 1
-    assert counts.processed == 2
-
-
-@pytest.mark.asyncio
 async def test_backfill_embeddings_idempotent(db_session):
     ft = FullTextResult("PMID:30", "PMC30", "cc by", True, _BODY, "pubtator_full_bioc")
     await process_publication(
@@ -265,3 +222,189 @@ async def test_backfill_embeddings_idempotent(db_session):
     # Re-run: nothing stale -> zero new embeddings.
     again = await backfill_embeddings(db_session, provider, batch_size=8)
     assert again == 0
+
+
+async def _store_full_text(db, pmid="30"):
+    """Store an abstract and two license-permitted body passages for *pmid*."""
+    ft = FullTextResult(
+        f"PMID:{pmid}", "PMC30", "cc by", True, _BODY, "pubtator_full_bioc"
+    )
+    await process_publication(
+        db, pmid, fetchers=_fetchers("Stored.", ft), allowed_licenses=ALLOWED
+    )
+    return await _snapshot(db, pmid)
+
+
+async def _snapshot(db, pmid="30"):
+    """Return everything the full-text sync owns for *pmid*."""
+    metadata = (
+        await db.execute(
+            text(
+                "SELECT abstract, coverage, license, pmcid, fulltext_fetched_at "
+                "FROM publication_metadata WHERE pmid = :p"
+            ),
+            {"p": f"PMID:{pmid}"},
+        )
+    ).one()
+    passages = (
+        await db.execute(
+            text(
+                "SELECT fetched_at, text FROM publication_fulltext WHERE pmid = :p ORDER BY seq"
+            ),
+            {"p": f"PMID:{pmid}"},
+        )
+    ).fetchall()
+    return tuple(metadata), [tuple(p) for p in passages]
+
+
+async def _down(pmid):
+    raise UpstreamFetchError("HTTP 503")
+
+
+@pytest.mark.asyncio
+async def test_total_outage_changes_nothing(db_session):
+    """An outage once emptied the abstract, the coverage and all passages."""
+    before = await _store_full_text(db_session)
+    outcome = await process_publication(
+        db_session,
+        "30",
+        fetchers=PublicationFetchers(fetch_abstract=_down, fetch_fulltext=_down),
+        allowed_licenses=ALLOWED,
+    )
+    assert "abstract" in outcome.error and "full text" in outcome.error
+    assert await _snapshot(db_session) == before
+
+
+@pytest.mark.asyncio
+async def test_failed_abstract_keeps_the_stored_one(db_session):
+    """Only the full-text leg works: the abstract stays, the body is refreshed."""
+    before, _ = await _store_full_text(db_session)
+    body = (RawSection("results", "A corrected results section.", 0),)
+    ft = FullTextResult("PMID:30", "PMC30", "cc by", True, body)
+    outcome = await process_publication(
+        db_session,
+        "30",
+        fetchers=PublicationFetchers(
+            fetch_abstract=_down, fetch_fulltext=_fetchers(None, ft).fetch_fulltext
+        ),
+        allowed_licenses=ALLOWED,
+    )
+    assert outcome.error == "abstract: HTTP 503"
+    after, passages = await _snapshot(db_session)
+    assert after == before  # includes fulltext_fetched_at, so a retry follows
+    assert [p[1] for p in passages] == ["Stored.", "A corrected results section."]
+
+
+@pytest.mark.asyncio
+async def test_failed_full_text_keeps_the_stored_body(db_session):
+    """Only the abstract leg works: coverage, license and passages stay."""
+    before, passages = await _store_full_text(db_session)
+    outcome = await process_publication(
+        db_session,
+        "30",
+        fetchers=PublicationFetchers(
+            fetch_abstract=_fetchers("New.", None).fetch_abstract, fetch_fulltext=_down
+        ),
+        allowed_licenses=ALLOWED,
+    )
+    assert outcome.error == "full text: HTTP 503"
+    after, passages_after = await _snapshot(db_session)
+    assert after == ("New.", *before[1:])
+    assert passages_after == passages
+
+
+@pytest.mark.asyncio
+async def test_failed_full_text_still_stores_a_first_abstract(db_session):
+    """A new publication gets its abstract, and stays due for the full text."""
+    await process_publication(
+        db_session,
+        "13",
+        fetchers=PublicationFetchers(
+            fetch_abstract=_fetchers("First.", None).fetch_abstract,
+            fetch_fulltext=_down,
+        ),
+        allowed_licenses=ALLOWED,
+    )
+    metadata, passages = await _snapshot(db_session, "13")
+    assert metadata == ("First.", "abstract_only", None, None, None)
+    assert [p[1] for p in passages] == ["First."]
+
+
+@pytest.mark.asyncio
+async def test_body_missing_upstream_is_kept_while_the_license_permits_it(db_session):
+    """PubTator can drop a document again; the stored copy is still licensed."""
+    before, passages = await _store_full_text(db_session)
+    ft = FullTextResult("PMID:30", None, "cc by", True, ())
+    outcome = await process_publication(
+        db_session, "30", fetchers=_fetchers("Stored.", ft), allowed_licenses=ALLOWED
+    )
+    assert outcome.error is None
+    after, passages_after = await _snapshot(db_session)
+    assert after[:4] == before[:4]
+    assert passages_after == passages
+
+
+@pytest.mark.asyncio
+async def test_body_is_dropped_when_the_license_is_withdrawn(db_session):
+    """The license gate still wins over keeping stored text."""
+    await _store_full_text(db_session)
+    ft = FullTextResult("PMID:30", "PMC30", None, False, ())
+    await process_publication(
+        db_session, "30", fetchers=_fetchers("Stored.", ft), allowed_licenses=ALLOWED
+    )
+    metadata, passages = await _snapshot(db_session)
+    assert metadata[1] == "abstract_only"
+    assert [p[1] for p in passages] == ["Stored."]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_passages_keep_their_embeddings(db_session):
+    """A refresh without new text must not cascade to the embeddings."""
+    _, passages = await _store_full_text(db_session)
+    provider = FakeEmbeddingProvider(dim=384)
+    embedded = await backfill_embeddings(db_session, provider)
+    _, passages_after = await _store_full_text(db_session)
+    assert passages_after == passages
+    assert (
+        await persistence.count_embeddings(db_session, model_name=provider.model_name)
+        == embedded
+        == 3
+    )
+
+
+@pytest.mark.asyncio
+async def test_publication_without_citation_is_not_stored(db_session):
+    """No placeholder row: it would look like a stored citation forever."""
+    outcome = await process_publication(
+        db_session, "99", fetchers=_fetchers("abs", None), allowed_licenses=ALLOWED
+    )
+    assert outcome.error == "no citation stored"
+    count = await db_session.scalar(
+        text("SELECT COUNT(*) FROM publication_metadata WHERE pmid = 'PMID:99'")
+    )
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_backfill_embeddings_reads_the_corpus_once(db_session, monkeypatch):
+    """Every batch used to reload and hash all passages again."""
+    await _store_full_text(db_session)
+    calls = []
+    real = persistence.fetch_passages_needing_embedding
+
+    async def counting(*args, **kwargs):
+        calls.append(kwargs)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(persistence, "fetch_passages_needing_embedding", counting)
+    provider = FakeEmbeddingProvider(dim=384)
+    assert await backfill_embeddings(db_session, provider, batch_size=1) == 3
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_backfill_embeddings_honours_max_passages(db_session):
+    """The cap counts passages, not batches."""
+    await _store_full_text(db_session)
+    provider = FakeEmbeddingProvider(dim=384)
+    assert await backfill_embeddings(db_session, provider, max_passages=2) == 2

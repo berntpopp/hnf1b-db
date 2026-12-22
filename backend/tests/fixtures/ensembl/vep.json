@@ -1,0 +1,776 @@
+{
+  "deletion": {
+    "allele_string": "C/-",
+    "assembly_name": "GRCh38",
+    "end": 37686431,
+    "id": "17-37686430-TC-T",
+    "input": "17 37686430 17-37686430-TC-T TC T . . .",
+    "most_severe_consequence": "3_prime_UTR_variant",
+    "seq_region_name": "17",
+    "start": 37686431,
+    "strand": 1,
+    "transcript_consequences": [
+      {
+        "biotype": "protein_coding",
+        "cdna_end": 2434,
+        "cdna_start": 2434,
+        "consequence_terms": [
+          "3_prime_UTR_variant"
+        ],
+        "gene_id": "ENSG00000275410",
+        "gene_symbol": "HNF1B",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:11630",
+        "hgvsc": "ENST00000613727.5:c.*849del",
+        "impact": "MODIFIER",
+        "strand": -1,
+        "transcript_id": "ENST00000613727",
+        "variant_allele": "-"
+      },
+      {
+        "biotype": "protein_coding",
+        "cdna_end": 2790,
+        "cdna_start": 2790,
+        "consequence_terms": [
+          "3_prime_UTR_variant"
+        ],
+        "gene_id": "ENSG00000275410",
+        "gene_symbol": "HNF1B",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:11630",
+        "hgvsc": "ENST00000617811.5:c.*941del",
+        "impact": "MODIFIER",
+        "mane": [
+          "MANE_Select"
+        ],
+        "mane_select": "NM_000458.4",
+        "strand": -1,
+        "transcript_id": "ENST00000617811",
+        "variant_allele": "-"
+      }
+    ]
+  },
+  "deletion_cnv": {
+    "allele_string": "deletion",
+    "assembly_name": "GRCh38",
+    "end": 37832869,
+    "id": "17-36459258-37832869-C-<DEL>",
+    "input": "17 36459258 37832869 DEL + 17-36459258-37832869-C-<DEL>",
+    "most_severe_consequence": "transcript_ablation",
+    "seq_region_name": "17",
+    "start": 36459258,
+    "strand": 1,
+    "transcript_consequences": [
+      {
+        "biotype": "processed_pseudogene",
+        "bp_overlap": 814,
+        "consequence_terms": [
+          "transcript_ablation"
+        ],
+        "gene_id": "ENSG00000274308",
+        "impact": "HIGH",
+        "percentage_overlap": 100,
+        "strand": -1,
+        "transcript_id": "ENST00000610837",
+        "variant_allele": "deletion"
+      },
+      {
+        "biotype": "protein_coding",
+        "bp_overlap": 94612,
+        "consequence_terms": [
+          "transcript_ablation"
+        ],
+        "gene_id": "ENSG00000275066",
+        "gene_symbol": "SYNRG",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:557",
+        "impact": "HIGH",
+        "mane": [
+          "MANE_Select"
+        ],
+        "mane_select": "NM_007247.6",
+        "percentage_overlap": 100,
+        "strand": -1,
+        "transcript_id": "ENST00000612223",
+        "variant_allele": "deletion"
+      }
+    ]
+  },
+  "frequencies": {
+    "allele_string": "A/G",
+    "assembly_name": "GRCh38",
+    "colocated_variants": [
+      {
+        "allele_string": "HGMD_MUTATION",
+        "end": 230710048,
+        "id": "CM920010",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "1",
+        "start": 230710048,
+        "strand": 1
+      },
+      {
+        "allele_string": "COSMIC_MUTATION",
+        "end": 230710048,
+        "id": "COSV64184214",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "1",
+        "somatic": 1,
+        "start": 230710048,
+        "strand": 1
+      },
+      {
+        "allele_string": "A/G",
+        "clin_sig": [
+          "benign"
+        ],
+        "clin_sig_ref_allele": "A",
+        "end": 230710048,
+        "frequencies": {
+          "G": {
+            "af": 0.7051,
+            "afr": 0.9032,
+            "amr": 0.6354,
+            "eas": 0.8532,
+            "eur": 0.4115,
+            "gnomade": 0.458,
+            "gnomade_afr": 0.8474,
+            "gnomade_amr": 0.7093,
+            "gnomade_asj": 0.4336,
+            "gnomade_eas": 0.8252,
+            "gnomade_fin": 0.4365,
+            "gnomade_mid": 0.5354,
+            "gnomade_nfe": 0.4099,
+            "gnomade_remaining": 0.4972,
+            "gnomade_sas": 0.6154,
+            "gnomadg": 0.5782,
+            "gnomadg_afr": 0.8304,
+            "gnomadg_ami": 0.4331,
+            "gnomadg_amr": 0.6321,
+            "gnomadg_asj": 0.4296,
+            "gnomadg_eas": 0.8318,
+            "gnomadg_fin": 0.4469,
+            "gnomadg_mid": 0.4966,
+            "gnomadg_nfe": 0.4207,
+            "gnomadg_remaining": 0.553,
+            "gnomadg_sas": 0.6217,
+            "sas": 0.636
+          }
+        },
+        "id": "rs699",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "1",
+        "start": 230710048,
+        "strand": 1
+      }
+    ],
+    "end": 230710048,
+    "id": "1-230710048-A-G",
+    "input": "1 230710048 1-230710048-A-G A G . . .",
+    "most_severe_consequence": "missense_variant",
+    "seq_region_name": "1",
+    "start": 230710048,
+    "strand": 1,
+    "transcript_consequences": [
+      {
+        "biotype": "lncRNA",
+        "cadd_phred": 0.09,
+        "cadd_raw": -0.639546,
+        "consequence_terms": [
+          "downstream_gene_variant"
+        ],
+        "distance": 650,
+        "gene_id": "ENSG00000244137",
+        "gene_symbol": "CAPN9-AS1",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:58238",
+        "impact": "MODIFIER",
+        "strand": -1,
+        "transcript_id": "ENST00000412344",
+        "variant_allele": "G"
+      },
+      {
+        "amino_acids": "M/T",
+        "biotype": "protein_coding",
+        "cadd_phred": 0.09,
+        "cadd_raw": -0.639546,
+        "cdna_end": 843,
+        "cdna_start": 843,
+        "cds_end": 776,
+        "cds_start": 776,
+        "codons": "aTg/aCg",
+        "consequence_terms": [
+          "missense_variant"
+        ],
+        "gene_id": "ENSG00000135744",
+        "gene_symbol": "AGT",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:333",
+        "hgvsc": "ENST00000366667.6:c.776T>C",
+        "hgvsp": "ENSP00000355627.5:p.Met259Thr",
+        "impact": "MODERATE",
+        "mane": [
+          "MANE_Select"
+        ],
+        "mane_select": "NM_001384479.1",
+        "polyphen_prediction": "benign",
+        "polyphen_score": 0,
+        "protein_end": 259,
+        "protein_start": 259,
+        "sift_prediction": "tolerated",
+        "sift_score": 1,
+        "strand": -1,
+        "transcript_id": "ENST00000366667",
+        "variant_allele": "G"
+      }
+    ]
+  },
+  "hgvs_minus_strand": {
+    "allele_string": "T/C",
+    "assembly_name": "GRCh38",
+    "colocated_variants": [
+      {
+        "allele_string": "HGMD_MUTATION",
+        "end": 230710048,
+        "id": "CM920010",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "1",
+        "start": 230710048,
+        "strand": 1
+      },
+      {
+        "allele_string": "COSMIC_MUTATION",
+        "end": 230710048,
+        "id": "COSV64184214",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "1",
+        "somatic": 1,
+        "start": 230710048,
+        "strand": 1
+      },
+      {
+        "allele_string": "A/G",
+        "clin_sig": [
+          "benign"
+        ],
+        "clin_sig_ref_allele": "A",
+        "end": 230710048,
+        "frequencies": {
+          "C": {
+            "af": 0.7051,
+            "afr": 0.9032,
+            "amr": 0.6354,
+            "eas": 0.8532,
+            "eur": 0.4115,
+            "gnomade": 0.458,
+            "gnomade_afr": 0.8474,
+            "gnomade_amr": 0.7093,
+            "gnomade_asj": 0.4336,
+            "gnomade_eas": 0.8252,
+            "gnomade_fin": 0.4365,
+            "gnomade_mid": 0.5354,
+            "gnomade_nfe": 0.4099,
+            "gnomade_remaining": 0.4972,
+            "gnomade_sas": 0.6154,
+            "gnomadg": 0.5782,
+            "gnomadg_afr": 0.8304,
+            "gnomadg_ami": 0.4331,
+            "gnomadg_amr": 0.6321,
+            "gnomadg_asj": 0.4296,
+            "gnomadg_eas": 0.8318,
+            "gnomadg_fin": 0.4469,
+            "gnomadg_mid": 0.4966,
+            "gnomadg_nfe": 0.4207,
+            "gnomadg_remaining": 0.553,
+            "gnomadg_sas": 0.6217,
+            "sas": 0.636
+          }
+        },
+        "id": "rs699",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "1",
+        "start": 230710048,
+        "strand": 1
+      }
+    ],
+    "end": 230710048,
+    "id": "NM_001384479.1:c.776T>C",
+    "input": "NM_001384479.1:c.776T>C",
+    "most_severe_consequence": "missense_variant",
+    "seq_region_name": "1",
+    "start": 230710048,
+    "strand": -1,
+    "transcript_consequences": [
+      {
+        "biotype": "lncRNA",
+        "cadd_phred": 0.09,
+        "cadd_raw": -0.639546,
+        "consequence_terms": [
+          "downstream_gene_variant"
+        ],
+        "distance": 650,
+        "gene_id": "ENSG00000244137",
+        "gene_symbol": "CAPN9-AS1",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:58238",
+        "impact": "MODIFIER",
+        "strand": -1,
+        "transcript_id": "ENST00000412344",
+        "variant_allele": "C"
+      },
+      {
+        "amino_acids": "M/T",
+        "biotype": "protein_coding",
+        "cadd_phred": 0.09,
+        "cadd_raw": -0.639546,
+        "cdna_end": 843,
+        "cdna_start": 843,
+        "cds_end": 776,
+        "cds_start": 776,
+        "codons": "aTg/aCg",
+        "consequence_terms": [
+          "missense_variant"
+        ],
+        "gene_id": "ENSG00000135744",
+        "gene_symbol": "AGT",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:333",
+        "hgvsc": "ENST00000366667.6:c.776T>C",
+        "hgvsp": "ENSP00000355627.5:p.Met259Thr",
+        "impact": "MODERATE",
+        "mane": [
+          "MANE_Select"
+        ],
+        "mane_select": "NM_001384479.1",
+        "polyphen_prediction": "benign",
+        "polyphen_score": 0,
+        "protein_end": 259,
+        "protein_start": 259,
+        "sift_prediction": "tolerated",
+        "sift_score": 1,
+        "strand": -1,
+        "transcript_id": "ENST00000366667",
+        "variant_allele": "C"
+      }
+    ]
+  },
+  "insertion": {
+    "allele_string": "-/C",
+    "assembly_name": "GRCh38",
+    "colocated_variants": [
+      {
+        "allele_string": "COSMIC_MUTATION",
+        "end": 133257521,
+        "id": "COSV107533852",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "9",
+        "somatic": 1,
+        "start": 133257522,
+        "strand": 1
+      },
+      {
+        "allele_string": "-/C",
+        "end": 133257521,
+        "frequencies": {
+          "C": {
+            "af": 0.3438,
+            "afr": 0.2943,
+            "amr": 0.232,
+            "eas": 0.38,
+            "eur": 0.3946,
+            "gnomade": 0.3585,
+            "gnomade_afr": 0.3024,
+            "gnomade_amr": 0.2228,
+            "gnomade_asj": 0.4181,
+            "gnomade_eas": 0.4282,
+            "gnomade_fin": 0.4632,
+            "gnomade_mid": 0.3886,
+            "gnomade_nfe": 0.3496,
+            "gnomade_remaining": 0.3483,
+            "gnomade_sas": 0.4556,
+            "gnomadg": 0.3538,
+            "gnomadg_afr": 0.3035,
+            "gnomadg_ami": 0.6905,
+            "gnomadg_amr": 0.2831,
+            "gnomadg_asj": 0.4233,
+            "gnomadg_eas": 0.3837,
+            "gnomadg_fin": 0.4766,
+            "gnomadg_mid": 0.3163,
+            "gnomadg_nfe": 0.3647,
+            "gnomadg_remaining": 0.3476,
+            "gnomadg_sas": 0.4467,
+            "sas": 0.4008
+          }
+        },
+        "id": "rs8176719",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "9",
+        "start": 133257522,
+        "strand": 1
+      }
+    ],
+    "end": 133257521,
+    "id": "9-133257521-T-TC",
+    "input": "9 133257521 9-133257521-T-TC T TC . . .",
+    "most_severe_consequence": "frameshift_variant",
+    "seq_region_name": "9",
+    "start": 133257522,
+    "strand": 1,
+    "transcript_consequences": [
+      {
+        "biotype": "protein_coding",
+        "cadd_phred": 26,
+        "cadd_raw": 4.621718,
+        "consequence_terms": [
+          "intron_variant"
+        ],
+        "gene_id": "ENSG00000175164",
+        "gene_symbol": "ABO",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:79",
+        "hgvsc": "ENST00000679909.1:c.28+17640_28+17641insG",
+        "impact": "MODIFIER",
+        "strand": -1,
+        "transcript_id": "ENST00000679909",
+        "variant_allele": "C"
+      },
+      {
+        "amino_acids": "-/X",
+        "biotype": "protein_coding",
+        "cadd_phred": 26,
+        "cadd_raw": 4.621718,
+        "cdna_end": 289,
+        "cdna_start": 288,
+        "cds_end": 259,
+        "cds_start": 258,
+        "codons": "-/G",
+        "consequence_terms": [
+          "frameshift_variant",
+          "splice_region_variant",
+          "intron_variant"
+        ],
+        "gene_id": "ENSG00000175164",
+        "gene_symbol": "ABO",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:79",
+        "hgvsc": "ENST00000611156.5:c.259-1_259insG",
+        "hgvsp": "ENSP00000483265.1:p.Thr87AspfsTer107",
+        "impact": "HIGH",
+        "protein_end": 87,
+        "protein_start": 86,
+        "strand": -1,
+        "transcript_id": "ENST00000611156",
+        "variant_allele": "C"
+      }
+    ]
+  },
+  "rsid": [
+    {
+      "allele_string": "C/A/T",
+      "assembly_name": "GRCh38",
+      "colocated_variants": [
+        {
+          "allele_string": "C/A/T",
+          "end": 133256042,
+          "frequencies": {
+            "A": {
+              "gnomade": 0,
+              "gnomade_afr": 0,
+              "gnomade_amr": 0,
+              "gnomade_asj": 0,
+              "gnomade_eas": 0,
+              "gnomade_fin": 0,
+              "gnomade_mid": 0,
+              "gnomade_nfe": 0,
+              "gnomade_remaining": 0,
+              "gnomade_sas": 0
+            },
+            "T": {
+              "af": 0.0026,
+              "afr": 0,
+              "amr": 0.0014,
+              "eas": 0,
+              "eur": 0.0109,
+              "gnomade": 0.003621,
+              "gnomade_afr": 0.0003679,
+              "gnomade_amr": 0.00229,
+              "gnomade_asj": 0.001803,
+              "gnomade_eas": 0,
+              "gnomade_fin": 0.01486,
+              "gnomade_mid": 0.00122,
+              "gnomade_nfe": 0.003584,
+              "gnomade_remaining": 0.003541,
+              "gnomade_sas": 0.001513,
+              "gnomadg": 0.003043,
+              "gnomadg_afr": 0.0005067,
+              "gnomadg_ami": 0,
+              "gnomadg_amr": 0.001765,
+              "gnomadg_asj": 0.001441,
+              "gnomadg_eas": 0,
+              "gnomadg_fin": 0.01281,
+              "gnomadg_mid": 0,
+              "gnomadg_nfe": 0.003913,
+              "gnomadg_remaining": 0.002365,
+              "gnomadg_sas": 0.0006211,
+              "sas": 0.001
+            }
+          },
+          "id": "rs56116432",
+          "seq_region_name": "9",
+          "start": 133256042,
+          "strand": 1
+        }
+      ],
+      "end": 133256042,
+      "id": "rs56116432",
+      "input": "rs56116432",
+      "most_severe_consequence": "missense_variant",
+      "seq_region_name": "9",
+      "start": 133256042,
+      "strand": 1,
+      "transcript_consequences": [
+        {
+          "amino_acids": "G/D",
+          "biotype": "protein_coding",
+          "cadd_phred": 20.8,
+          "cadd_raw": 2.924769,
+          "cdna_end": 716,
+          "cdna_start": 716,
+          "cds_end": 686,
+          "cds_start": 686,
+          "codons": "gGc/gAc",
+          "consequence_terms": [
+            "missense_variant"
+          ],
+          "gene_id": "ENSG00000175164",
+          "gene_symbol": "ABO",
+          "gene_symbol_source": "HGNC",
+          "hgnc_id": "HGNC:79",
+          "hgvsc": "ENST00000611156.5:c.686G>A",
+          "hgvsp": "ENSP00000483265.1:p.Gly229Asp",
+          "impact": "MODERATE",
+          "polyphen_prediction": "possibly_damaging",
+          "polyphen_score": 0.782,
+          "protein_end": 229,
+          "protein_start": 229,
+          "sift_prediction": "deleterious",
+          "sift_score": 0,
+          "strand": -1,
+          "transcript_id": "ENST00000611156",
+          "variant_allele": "T"
+        },
+        {
+          "amino_acids": "G/V",
+          "biotype": "protein_coding",
+          "cadd_phred": 20.6,
+          "cadd_raw": 2.856589,
+          "cdna_end": 716,
+          "cdna_start": 716,
+          "cds_end": 686,
+          "cds_start": 686,
+          "codons": "gGc/gTc",
+          "consequence_terms": [
+            "missense_variant"
+          ],
+          "gene_id": "ENSG00000175164",
+          "gene_symbol": "ABO",
+          "gene_symbol_source": "HGNC",
+          "hgnc_id": "HGNC:79",
+          "hgvsc": "ENST00000611156.5:c.686G>T",
+          "hgvsp": "ENSP00000483265.1:p.Gly229Val",
+          "impact": "MODERATE",
+          "polyphen_prediction": "possibly_damaging",
+          "polyphen_score": 0.823,
+          "protein_end": 229,
+          "protein_start": 229,
+          "sift_prediction": "deleterious",
+          "sift_score": 0.01,
+          "strand": -1,
+          "transcript_id": "ENST00000611156",
+          "variant_allele": "A"
+        }
+      ]
+    },
+    {
+      "allele_string": "C/A/T",
+      "assembly_name": "GRCh38",
+      "colocated_variants": [
+        {
+          "allele_string": "C/A/T",
+          "end": 82135,
+          "id": "rs56116432",
+          "seq_region_name": "HG2030_PATCH",
+          "start": 82135,
+          "strand": 1
+        }
+      ],
+      "end": 82135,
+      "id": "rs56116432",
+      "input": "rs56116432",
+      "most_severe_consequence": "missense_variant",
+      "seq_region_name": "HG2030_PATCH",
+      "start": 82135,
+      "strand": 1,
+      "transcript_consequences": [
+        {
+          "amino_acids": "G/D",
+          "biotype": "protein_coding",
+          "cdna_end": 701,
+          "cdna_start": 701,
+          "cds_end": 689,
+          "cds_start": 689,
+          "codons": "gGc/gAc",
+          "consequence_terms": [
+            "missense_variant"
+          ],
+          "gene_id": "ENSG00000281879",
+          "gene_symbol": "ABO",
+          "gene_symbol_source": "HGNC",
+          "hgnc_id": "HGNC:79",
+          "hgvsc": "ENST00000644422.3:c.689G>A",
+          "hgvsp": "ENSP00000494079.1:p.Gly230Asp",
+          "impact": "MODERATE",
+          "mane": [
+            "MANE_Select"
+          ],
+          "mane_select": "NM_020469.4",
+          "polyphen_prediction": "possibly_damaging",
+          "polyphen_score": 0.782,
+          "protein_end": 230,
+          "protein_start": 230,
+          "sift_prediction": "deleterious",
+          "sift_score": 0,
+          "strand": -1,
+          "transcript_id": "ENST00000644422",
+          "variant_allele": "T"
+        },
+        {
+          "amino_acids": "G/V",
+          "biotype": "protein_coding",
+          "cdna_end": 701,
+          "cdna_start": 701,
+          "cds_end": 689,
+          "cds_start": 689,
+          "codons": "gGc/gTc",
+          "consequence_terms": [
+            "missense_variant"
+          ],
+          "gene_id": "ENSG00000281879",
+          "gene_symbol": "ABO",
+          "gene_symbol_source": "HGNC",
+          "hgnc_id": "HGNC:79",
+          "hgvsc": "ENST00000644422.3:c.689G>T",
+          "hgvsp": "ENSP00000494079.1:p.Gly230Val",
+          "impact": "MODERATE",
+          "mane": [
+            "MANE_Select"
+          ],
+          "mane_select": "NM_020469.4",
+          "polyphen_prediction": "possibly_damaging",
+          "polyphen_score": 0.823,
+          "protein_end": 230,
+          "protein_start": 230,
+          "sift_prediction": "deleterious",
+          "sift_score": 0.01,
+          "strand": -1,
+          "transcript_id": "ENST00000644422",
+          "variant_allele": "A"
+        }
+      ]
+    }
+  ],
+  "splice_donor": {
+    "allele_string": "C/T",
+    "assembly_name": "GRCh38",
+    "colocated_variants": [
+      {
+        "allele_string": "HGMD_MUTATION",
+        "end": 37739439,
+        "id": "CS011060",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "17",
+        "start": 37739439,
+        "strand": 1
+      },
+      {
+        "allele_string": "HGMD_MUTATION",
+        "end": 37739439,
+        "id": "CS031000",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "17",
+        "start": 37739439,
+        "strand": 1
+      },
+      {
+        "allele_string": "HGMD_MUTATION",
+        "end": 37739439,
+        "id": "CS067124",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "17",
+        "start": 37739439,
+        "strand": 1
+      },
+      {
+        "allele_string": "C/T",
+        "clin_sig": [
+          "likely_pathogenic",
+          "pathogenic"
+        ],
+        "clin_sig_ref_allele": "C",
+        "end": 37739439,
+        "id": "rs1568670479",
+        "phenotype_or_disease": 1,
+        "seq_region_name": "17",
+        "start": 37739439,
+        "strand": 1
+      }
+    ],
+    "end": 37739439,
+    "id": "17-37739439-C-T",
+    "input": "17 37739439 17-37739439-C-T C T . . .",
+    "most_severe_consequence": "splice_donor_variant",
+    "seq_region_name": "17",
+    "start": 37739439,
+    "strand": 1,
+    "transcript_consequences": [
+      {
+        "biotype": "protein_coding",
+        "cadd_phred": 34,
+        "cadd_raw": 6.532367,
+        "consequence_terms": [
+          "splice_donor_variant"
+        ],
+        "gene_id": "ENSG00000275410",
+        "gene_symbol": "HNF1B",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:11630",
+        "hgvsc": "ENST00000613727.5:c.544+1G>A",
+        "impact": "HIGH",
+        "strand": -1,
+        "transcript_id": "ENST00000613727",
+        "variant_allele": "T"
+      },
+      {
+        "biotype": "protein_coding",
+        "cadd_phred": 34,
+        "cadd_raw": 6.532367,
+        "consequence_terms": [
+          "splice_donor_variant"
+        ],
+        "gene_id": "ENSG00000275410",
+        "gene_symbol": "HNF1B",
+        "gene_symbol_source": "HGNC",
+        "hgnc_id": "HGNC:11630",
+        "hgvsc": "ENST00000617811.5:c.544+1G>A",
+        "impact": "HIGH",
+        "mane": [
+          "MANE_Select"
+        ],
+        "mane_select": "NM_000458.4",
+        "strand": -1,
+        "transcript_id": "ENST00000617811",
+        "variant_allele": "T"
+      }
+    ]
+  }
+}

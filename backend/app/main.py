@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app import hpo_proxy, variant_validator_endpoint
+from app import variant_validator_endpoint
 from app.api import auth_endpoints
 from app.api.admin import router as admin_router
 from app.api.version import router as version_router
@@ -114,7 +114,6 @@ app.include_router(phenopackets_router, prefix="/api/v2")
 app.include_router(publication_endpoints.router)
 app.include_router(auth_endpoints.router)
 app.include_router(admin_router)
-app.include_router(hpo_proxy.router)
 app.include_router(variant_validator_endpoint.router)
 app.include_router(ontology_router.router, prefix="/api/v2")
 app.include_router(reference_router.router, prefix="/api/v2")

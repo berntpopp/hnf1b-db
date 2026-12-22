@@ -1,12 +1,4 @@
-"""Ensembl VEP REST client for the variants service.
-
-Extracted during Wave 4 from the monolithic ``variants/service.py``.
-Owns the HTTP round-trip (``_fetch_from_vep``) and the response
-parsing (``_parse_vep_response`` + two small extractors). All of
-these functions are re-exported at the package level so the
-``tests/test_variant_annotation_vep.py`` regression suite, which
-imports ``_parse_vep_response`` directly, keeps working unchanged.
-"""
+"""Batch annotation with Ensembl VEP: request and response parsing."""
 
 from __future__ import annotations
 
@@ -14,247 +6,148 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import httpx
-
-from app.core.config import settings
-
-from .errors import (
-    VEPAPIError,
-    VEPNotFoundError,
-    VEPRateLimitError,
-    VEPTimeoutError,
-)
-from .validators import _format_variant_for_vep
+from .ensembl import BACKGROUND_MAX_WAIT, VEP_PARAMS, request_ensembl
+from .errors import VEPAPIError
+from .validators import _format_variant_for_vep, is_cnv_variant
 
 logger = logging.getLogger(__name__)
 
 
 async def _fetch_from_vep(variant_ids: List[str]) -> Dict[str, dict]:
-    """Fetch annotations from the Ensembl VEP REST API.
+    """Fetch annotations with ``POST /vep/homo_sapiens/region``.
 
-    Uses ``POST /vep/homo_sapiens/region`` with the correct input
-    format per variant type:
+    VEP detects the input format from the first line of a request and silently
+    drops lines in another format. Sequence variants (VCF lines) and structural
+    variants (``CHROM START END TYPE``) therefore go into separate requests.
 
-    - SNV/indels: VCF format ``CHROM POS ID REF ALT QUAL FILTER INFO``
-    - CNV/SVs: VEP default SV format ``CHROM START END SV_TYPE STRAND ID``
-
-    Implements exponential backoff + jitter through the shared
-    :func:`app.core.retry.retry_async` helper.
+    Returns:
+        The annotations by variant id. Variants that VEP does not know are
+        missing.
 
     Raises:
-        VEPRateLimitError: 429 responses.
-        VEPNotFoundError: 400 (invalid variant format) — non-retryable.
-        VEPTimeoutError: timeout after all retries exhausted.
-        VEPAPIError: other server errors (5xx), wrapped for retry.
+        VEPError: When Ensembl gives no answer or rejects the whole request.
     """
-    from app.core.retry import RetryConfig, retry_async
-
-    if not variant_ids:
-        return {}
-
-    vep_variants: List[str] = []
-    for vid in variant_ids:
-        formatted = _format_variant_for_vep(vid)
-        if formatted:
-            vep_variants.append(formatted)
+    lines: Dict[bool, List[str]] = {False: [], True: []}
+    for variant_id in variant_ids:
+        line = _format_variant_for_vep(variant_id)
+        if line:
+            lines[is_cnv_variant(variant_id)].append(line)
         else:
-            logger.warning("Skipping unrecognized variant format: %s", vid)
+            logger.warning("Skipping unrecognized variant format: %s", variant_id)
 
-    if not vep_variants:
-        return {}
-
-    vep_base_url = settings.external_apis.vep.base_url
-    vep_timeout = settings.external_apis.vep.timeout_seconds
-    max_retries = settings.external_apis.vep.max_retries
-    base_delay = settings.external_apis.vep.retry_backoff_factor
-
-    endpoint = f"{vep_base_url}/vep/homo_sapiens/region"
-    params = {
-        "CADD": "1",
-        "hgvs": "1",
-        "mane": "1",
-        "gencode_primary": "1",
-    }
-
-    retry_config = RetryConfig(
-        max_attempts=max_retries,
-        base_delay=base_delay,
-        max_delay=60.0,
-        exponential_base=2.0,
-        jitter=True,
-        retryable_exceptions=(
-            httpx.TimeoutException,
-            httpx.NetworkError,
-            VEPAPIError,
-        ),
-        non_retryable_exceptions=(
-            VEPNotFoundError,
-            VEPRateLimitError,
-        ),
-    )
-
-    def on_retry(exc: Exception, attempt: int, delay: float) -> None:
-        logger.warning(
-            "VEP request failed (attempt %s/%s): %s. Retrying in %.1fs",
-            attempt + 1,
-            max_retries,
-            type(exc).__name__,
-            delay,
+    annotations: Dict[str, dict] = {}
+    for batch in lines.values():
+        if not batch:
+            continue
+        results = await request_ensembl(
+            "/vep/homo_sapiens/region",
+            params=VEP_PARAMS,
+            json_body={"variants": batch},
+            max_wait=BACKGROUND_MAX_WAIT,
         )
+        if not isinstance(results, list):
+            raise VEPAPIError("VEP response is not a list")
+        annotations.update(_parse_vep_response(results, variant_ids))
+    return annotations
 
-    async def make_vep_request() -> Dict[str, dict]:
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                endpoint,
-                json={"variants": vep_variants},
-                params=params,
-                headers={"Content-Type": "application/json"},
-                timeout=vep_timeout,
-            )
 
-            if response.status_code == 200:
-                results = response.json()
-                return _parse_vep_response(results, variant_ids)
+def _match_variant_id(
+    result: Dict[str, Any], ids_by_upper: Dict[str, str]
+) -> Optional[str]:
+    """Return which of the requested variants a VEP result belongs to.
 
-            if response.status_code == 429:
-                retry_after = int(response.headers.get("Retry-After", 60))
-                logger.warning("VEP rate limited, retry after %ss", retry_after)
-                raise VEPRateLimitError(
-                    f"Rate limit exceeded. Retry after {retry_after} seconds"
-                )
-
-            if response.status_code == 400:
-                logger.error("Invalid variant format: %s", variant_ids)
-                raise VEPNotFoundError("Invalid variant format")
-
-            if response.status_code in (500, 502, 503, 504):
-                raise VEPAPIError(f"VEP server error: {response.status_code}")
-
-            raise VEPAPIError(f"Unexpected VEP error: {response.status_code}")
-
-    try:
-        return await retry_async(
-            make_vep_request, config=retry_config, on_retry=on_retry
-        )
-    except httpx.TimeoutException as exc:
-        raise VEPTimeoutError("VEP API timeout after all retries") from exc
-    except httpx.NetworkError as exc:
-        raise VEPAPIError(f"Network error after all retries: {exc}") from exc
+    VEP echoes the id that was sent with the variant. Coordinates are only a
+    last resort: VEP trims shared bases of indels, so they often differ.
+    """
+    echoed = [result.get("id") or ""]
+    fields = (result.get("input") or "").split()
+    if len(fields) >= 5:
+        # VCF lines carry the id in column 3, structural variants in column 6.
+        echoed += [fields[2], fields[-1]]
+    ref, _, alts = (result.get("allele_string") or "").partition("/")
+    place = f"{result.get('seq_region_name')}-{result.get('start')}"
+    echoed += [f"{place}-{ref}-{alt}" for alt in alts.split("/")]
+    for candidate in echoed:
+        if candidate.upper() in ids_by_upper:
+            return ids_by_upper[candidate.upper()]
+    return None
 
 
 def _parse_vep_response(
     results: List[Dict[str, Any]], original_ids: List[str]
 ) -> Dict[str, dict]:
-    """Parse a VEP API response and match it back to the original ids.
-
-    Matching strategy, in order of preference:
-
-    1. Use the ``id`` field from the VEP response (we pass the variant
-       id as the VCF ID column).
-    2. Parse the id from the ``input`` field.
-    3. Reconstruct from ``seq_region_name`` / ``start`` / ``allele_string``
-       as a fallback for edge cases where neither ``id`` nor ``input``
-       round-trips.
-    """
+    """Convert VEP results to annotation rows, keyed by the requested id."""
+    ids_by_upper = {vid.upper(): vid for vid in original_ids}
     parsed: Dict[str, dict] = {}
-    original_ids_upper = {vid.upper(): vid for vid in original_ids}
 
     for result in results:
-        matched_id: Optional[str] = None
-
-        # Strategy 1: VEP ``id`` field.
-        vep_id = result.get("id", "")
-        if vep_id and vep_id.upper() in original_ids_upper:
-            matched_id = original_ids_upper[vep_id.upper()]
-
-        # Strategy 2: parse from the ``input`` field.
-        if not matched_id:
-            input_str = result.get("input", "")
-            if input_str:
-                parts = input_str.split()
-                if len(parts) >= 5:
-                    input_id = parts[2]
-                    if input_id.upper() in original_ids_upper:
-                        matched_id = original_ids_upper[input_id.upper()]
-
-        # Strategy 3: reconstruct from VEP coordinates.
-        if not matched_id:
-            chrom = result.get("seq_region_name", "")
-            start = result.get("start", "")
-            allele_string = result.get("allele_string", "")
-            if "/" in allele_string:
-                ref, alt = allele_string.split("/")
-                reconstructed_id = f"{chrom}-{start}-{ref}-{alt}".upper()
-                if reconstructed_id in original_ids_upper:
-                    matched_id = original_ids_upper[reconstructed_id]
-                else:
-                    matched_id = reconstructed_id
-
-        if not matched_id:
-            input_val = result.get("input", "unknown")
-            logger.warning("Could not match VEP result to original ID: %s", input_val)
+        variant_id = _match_variant_id(result, ids_by_upper)
+        if variant_id is None:
+            logger.warning(
+                "Could not match VEP result to a requested variant: %s",
+                result.get("input", "unknown"),
+            )
             continue
 
-        primary = _extract_primary_transcript(result)
+        primary = _extract_primary_transcript(result) or {}
         gnomad_af, gnomad_af_nfe = _extract_gnomad_frequencies(result)
-
-        annotation = {
-            "variant_id": matched_id,
+        parsed[variant_id] = {
+            "variant_id": variant_id,
             "annotation": result,  # Full VEP response
             "most_severe_consequence": result.get("most_severe_consequence"),
-            "impact": primary.get("impact") if primary else None,
-            "gene_symbol": primary.get("gene_symbol") if primary else None,
-            "gene_id": primary.get("gene_id") if primary else None,
-            "transcript_id": primary.get("transcript_id") if primary else None,
-            "cadd_score": primary.get("cadd_phred") if primary else None,
+            "impact": primary.get("impact"),
+            "gene_symbol": primary.get("gene_symbol"),
+            "gene_id": primary.get("gene_id"),
+            "transcript_id": primary.get("transcript_id"),
+            "cadd_score": primary.get("cadd_phred"),
             "gnomad_af": gnomad_af,
             "gnomad_af_nfe": gnomad_af_nfe,
-            "polyphen_prediction": (
-                primary.get("polyphen_prediction") if primary else None
-            ),
-            "polyphen_score": primary.get("polyphen_score") if primary else None,
-            "sift_prediction": primary.get("sift_prediction") if primary else None,
-            "sift_score": primary.get("sift_score") if primary else None,
-            "hgvsc": primary.get("hgvsc") if primary else None,
-            "hgvsp": primary.get("hgvsp") if primary else None,
+            "polyphen_prediction": primary.get("polyphen_prediction"),
+            "polyphen_score": primary.get("polyphen_score"),
+            "sift_prediction": primary.get("sift_prediction"),
+            "sift_score": primary.get("sift_score"),
+            "hgvsc": primary.get("hgvsc"),
+            "hgvsp": primary.get("hgvsp"),
             "assembly": result.get("assembly_name", "GRCh38"),
             "data_source": "Ensembl VEP",
             "vep_version": "114",  # Current Ensembl release
             "fetched_at": datetime.now(timezone.utc),
         }
 
-        parsed[matched_id] = annotation
-
     return parsed
 
 
 def _extract_primary_transcript(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Extract the primary transcript consequence (MANE select preferred)."""
-    transcript_consequences = result.get("transcript_consequences", [])
-    if not transcript_consequences:
-        return None
-
-    for tc in transcript_consequences:
-        if tc.get("mane_select"):
-            return tc
-
-    for tc in transcript_consequences:
-        if tc.get("canonical"):
-            return tc
-
-    return transcript_consequences[0]
+    transcript_consequences = result.get("transcript_consequences") or []
+    for marker in ("mane_select", "canonical"):
+        for consequence in transcript_consequences:
+            if consequence.get(marker):
+                return consequence
+    return transcript_consequences[0] if transcript_consequences else None
 
 
 def _extract_gnomad_frequencies(
     result: Dict[str, Any],
 ) -> tuple[Optional[float], Optional[float]]:
-    """Extract gnomAD allele frequencies from the ``colocated_variants`` list."""
-    gnomad_af: Optional[float] = None
-    gnomad_af_nfe: Optional[float] = None
+    """Return the gnomAD frequency overall and for non-Finnish Europeans.
 
-    colocated = result.get("colocated_variants", [])
-    if colocated:
-        gnomad_af = colocated[0].get("gnomad_af")
-        gnomad_af_nfe = colocated[0].get("gnomad_af_nfe")
+    VEP nests frequencies as ``colocated_variants[].frequencies[allele]`` and
+    often lists entries without frequencies (HGMD, COSMIC) first. Both values
+    come from the exomes if VEP has them, otherwise from the genomes.
+    """
+    primary = _extract_primary_transcript(result) or {}
+    # The allele is given in the orientation of the input, as are the keys.
+    allele = primary.get("variant_allele")
+    if allele is None:
+        alleles = (result.get("allele_string") or "").split("/")
+        if len(alleles) != 2:
+            return None, None
+        allele = alleles[1]
 
-    return gnomad_af, gnomad_af_nfe
+    for colocated in result.get("colocated_variants") or []:
+        frequencies = (colocated.get("frequencies") or {}).get(allele) or {}
+        for source in ("gnomade", "gnomadg"):
+            if frequencies.get(source) is not None:
+                return frequencies[source], frequencies.get(f"{source}_nfe")
+    return None, None

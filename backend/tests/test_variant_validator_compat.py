@@ -133,11 +133,6 @@ class TestFacadeLegacyAttributeSurface:
         assert validator._annotator._cache_ttl == 12345
         assert validator._recoder._cache_ttl == 12345
 
-    def test_rate_limiter_fields_are_readable_and_writable(self):
-        """The rate-limiter-facing legacy fields must round-trip via properties."""
-        validator = VariantValidator()
-        # Read is a property that forwards to the RateLimiter instance.
-        original_count = validator._request_count
-        validator._request_count = original_count + 5
-        assert validator._rate_limiter._request_count == original_count + 5
-        assert validator._request_count == original_count + 5
+    def test_all_validators_share_one_rate_limiter(self):
+        """Ensembl counts requests per server, not per Python object."""
+        assert VariantValidator()._rate_limiter is VariantValidator()._rate_limiter

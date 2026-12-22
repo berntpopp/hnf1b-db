@@ -37,6 +37,7 @@ from app.core.cache import cache
 from app.core.config import settings
 from app.main import app
 from app.models.user import User
+from app.services.rate_limiter import reset_limiters
 
 # Suppress known harmless asyncpg warning that occurs during interpreter shutdown
 # This is a known issue: https://github.com/sqlalchemy/sqlalchemy/issues/8145
@@ -193,6 +194,14 @@ def _isolate_cache_between_tests():
     cache.clear_fallback()
     yield
     cache.clear_fallback()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_outbound_limiters_between_tests():
+    """Give every test a full outbound budget (the limiters are process-wide)."""
+    reset_limiters()
+    yield
+    reset_limiters()
 
 
 @pytest_asyncio.fixture

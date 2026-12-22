@@ -28,6 +28,7 @@ import aiohttp
 from lxml import etree  # type: ignore[import-untyped]
 
 from app.publications.fulltext.abstract_client import _bare_pmids
+from app.services.rate_limiter import get_ncbi_limiter
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -199,6 +200,7 @@ async def _efetch(
     params = {"db": db, "retmode": "xml", "id": ",".join(ids)}
     if api_key:
         params["api_key"] = api_key
+    await get_ncbi_limiter().acquire()
     async with session.post(
         base_url, data=params, timeout=aiohttp.ClientTimeout(total=timeout)
     ) as response:

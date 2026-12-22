@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.middleware.rate_limiter import check_rate_limit
 from app.phenopackets.validator import PhenopacketValidator
+from app.variants.service import (
+    VEPError,
+    _extract_gnomad_frequencies,
+    _extract_primary_transcript,
+)
+
+from .helpers import MAX_NOTATION_LENGTH, ensembl_unavailable
 
 router = APIRouter(tags=["variant-validation"])
 validator = PhenopacketValidator()
@@ -14,6 +22,7 @@ validator = PhenopacketValidator()
 
 @router.post(
     "/annotate",
+    dependencies=[Depends(check_rate_limit)],
     summary="Annotate variant with VEP",
     description="""
 Annotate variant using Ensembl Variant Effect Predictor (VEP).
@@ -26,13 +35,13 @@ Returns comprehensive variant annotations including:
 - **Gene and transcript context** (MANE Select preferred)
 
 **Supported Input Formats:**
-- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.36459258A>G`
-- VCF: `17-36459258-A-G` or `chr17-36459258-A-G`
-- rsID: `rs56116432`
+- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`
+- VCF: `17-37739439-C-T` or `chr17-37739439-C-T`
+- rsID: `rs1568670479`
 
 **Performance:**
 - First call: ~500ms (VEP API call)
-- Cached calls: ~10ms (from LRU cache)
+- Cached calls: ~10ms
 - Rate limit: 15 requests/second
 
 **Example Use Cases:**
@@ -50,42 +59,43 @@ Returns comprehensive variant annotations including:
                         "input": "NM_000458.4:c.544+1G>A",
                         "assembly": "GRCh38",
                         "chromosome": "17",
-                        "position": 36459258,
-                        "allele_string": "A/G",
+                        "position": 37739439,
+                        "allele_string": "G/A",
                         "most_severe_consequence": "splice_donor_variant",
                         "impact": "HIGH",
                         "gene_symbol": "HNF1B",
-                        "gene_id": "ENSG00000108753",
-                        "transcript_id": "ENST00000366667",
-                        "hgvsc": "ENST00000366667.8:c.544+1G>A",
+                        "gene_id": "ENSG00000275410",
+                        "transcript_id": "ENST00000617811",
+                        "hgvsc": "ENST00000617811.5:c.544+1G>A",
                         "hgvsp": None,
                         "cadd_score": 34.0,
-                        "gnomad_af": 0.0001,
+                        "gnomad_af": None,
                         "full_annotation": {
                             "transcript_consequences": [
                                 {
                                     "gene_symbol": "HNF1B",
                                     "consequence_terms": ["splice_donor_variant"],
                                     "impact": "HIGH",
-                                    "mane_select": "ENST00000366667.8",
+                                    "mane_select": "NM_000458.4",
                                 }
                             ],
                             "colocated_variants": [
-                                {"id": "rs56116432", "gnomad_af": 0.0001}
+                                {"id": "rs1568670479", "allele_string": "C/T"}
                             ],
                         },
                     }
                 }
             },
         },
+        503: {"description": "Ensembl is not available; the variant may be valid"},
         400: {
-            "description": "Invalid variant format or annotation failed",
+            "description": "Invalid variant format or unknown variant",
             "content": {
                 "application/json": {
                     "example": {
                         "detail": (
                             "Variant annotation failed. Check format: "
-                            "VCF (17-36459258-A-G) or HGVS (NM_000458.4:c.544+1G>A)"
+                            "VCF (17-37739439-C-T) or HGVS (NM_000458.4:c.544+1G>A)"
                         )
                     }
                 }
@@ -96,44 +106,30 @@ Returns comprehensive variant annotations including:
 async def annotate_variant(
     variant: str = Query(
         ...,
+        max_length=MAX_NOTATION_LENGTH,
         description="Variant in HGVS, VCF, or rsID format",
         examples=["NM_000458.4:c.544+1G>A"],
     ),
 ) -> Dict[str, Any]:
     """Annotate variant with VEP including functional predictions."""
-    annotation = await validator.variant_validator.annotate_variant_with_vep(variant)
+    try:
+        annotation = await validator.variant_validator.annotate_variant_with_vep(
+            variant
+        )
+    except VEPError as exc:
+        raise ensembl_unavailable(exc) from exc
 
     if not annotation:
         raise HTTPException(
             status_code=400,
             detail=(
                 "Variant annotation failed. Check format: "
-                "VCF (17-36459258-A-G) or HGVS (NM_000458.4:c.544+1G>A)"
+                "VCF (17-37739439-C-T) or HGVS (NM_000458.4:c.544+1G>A)"
             ),
         )
 
-    primary_consequence = None
-
-    # Get primary transcript consequence (MANE select preferred)
-    transcript_consequences = annotation.get("transcript_consequences", [])
-    for tc in transcript_consequences:
-        if tc.get("mane_select"):
-            primary_consequence = tc
-            break
-
-    if not primary_consequence and transcript_consequences:
-        for tc in transcript_consequences:
-            if tc.get("canonical"):
-                primary_consequence = tc
-                break
-
-    if not primary_consequence and transcript_consequences:
-        primary_consequence = transcript_consequences[0]
-
-    cadd_score = primary_consequence.get("cadd_phred") if primary_consequence else None
-
-    colocated_variants = annotation.get("colocated_variants", [])
-    gnomad_af = colocated_variants[0].get("gnomad_af") if colocated_variants else None
+    primary = _extract_primary_transcript(annotation) or {}
+    gnomad_af, _ = _extract_gnomad_frequencies(annotation)
 
     return {
         "input": variant,
@@ -142,19 +138,13 @@ async def annotate_variant(
         "position": annotation.get("start"),
         "allele_string": annotation.get("allele_string"),
         "most_severe_consequence": annotation.get("most_severe_consequence"),
-        "impact": (primary_consequence.get("impact") if primary_consequence else None),
-        "gene_symbol": (
-            primary_consequence.get("gene_symbol") if primary_consequence else None
-        ),
-        "gene_id": (
-            primary_consequence.get("gene_id") if primary_consequence else None
-        ),
-        "transcript_id": (
-            primary_consequence.get("transcript_id") if primary_consequence else None
-        ),
-        "hgvsc": (primary_consequence.get("hgvsc") if primary_consequence else None),
-        "hgvsp": (primary_consequence.get("hgvsp") if primary_consequence else None),
-        "cadd_score": cadd_score,
+        "impact": primary.get("impact"),
+        "gene_symbol": primary.get("gene_symbol"),
+        "gene_id": primary.get("gene_id"),
+        "transcript_id": primary.get("transcript_id"),
+        "hgvsc": primary.get("hgvsc"),
+        "hgvsp": primary.get("hgvsp"),
+        "cadd_score": primary.get("cadd_phred"),
         "gnomad_af": gnomad_af,
         "full_annotation": annotation,
     }

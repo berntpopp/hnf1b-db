@@ -38,15 +38,7 @@ external_apis:
     max_retries: 3
     retry_backoff_factor: 2.0
     cache_enabled: true
-    cache_size_limit: 1000
     cache_ttl_seconds: 86400  # 24 hours
-
-  # OLS API for HPO terms
-  ols:
-    base_url: "https://www.ebi.ac.uk/ols4/api"
-    timeout_seconds: 10
-    cache_size_limit: 100
-    cache_ttl_seconds: 3600  # 1 hour
 
   # PubMed API
   pubmed:
@@ -77,7 +69,6 @@ materialized_views:
     - mv_feature_aggregation
     - mv_disease_aggregation
     - mv_sex_distribution
-    - mv_summary_statistics
 
 # Security settings (non-secret values only)
 security:

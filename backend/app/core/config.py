@@ -84,17 +84,7 @@ class VepApiConfig(BaseModel):
     retry_backoff_factor: float = 2.0
     batch_size: int = 50  # VEP recommends max 200, but 50 is more reliable
     cache_enabled: bool = True
-    cache_size_limit: int = 1000
     cache_ttl_seconds: int = 86400
-
-
-class OlsApiConfig(BaseModel):
-    """OLS API configuration for HPO terms."""
-
-    base_url: str = "https://www.ebi.ac.uk/ols4/api"
-    timeout_seconds: int = 10
-    cache_size_limit: int = 100
-    cache_ttl_seconds: int = 3600  # 1 hour
 
 
 class PubmedApiConfig(BaseModel):
@@ -156,7 +146,6 @@ class ExternalApisConfig(BaseModel):
     """External API configurations."""
 
     vep: VepApiConfig = VepApiConfig()
-    ols: OlsApiConfig = OlsApiConfig()
     pubmed: PubmedApiConfig = PubmedApiConfig()
     efetch: EfetchApiConfig = EfetchApiConfig()
     pubtator3: PubTator3ApiConfig = PubTator3ApiConfig()
@@ -189,7 +178,6 @@ class MaterializedViewsConfig(BaseModel):
         "mv_feature_aggregation",
         "mv_disease_aggregation",
         "mv_sex_distribution",
-        "mv_summary_statistics",
     ]
 
 
@@ -875,11 +863,6 @@ class Settings(BaseSettings):
     def VEP_CACHE_ENABLED(self) -> bool:
         """Legacy: VEP cache enabled."""
         return self.external_apis.vep.cache_enabled
-
-    @property
-    def VEP_CACHE_SIZE_LIMIT(self) -> int:
-        """Legacy: VEP cache size limit."""
-        return self.external_apis.vep.cache_size_limit
 
 
 @lru_cache

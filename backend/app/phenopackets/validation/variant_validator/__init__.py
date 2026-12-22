@@ -9,7 +9,6 @@ Submodules:
 
 - ``format_validators``  — pure regex format checks (HGVS/VCF/SPDI/CNV/VRS)
 - ``suggestions``        — fuzzy-match helper for error messages
-- ``rate_limiter``       — Ensembl 15-req/sec async rate limiter
 - ``vep_annotate``       — Ensembl VEP annotation / HGVS validation client
 - ``vep_recoder``        — Ensembl VEP Variant Recoder client (single + batch)
 - ``validator``          — the ``VariantValidator`` facade class

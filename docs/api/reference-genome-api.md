@@ -165,7 +165,7 @@ GET /api/v2/reference/genes/HNF1B?genome_build=GRCh38
   "transcripts": [
     {
       "transcript_id": "NM_000458.4",
-      "protein_id": "NP_000449.3",
+      "protein_id": "NP_000449.1",
       "is_canonical": true,
       "exon_count": 9
     }
@@ -200,7 +200,7 @@ GET /api/v2/reference/genes/HNF1B/transcripts
   "transcripts": [
     {
       "transcript_id": "NM_000458.4",
-      "protein_id": "NP_000449.3",
+      "protein_id": "NP_000449.1",
       "is_canonical": true,
       "cds_start": 37687372,
       "cds_end": 37744884,
@@ -242,7 +242,7 @@ GET /api/v2/reference/genes/HNF1B/domains
 ```json
 {
   "gene": "HNF1B",
-  "protein": "NP_000449.3",
+  "protein": "NP_000449.1",
   "uniprot": "P35680",
   "length": 557,
   "domains": [
@@ -373,7 +373,7 @@ GET /api/v2/reference/regions/17:36000000-39900000
 ```typescript
 {
   transcript_id: string;    // RefSeq transcript ID (e.g., NM_000458.4)
-  protein_id?: string;      // RefSeq protein ID (e.g., NP_000449.3)
+  protein_id?: string;      // RefSeq protein ID (e.g., NP_000449.1)
   is_canonical: boolean;    // Is this the canonical/MANE transcript?
   cds_start?: number;       // CDS start position
   cds_end?: number;         // CDS end position

@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.utils.search_text import escape_like
+
 from .sql_fragments import (
     GI_VARIATION_DESCRIPTOR,
     PUBLIC_FILTER_FRAGMENT,
@@ -33,15 +35,6 @@ _VCF_RECORD = """COALESCE(NULLIF(CONCAT(
                     vd->'vcfRecord'->>'ref', ':',
                     vd->'vcfRecord'->>'alt'
                 ), ':::'), '')"""
-
-
-def escape_like(value: str) -> str:
-    r"""Escape LIKE wildcards so that user input matches literally.
-
-    ``_`` is common in HGVS ranges (``c.544_546del``) and would otherwise match any
-    character. ``\`` is PostgreSQL's default escape character.
-    """
-    return re.sub(r"([\\%_])", r"\\\1", value)
 
 
 def _expression(syntaxes: str) -> str:

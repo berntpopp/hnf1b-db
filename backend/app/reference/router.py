@@ -11,6 +11,7 @@ All endpoints support caching headers for performance.
 """
 
 import logging
+import re
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -43,6 +44,23 @@ logger = logging.getLogger(__name__)
 # Cache-Control header for reference data (24 hours)
 CACHE_MAX_AGE = 86400
 
+# A 1-based, inclusive region; nine digits cover every human chromosome.
+_REGION_PATTERN = re.compile(
+    r"(?:chr)?(?P<chrom>\d{1,2}|X|Y|MT):(?P<start>\d{1,9})-(?P<end>\d{1,9})",
+    re.IGNORECASE,
+)
+
+
+def _set_cache_header(response: Response, *, has_data: bool) -> None:
+    """Let clients cache reference data, but not the lack of it.
+
+    An empty answer often means that the tables are not populated yet. Cached
+    for a day, it would hide the data after the import.
+    """
+    response.headers["Cache-Control"] = (
+        f"public, max-age={CACHE_MAX_AGE}" if has_data else "no-cache"
+    )
+
 
 @router.get("/genomes", response_model=List[ReferenceGenomeSchema])
 async def list_genomes(
@@ -57,14 +75,13 @@ async def list_genomes(
     Example:
         GET /api/v2/reference/genomes
     """
-    response.headers["Cache-Control"] = f"public, max-age={CACHE_MAX_AGE}"
-
     stmt = select(ReferenceGenome).order_by(
         ReferenceGenome.is_default.desc(), ReferenceGenome.name
     )
     result = await db.execute(stmt)
     genomes = result.scalars().all()
 
+    _set_cache_header(response, has_data=bool(genomes))
     return list(genomes)
 
 
@@ -97,8 +114,6 @@ async def list_genes(
     Example:
         GET /api/v2/reference/genes?symbol=HNF1B&genome_build=GRCh38
     """
-    response.headers["Cache-Control"] = f"public, max-age={CACHE_MAX_AGE}"
-
     # Get genome
     genome = await _get_genome(db, genome_build)
 
@@ -119,6 +134,7 @@ async def list_genes(
     result = await db.execute(stmt)
     genes = result.scalars().all()
 
+    _set_cache_header(response, has_data=bool(genes))
     return list(genes)
 
 
@@ -145,7 +161,7 @@ async def get_gene(
     Example:
         GET /api/v2/reference/genes/HNF1B?genome_build=GRCh38
     """
-    response.headers["Cache-Control"] = f"public, max-age={CACHE_MAX_AGE}"
+    _set_cache_header(response, has_data=True)
 
     # Get genome
     genome = await _get_genome(db, genome_build)
@@ -198,8 +214,6 @@ async def get_gene_transcripts(
     Example:
         GET /api/v2/reference/genes/HNF1B/transcripts
     """
-    response.headers["Cache-Control"] = f"public, max-age={CACHE_MAX_AGE}"
-
     # Get genome
     genome = await _get_genome(db, genome_build)
 
@@ -221,6 +235,7 @@ async def get_gene_transcripts(
             detail=f"Gene '{symbol}' not found in {genome.name}",
         )
 
+    _set_cache_header(response, has_data=bool(gene.transcripts))
     return list(gene.transcripts)
 
 
@@ -251,7 +266,7 @@ async def get_gene_domains(
     Example:
         GET /api/v2/reference/genes/HNF1B/domains
     """
-    response.headers["Cache-Control"] = f"public, max-age={CACHE_MAX_AGE}"
+    _set_cache_header(response, has_data=False)
 
     # Resolve genome build name (default to GRCh38 if not specified)
     resolved_genome_build = genome_build or "GRCh38"
@@ -327,6 +342,7 @@ async def get_gene_domains(
             uniprot_id = domain.uniprot_id
             break
 
+    _set_cache_header(response, has_data=bool(canonical.protein_domains))
     return ProteinDomainsResponse(
         gene=symbol.upper(),
         protein=canonical.protein_id,
@@ -417,25 +433,22 @@ async def get_genomic_region(
     Example:
         GET /api/v2/reference/regions/17:36000000-37000000
     """
-    response.headers["Cache-Control"] = f"public, max-age={CACHE_MAX_AGE}"
+    _set_cache_header(response, has_data=False)
 
     # Resolve genome build name (default to GRCh38 if not specified)
     resolved_genome_build = genome_build or "GRCh38"
 
-    # Parse region
-    try:
-        chrom, coords = region.split(":")
-        start_str, end_str = coords.split("-")
-        start = int(start_str)
-        end = int(end_str)
-    except (ValueError, AttributeError):
+    match = _REGION_PATTERN.fullmatch(region)
+    if match is None or not 1 <= int(match["start"]) <= int(match["end"]):
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Invalid region format '{region}'. "
+                f"Invalid region '{region[:100]}'. "
                 "Expected: chr:start-end (e.g., 17:36000000-37000000)"
             ),
         )
+    chrom = match["chrom"].upper()
+    start, end = int(match["start"]), int(match["end"])
 
     # Try to get genome - return empty response if not found
     # This handles the case where reference tables aren't populated
@@ -493,6 +506,7 @@ async def get_genomic_region(
         }
         gene_schemas.append(gene_dict)
 
+    _set_cache_header(response, has_data=bool(genes))
     return GenomicRegionResponse(
         region=region,
         genome_build=genome.name,

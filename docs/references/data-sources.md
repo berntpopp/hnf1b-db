@@ -119,7 +119,7 @@ All genomic reference data in the HNF1B Database is sourced from authoritative p
 
 **Primary Source:** NCBI RefSeq
 - **Transcript ID:** NM_000458.4
-- **Protein ID:** NP_000449.3
+- **Protein ID:** NP_000449.1
 - **URL:** https://www.ncbi.nlm.nih.gov/nuccore/NM_000458.4
 - **Status:** MANE Select (Matched Annotation from NCBI and EMBL-EBI)
 - **Last Verified:** 2025-01-17

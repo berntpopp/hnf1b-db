@@ -5,43 +5,13 @@ endpoints read a classification, an age and a phenotype assessment out of a
 published document.
 """
 
+from app.phenopackets.classification_sql import (
+    SEVERITY_ARRAY,
+    pathogenicity_sql,
+)
+
 # Path from an unnested genomicInterpretation (alias ``gi``) to its descriptor.
 GI_VARIATION_DESCRIPTOR = "gi->'variantInterpretation'->'variationDescriptor'"
-
-# ACMG classes, most severe first. When reports disagree about one variant, the
-# most severe class is shown and the disagreement is flagged separately.
-CLASSIFICATION_SEVERITY = (
-    "PATHOGENIC",
-    "LIKELY_PATHOGENIC",
-    "UNCERTAIN_SIGNIFICANCE",
-    "LIKELY_BENIGN",
-    "BENIGN",
-)
-_SEVERITY_ARRAY = f"ARRAY{list(CLASSIFICATION_SEVERITY)}"
-
-
-def pathogenicity_sql(gi: str = "gi") -> str:
-    """Return the classification of one unnested genomicInterpretation.
-
-    Documents imported from the spreadsheet keep the verdict in
-    ``interpretationStatus``; the typed curation projection keeps it in
-    ``acmgPathogenicityClassification`` and uses ``interpretationStatus`` for the
-    GA4GH contribution (e.g. ``CAUSATIVE``), writing ``NOT_PROVIDED`` as the class
-    when none was stated. Only the five ACMG classes count, so neither a
-    contribution nor a placeholder is ever reported as a class.
-
-    Args:
-        gi: SQL expression or alias of the genomicInterpretation element.
-
-    Returns:
-        SQL yielding an ACMG class, or NULL when the document states none.
-    """
-    stated = f"{gi}->'variantInterpretation'->>'acmgPathogenicityClassification'"
-    legacy = f"{gi}->>'interpretationStatus'"
-    return (
-        f"(CASE WHEN {stated} = ANY({_SEVERITY_ARRAY}) THEN {stated} "
-        f"WHEN {legacy} = ANY({_SEVERITY_ARRAY}) THEN {legacy} END)"
-    )
 
 
 def is_pathogenic_sql(gi: str = "gi") -> str:
@@ -57,7 +27,7 @@ def most_severe_classification_sql(column: str) -> str:
     """
     return (
         f"(ARRAY_AGG({column} ORDER BY "
-        f"array_position({_SEVERITY_ARRAY}, {column})) "
+        f"array_position({SEVERITY_ARRAY}, {column})) "
         f"FILTER (WHERE {column} IS NOT NULL))[1]"
     )
 

@@ -19,15 +19,16 @@ from app.api.admin._common import (
     progress_response_from_state,
 )
 from app.api.admin.schemas import SyncProgressResponse, SyncTaskResponse
-from app.api.admin.sync_service import run_variant_sync
+from app.api.admin.sync_service import (
+    already_running_response,
+    fetch_variants_to_sync,
+    run_variant_sync,
+)
 from app.api.admin.task_state import TaskKind, get_sync_task_store
 from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.phenopackets.routers.aggregations.sql_fragments import (
-    UNIQUE_VARIANTS_CTE,
-    get_pending_variants_count_query,
-    get_unique_variants_query,
     get_variant_sync_status_query,
 )
 
@@ -49,7 +50,10 @@ router = APIRouter(tags=["admin"])
     3. Stores permanently in database
 
     **Parameters:**
-    - force: If true, re-fetch all variant annotations even if already cached
+    - force: If true, re-fetch all variant annotations even if already cached.
+      A stored annotation stays until its replacement has arrived.
+
+    If a variant sync is already running, that task is returned.
 
     **Key optimization:** Only syncs unique variants, not per-phenopacket.
 
@@ -63,39 +67,12 @@ async def start_variant_sync(
     current_user: User = Depends(get_current_user),
 ):
     """Start variant annotation sync task."""
-    if force:
-        # Force refresh: get all unique variants and delete existing cached data.
-        query = text(get_unique_variants_query())
-        result = await db.execute(query)
-        all_variants = [row.variant_id for row in result.fetchall()]
-        pending_count = len(all_variants)
+    store = get_sync_task_store()
+    active = await store.get_active(TaskKind.VARIANT)
+    if active is not None:
+        return already_running_response(active)
 
-        if pending_count > 0:
-            delete_query = text(
-                f"""
-                DELETE FROM variant_annotations
-                WHERE variant_id IN (
-                    WITH {UNIQUE_VARIANTS_CTE}
-                    SELECT variant_id FROM unique_variants
-                )
-                """
-            )
-            await db.execute(delete_query)
-            await db.commit()
-            logger.info(
-                "Force refresh: deleted existing annotations for %s variants",
-                pending_count,
-            )
-    else:
-        # Count variants that actually need syncing (pending, not total),
-        # matching the set that ``run_variant_sync`` will iterate via
-        # ``get_pending_variants_query()``. Using the total "unique
-        # variants" count here would report the wrong ``items_to_process``
-        # and skew the progress bar in the admin UI.
-        query = text(get_pending_variants_count_query())
-        result = await db.execute(query)
-        pending_count = int(result.scalar() or 0)
-
+    pending_count = len(await fetch_variants_to_sync(db, force=force))
     if pending_count == 0:
         return SyncTaskResponse(
             task_id="none",
@@ -105,10 +82,9 @@ async def start_variant_sync(
             estimated_time_seconds=0,
         )
 
-    store = get_sync_task_store()
     state = await store.create(TaskKind.VARIANT, total=pending_count)
 
-    background_tasks.add_task(run_variant_sync, state.task_id, store)
+    background_tasks.add_task(run_variant_sync, state.task_id, store, force=force)
 
     # Estimate time (batch of 50 takes ~3-4s + overhead)
     estimated_seconds = int((pending_count / 50 + 1) * 4)

@@ -93,7 +93,6 @@ class TestParseISO8601Age:
             assert parse_iso8601_age(value) is None, value
 
 
-
 class TestCalculateKaplanMeier:
     """Tests for Kaplan-Meier survival curve calculations."""
 

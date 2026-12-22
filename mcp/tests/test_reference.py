@@ -71,7 +71,7 @@ _EXONS = [
 _TX_CANONICAL = {
     "id": "799a1ceb-38a3-4f81-a158-1c086e7ee07a",
     "transcript_id": "ENST00000372566",
-    "protein_id": "NP_000449.3",
+    "protein_id": "NP_000449.1",
     "is_canonical": True,
     "exon_count": 2,
     "source": "RefSeq",

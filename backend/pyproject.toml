@@ -133,7 +133,6 @@ convention = "google"
 "app/phenopackets/variant_search_validation.py" = ["E501"]  # Long comments
 "app/core/patterns.py" = ["E501"]  # Long regex patterns
 "app/core/config.py" = ["E501"]  # Long docstrings and examples
-"app/services/ontology_service.py" = ["D107", "D205"]  # __init__ docstrings and formatting
 "examples/**/*.py" = ["E501"]  # Example scripts with long print statements
 
 [tool.ruff.lint.isort]

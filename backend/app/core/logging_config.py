@@ -28,12 +28,20 @@ _TOKEN_PATH = re.compile(
 )
 
 
+# PostgreSQL's DETAIL quotes the offending row on constraint errors, which can
+# include an email address or a password hash.
+_DB_DETAIL = re.compile(
+    r"^DETAIL:.*?(?=\n(?:HINT|CONTEXT|\[SQL|\(Background|\n|Traceback)|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
 class StructuredFormatter(logging.Formatter):
     """Append ``extra=`` fields to the log line as JSON."""
 
     def format(self, record: logging.LogRecord) -> str:
         """Format one record, adding its structured fields if it has any."""
-        line = super().format(record)
+        line = _DB_DETAIL.sub("DETAIL: [hidden]", super().format(record))
         extra = {k: v for k, v in vars(record).items() if k not in _STANDARD_ATTRS}
         return f"{line} {json.dumps(extra, default=str)}" if extra else line
 

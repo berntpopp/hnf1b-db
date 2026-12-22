@@ -222,7 +222,7 @@ class Transcript(Base):
         id: UUID primary key
         transcript_id: RefSeq or Ensembl transcript ID (e.g., "NM_000458.4")
         gene_id: Foreign key to genes
-        protein_id: RefSeq protein ID (e.g., "NP_000449.3")
+        protein_id: RefSeq protein ID (e.g., "NP_000449.1")
         is_canonical: Whether this is the canonical transcript
         cds_start: CDS start position (genomic coordinates)
         cds_end: CDS end position (genomic coordinates)
@@ -250,7 +250,7 @@ class Transcript(Base):
         comment="RefSeq or Ensembl transcript ID",
     )
     protein_id: Mapped[Optional[str]] = mapped_column(
-        String(50), index=True, comment="RefSeq protein ID (e.g., 'NP_000449.3')"
+        String(50), index=True, comment="RefSeq protein ID (e.g., 'NP_000449.1')"
     )
     is_canonical: Mapped[bool] = mapped_column(
         default=False, index=True, comment="Whether this is the canonical transcript"
