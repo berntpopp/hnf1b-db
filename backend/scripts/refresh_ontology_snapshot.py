@@ -81,11 +81,12 @@ _LATERALITY_IDS = ["HP:0012832", "HP:0012833", "HP:0012835", "HP:0012834"]
 # Onset (age_parser.py), disease (builder_simple.py / cnv_parser.py) and
 # evidence (evidence_builder.py) ids the importer hardcodes outside the
 # curation sheet, plus HP:0033132 (see module docstring point 3), plus
-# hpo_mapper.py's fallback dictionary and ontology_service.py's
-# ADDITIONAL_TERMS entries that are not already covered by the sheet
-# vocabulary CSV above (Task 6, ontology data-quality plan). HP:0012759 is a
-# coverage gap, not a defect: "Neurodevelopmental abnormality" is the
-# correct name for that id, it was simply absent from the pinned snapshot.
+# hpo_mapper.py's fallback dictionary and terms of modules that have since
+# been removed (stored records can still use them), as far as the sheet
+# vocabulary CSV above does not cover them (Task 6, ontology data-quality
+# plan). HP:0012759 is a coverage gap, not a defect: "Neurodevelopmental
+# abnormality" is the correct name for that id, it was simply absent from the
+# pinned snapshot.
 _EXPLICIT_TERM_IDS = [
     "HP:0003577",  # Congenital onset
     "HP:0003593",  # Infantile onset
@@ -96,20 +97,13 @@ _EXPLICIT_TERM_IDS = [
     "ECO:0000033",  # author statement supported by traceable reference
     "HP:0033132",  # Renal cortical hyperechogenicity (corrected id)
     "HP:0012759",  # Neurodevelopmental abnormality (hpo_mapper.py fallback)
-    "HP:0000083",  # Renal insufficiency (ontology_service.py ADDITIONAL_TERMS)
-    "HP:0000819",  # Diabetes mellitus (ontology_service.py ADDITIONAL_TERMS)
-    "MONDO:0005147",  # type 1 diabetes mellitus (ontology_service.py ADDITIONAL_TERMS)
-    # clinical_queries.py's MORPHOLOGY_TERM_LABELS (backend/tests/
-    # test_clinical_queries_morphology.py). Coverage gaps, not defects --
-    # both verified live against OLS4 2026-07-30 and both match the map's
-    # stored label exactly:
-    #   HP:0000110 -> "Renal dysplasia"
-    #   HP:0000113 -> "Polycystic kidney dysplasia"
+    "HP:0000083",  # Renal insufficiency
+    "HP:0000819",  # Diabetes mellitus
+    "MONDO:0005147",  # type 1 diabetes mellitus
+    # Renal morphology terms. Both verified live against OLS4 2026-07-30.
     "HP:0000110",  # Renal dysplasia
     "HP:0000113",  # Polycystic kidney dysplasia
-    # app/hpo_proxy.py's GET /common-terms "developmental" category.
-    # Coverage gaps, not defects -- both verified live against OLS4
-    # 2026-07-30 and both match hpo_proxy.py's stored label exactly.
+    # Pancreas terms. Both verified live against OLS4 2026-07-30.
     "HP:0001737",  # Pancreatic cysts
     "HP:0001732",  # Abnormality of the pancreas
 ]
