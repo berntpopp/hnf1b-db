@@ -424,6 +424,9 @@ _FULL_FEATURE = {
     "evidence": [{"reference": {"id": "PMID:777"}}],
 }
 _FULL_RECORD = {
+    "metaData": {
+        "externalReferences": [{"id": "PMID:888", "reference": "case_series"}]
+    },
     "subject": {"id": "42", "sex": "FEMALE", "alternateIds": ["Patient12", "II-12"]},
     "diseases": [
         {
@@ -499,6 +502,8 @@ async def test_text_search_covers_what_the_record_page_shows(
         "antenatal",
         "neonatal",
         "PMID:777",
+        "PMID:888",
+        "case series",
         "advanced stage",
         "serum magnesium decreased",
         "deletion",

@@ -82,6 +82,7 @@ _SEARCHABLE_PATHS = {
         "$.measurements[*].procedure.*",
         "$.measurements[*].value.ontologyClass.*",
         "$.metaData.externalReferences[*].id",
+        "$.metaData.externalReferences[*].reference",
         "$.metaData.externalReferences[*].description",
     ),
 }
