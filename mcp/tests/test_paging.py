@@ -471,13 +471,21 @@ async def test_fields_switched_off_by_a_flag_are_reported(
 
 
 @pytest.mark.parametrize(
-    ("acmg", "expected"), [("BENIGN", "BENIGN"), (None, "PATHOGENIC")]
+    ("acmg", "status", "expected"),
+    [
+        ("BENIGN", "PATHOGENIC", "BENIGN"),
+        (None, "PATHOGENIC", "PATHOGENIC"),
+        ("NOT_PROVIDED", "LIKELY_BENIGN", "LIKELY_BENIGN"),
+        ("", "UNCERTAIN_SIGNIFICANCE", "UNCERTAIN_SIGNIFICANCE"),
+        ("NOT_PROVIDED", "CAUSATIVE", None),
+        (None, "", None),
+    ],
 )
-async def test_acmg_class_wins_over_interpretation_status(
-    backend: respx.MockRouter, acmg: str | None, expected: str
+async def test_only_acmg_classes_count_as_a_classification(
+    backend: respx.MockRouter, acmg: str | None, status: str, expected: str | None
 ) -> None:
     interpretation = {
-        "interpretationStatus": "PATHOGENIC",
+        "interpretationStatus": status,
         "variantInterpretation": {
             "acmgPathogenicityClassification": acmg,
             "variationDescriptor": {"id": "v1"},

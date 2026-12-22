@@ -60,6 +60,7 @@ Use when you have a canonical `variant_id` or accepted `simple_id` and need the
 variant record plus carrier counts and sampled carrier IDs. For phenotype detail,
 pass the carrier IDs to `hnf1b_get_individuals`. `classification_conflict: true`
 means that reports disagree; the most severe classification is then shown.
+`classification: null` means that no ACMG class is recorded.
 
 ### `hnf1b_get_gene_context`
 

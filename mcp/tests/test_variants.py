@@ -946,3 +946,16 @@ async def test_variant_type_outside_the_contract_is_refused():
         await search_variants(client, variant_type="DEL")
     await client.aclose()
     assert "deletion" in exc_info.value.details["choices"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("stored", ["NOT_PROVIDED", "CAUSATIVE", "", None])
+async def test_variant_without_an_acmg_class_has_no_classification(stored: str | None):
+    respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
+        side_effect=listing([_numbered(1, pathogenicity=stored)])
+    )
+    client = ApiClient(base_url=BASE)
+    listed = await search_variants(client)
+    await client.aclose()
+    assert listed["variants"][0]["classification"] is None

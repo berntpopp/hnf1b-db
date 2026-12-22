@@ -17,6 +17,7 @@ from ..contract._generated_paths import (
     PHENOPACKETS_AGGREGATE_ALL_VARIANTS,
     PHENOPACKETS_BY_VARIANT_BY_VARIANT_ID,
 )
+from .classification import acmg_class
 from .errors import McpToolError
 from .shaping import (
     DEFAULT_SAMPLE_SIZE,
@@ -393,7 +394,7 @@ def _shape_variant(item: dict[str, Any]) -> dict[str, Any]:
         "label": item.get("label"),
         "gene_symbol": item.get("gene_symbol"),
         "structural_type": item.get("structural_type"),
-        "classification": item.get("pathogenicity"),
+        "classification": acmg_class(item.get("pathogenicity")),
         "consequence": item.get("molecular_consequence"),
         "hg38": item.get("hg38"),
         "transcript": item.get("transcript"),

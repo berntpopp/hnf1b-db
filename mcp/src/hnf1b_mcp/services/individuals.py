@@ -15,6 +15,7 @@ from ..contract._generated_paths import (
 )
 from . import publications as publications_service
 from .citation import build_citation
+from .classification import acmg_class
 from .errors import McpToolError
 from .shaping import (
     DEFAULT_SAMPLE_SIZE,
@@ -217,16 +218,14 @@ def _extract_variants(phenopacket: dict[str, Any]) -> list[dict[str, Any]]:
             # Derive gene symbol
             gene_ctx = vd.get("geneContext", {})
             gene = gene_ctx.get("symbol", gene_ctx.get("geneId", ""))
-            # The ACMG class when assessed, else the interpretation status —
-            # the same rule the backend applies to variant classifications.
-            classification = vi.get("acmgPathogenicityClassification") or gi.get(
-                "interpretationStatus", ""
-            )
             variants.append(
                 {
                     "id": vd.get("id", ""),
                     "hgvs": hgvs,
-                    "classification": classification,
+                    "classification": acmg_class(
+                        vi.get("acmgPathogenicityClassification"),
+                        gi.get("interpretationStatus"),
+                    ),
                     "gene": gene,
                 }
             )
