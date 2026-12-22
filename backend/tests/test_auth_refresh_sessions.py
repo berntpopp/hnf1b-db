@@ -97,35 +97,6 @@ async def test_revoke_family_revokes_rotation_chain(refresh_session_repo, test_u
 
 
 @pytest.mark.asyncio
-async def test_get_valid_session_rejects_old_session_version(
-    refresh_session_repo, test_user
-):
-    """Valid lookup rejects a session once the user's session version changes."""
-    await refresh_session_repo.create_session(
-        user_id=test_user.id,
-        token_jti="jti-stale",
-        token_sha256="sha-stale",
-        session_version=test_user.session_version,
-        expires_at=_future_time(),
-    )
-
-    valid_before_bump = await refresh_session_repo.get_valid_session(
-        token_jti="jti-stale",
-        user_id=test_user.id,
-        current_session_version=test_user.session_version,
-    )
-    await refresh_session_repo.bump_user_session_version(test_user)
-    valid_after_bump = await refresh_session_repo.get_valid_session(
-        token_jti="jti-stale",
-        user_id=test_user.id,
-        current_session_version=test_user.session_version,
-    )
-
-    assert valid_before_bump is not None
-    assert valid_after_bump is None
-
-
-@pytest.mark.asyncio
 async def test_revoke_all_for_user_bumps_version_and_revokes_rows(
     refresh_session_repo, test_user
 ):

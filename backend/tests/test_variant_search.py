@@ -541,7 +541,7 @@ class TestAllVariantsAuditUser:
     unauthenticated requests still log ``"anonymous"``.
     """
 
-    async def test_authenticated_request_logs_user_email(
+    async def test_authenticated_request_logs_masked_user(
         self, async_client, admin_headers, caplog
     ):
         """An authenticated request records the caller's email in the audit log."""
@@ -550,7 +550,8 @@ class TestAllVariantsAuditUser:
         assert resp.status_code == 200, resp.text
         records = _variant_search_records(caplog)
         assert records, "expected a VARIANT_SEARCH audit record"
-        assert records[-1].user_id == "testadmin@example.com"
+        assert records[-1].user_id != "anonymous"
+        assert "testadmin@example.com" not in str(vars(records[-1]))
 
     async def test_anonymous_request_logs_anonymous(self, async_client, caplog):
         """An unauthenticated request still records ``anonymous`` (no PII leak)."""

@@ -2,23 +2,47 @@
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.password import get_password_hash
+from app.auth.password import hash_password
 from app.core.config import settings
 from app.models.user import User
 from app.schemas.auth import UserCreate, UserUpdateAdmin, UserUpdatePublic
 
 
-class UserEmailConflictError(Exception):
+class UserConflictError(Exception):
+    """Raised when a write would violate a unique username or email."""
+
+
+class UserEmailConflictError(UserConflictError):
     """Raised when an update would violate the unique email constraint."""
+
+
+class UserReferencedError(Exception):
+    """Raised when a user cannot be deleted because other records point to it."""
 
 
 def _duplicate_email_message(email: str) -> str:
     """Return the canonical duplicate-email conflict message."""
     return f"Email '{email}' already exists"
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    """Return the PostgreSQL error code behind an ``IntegrityError``."""
+    return getattr(exc.orig, "sqlstate", None)
+
+
+def _conflict_from(
+    exc: IntegrityError, *, username: str, email: str
+) -> UserConflictError | None:
+    """Translate a unique violation on ``users``; ``None`` for anything else."""
+    if _sqlstate(exc) != "23505":
+        return None
+    if "username" in str(exc.orig):
+        return UserConflictError(f"Username '{username}' already exists")
+    return UserEmailConflictError(_duplicate_email_message(email))
 
 
 class UserRepository:
@@ -45,7 +69,10 @@ class UserRepository:
         return result.scalar_one_or_none()
 
     async def get_by_username(self, username: str) -> User | None:
-        """Get user by username.
+        """Get user by username, ignoring case.
+
+        An exact match wins, which keeps the lookup deterministic for accounts
+        created before case-insensitive uniqueness was enforced.
 
         Args:
             username: Username
@@ -53,11 +80,16 @@ class UserRepository:
         Returns:
             User instance or None if not found
         """
-        result = await self.db.execute(select(User).where(User.username == username))
+        result = await self.db.execute(
+            select(User)
+            .where(func.lower(User.username) == func.lower(username))
+            .order_by((User.username == username).desc(), User.id)
+            .limit(1)
+        )
         return result.scalar_one_or_none()
 
     async def get_by_email(self, email: str) -> User | None:
-        """Get user by email.
+        """Get user by email, ignoring case (an exact match wins).
 
         Args:
             email: Email address
@@ -65,8 +97,31 @@ class UserRepository:
         Returns:
             User instance or None if not found
         """
-        result = await self.db.execute(select(User).where(User.email == email))
+        result = await self.db.execute(
+            select(User)
+            .where(func.lower(User.email) == func.lower(email))
+            .order_by((User.email == email).desc(), User.id)
+            .limit(1)
+        )
         return result.scalar_one_or_none()
+
+    async def add(self, user: User) -> User:
+        """Insert a user without committing the enclosing transaction.
+
+        Raises:
+            UserConflictError: If the username or email is already taken,
+                including by a concurrent request.
+        """
+        self.db.add(user)
+        try:
+            await self.db.flush()
+        except IntegrityError as exc:
+            conflict = _conflict_from(exc, username=user.username, email=user.email)
+            await self.db.rollback()
+            if conflict is not None:
+                raise conflict from exc
+            raise
+        return user
 
     async def create(self, user_data: UserCreate) -> User:
         """Create new user.
@@ -76,18 +131,21 @@ class UserRepository:
 
         Returns:
             Created user instance
-        """
-        user = User(
-            username=user_data.username,
-            email=user_data.email,
-            hashed_password=get_password_hash(user_data.password),
-            full_name=user_data.full_name,
-            role=user_data.role,
-            is_active=True,
-            is_verified=False,
-        )
 
-        self.db.add(user)
+        Raises:
+            UserConflictError: If the username or email is already taken.
+        """
+        user = await self.add(
+            User(
+                username=user_data.username,
+                email=user_data.email,
+                hashed_password=await hash_password(user_data.password),
+                full_name=user_data.full_name,
+                role=user_data.role,
+                is_active=True,
+                is_verified=False,
+            )
+        )
         await self.db.commit()
         await self.db.refresh(user)
         return user
@@ -119,7 +177,7 @@ class UserRepository:
             user.email = user_data.email
 
         if user_data.password is not None:
-            user.hashed_password = get_password_hash(user_data.password)
+            self.set_password(user, await hash_password(user_data.password))
 
         if user_data.full_name is not None:
             user.full_name = user_data.full_name
@@ -139,12 +197,10 @@ class UserRepository:
             await self.db.commit()
         except IntegrityError as exc:
             await self.db.rollback()
-            if user_data.email is not None:
-                sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
-                if sqlstate == "23505":
-                    raise UserEmailConflictError(
-                        _duplicate_email_message(user_data.email)
-                    ) from exc
+            if user_data.email is not None and _sqlstate(exc) == "23505":
+                raise UserEmailConflictError(
+                    _duplicate_email_message(user_data.email)
+                ) from exc
             raise
         await self.db.refresh(user)
         return user
@@ -154,9 +210,34 @@ class UserRepository:
 
         Args:
             user: User instance to delete
+
+        Raises:
+            UserReferencedError: If comments, revisions or review events still
+                reference the user.
         """
         await self.db.delete(user)
-        await self.db.commit()
+        try:
+            await self.db.commit()
+        except IntegrityError as exc:
+            await self.db.rollback()
+            # foreign_key_violation / restrict_violation
+            if _sqlstate(exc) in {"23503", "23001"}:
+                raise UserReferencedError from exc
+            raise
+
+    async def lock_active_admin_ids(self) -> set[int]:
+        """Lock the active admin rows and return their ids.
+
+        The row locks serialise requests that would each remove a different
+        admin, so together they cannot remove the last one.
+        """
+        result = await self.db.execute(
+            select(User.id)
+            .where(User.role == "admin", User.is_active.is_(True))
+            .order_by(User.id)
+            .with_for_update()
+        )
+        return set(result.scalars().all())
 
     async def list_users(
         self, skip: int = 0, limit: int = 100, role: str | None = None
@@ -179,32 +260,85 @@ class UserRepository:
         result = await self.db.execute(query)
         return list(result.scalars().all())
 
-    async def record_failed_login(self, user: User) -> None:
-        """Record failed login attempt and lock account if needed.
+    async def record_failed_login(self, user: User) -> bool:
+        """Count a failed login and lock the account when the limit is reached.
+
+        A single UPDATE, so parallel guesses cannot overwrite each other's
+        count. An expired lock restarts the count, and an active lock is left
+        alone: guessing during a lockout must not extend it.
 
         Args:
             user: User instance
-        """
-        user.failed_login_attempts += 1
 
-        # Lock account after max attempts
-        if user.failed_login_attempts >= settings.MAX_LOGIN_ATTEMPTS:
-            user.locked_until = datetime.now(timezone.utc) + timedelta(
-                minutes=settings.ACCOUNT_LOCKOUT_MINUTES
+        Returns:
+            True when this failure locked the account
+        """
+        now = datetime.now(timezone.utc)
+        attempts = case(
+            (User.locked_until.is_not(None), 1),
+            else_=User.failed_login_attempts + 1,
+        )
+        result = await self.db.execute(
+            update(User)
+            .where(User.id == user.id, self._not_locked(now))
+            .values(
+                failed_login_attempts=attempts,
+                locked_until=case(
+                    (
+                        attempts >= settings.MAX_LOGIN_ATTEMPTS,
+                        now + timedelta(minutes=settings.ACCOUNT_LOCKOUT_MINUTES),
+                    ),
+                    else_=None,
+                ),
             )
-
+            .returning(User.locked_until)
+            .execution_options(synchronize_session=False)
+        )
+        row = result.one_or_none()
         await self.db.commit()
+        await self.db.refresh(user)
+        return row is not None and row.locked_until is not None
 
-    async def record_successful_login(self, user: User) -> None:
-        """Record successful login and reset failed attempts.
+    async def record_successful_login(self, user: User) -> bool:
+        """Reset the failure count, unless the account changed meanwhile.
 
         Args:
-            user: User instance
+            user: User instance as loaded before its password was checked
+
+        Returns:
+            False when, during the check, parallel failures locked the account
+            or an admin deactivated it or reset its password; the login must
+            then be refused.
         """
-        user.last_login = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
+        result = await self.db.execute(
+            update(User)
+            .where(
+                User.id == user.id,
+                User.is_active.is_(True),
+                User.hashed_password == user.hashed_password,
+                self._not_locked(now),
+            )
+            .values(last_login=now, failed_login_attempts=0, locked_until=None)
+            .returning(User.id)
+            .execution_options(synchronize_session=False)
+        )
+        if result.one_or_none() is None:
+            return False
+        await self.db.refresh(user)
+        return True
+
+    @staticmethod
+    def _not_locked(now: datetime) -> ColumnElement[bool]:
+        """Match rows without an active login lockout."""
+        return or_(User.locked_until.is_(None), User.locked_until <= now)
+
+    @staticmethod
+    def set_password(user: User, hashed_password: str) -> None:
+        """Store a new password hash and lift any login lockout."""
+        user.hashed_password = hashed_password
         user.failed_login_attempts = 0
         user.locked_until = None
-        await self.db.flush()
 
     async def unlock(self, user: User) -> User:
         """Clear failed login attempts and lockout for a user.

@@ -1,5 +1,6 @@
 """JWT token creation and verification."""
 
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -8,14 +9,31 @@ from fastapi import HTTPException, status
 
 from app.core.config import settings
 
+# Tokens minted before access tokens carried ``sv`` are read as this version,
+# the lowest a user can have: they keep working until they expire, and any
+# session bump (password change or reset, deactivation) invalidates them.
+LEGACY_SESSION_VERSION = 1
 
-def create_access_token(subject: str, role: str, permissions: list[str]) -> str:
+
+def hash_token(token: str) -> str:
+    """Return the SHA-256 hex digest under which token material is stored."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_access_token(
+    subject: str,
+    role: str,
+    permissions: list[str],
+    session_version: int = LEGACY_SESSION_VERSION,
+) -> str:
     """Create JWT access token.
 
     Args:
         subject: Username (JWT sub claim)
         role: User role
         permissions: List of permission strings
+        session_version: Current per-user session version; a later bump
+            invalidates the token before it expires
 
     Returns:
         Encoded JWT token string
@@ -32,12 +50,15 @@ def create_access_token(subject: str, role: str, permissions: list[str]) -> str:
         "type": "access",
         "role": role,
         "permissions": permissions,
+        "sv": session_version,
     }
 
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
-def create_refresh_token(subject: str, session_version: int = 1) -> str:
+def create_refresh_token(
+    subject: str, session_version: int = LEGACY_SESSION_VERSION
+) -> str:
     """Create JWT refresh token.
 
     Args:

@@ -49,7 +49,7 @@ def _build_settings_with_stub_yaml(
     smtp_needed = (env_override or yaml_backend) == "smtp"
 
     kwargs: dict[str, object] = {
-        "JWT_SECRET": "test-secret-key-abc123",
+        "JWT_SECRET": "0123456789abcdef" * 4,
         "ADMIN_PASSWORD": "TestAdminPass!2026",
         "environment": environment,
         "AUTH_COOKIE_SECURE": environment != "development",
@@ -87,7 +87,7 @@ def test_yaml_smtp_default_without_smtp_host_also_fails_closed():
         with patch("app.core.config.load_yaml_config", return_value=yaml_cfg):
             Settings(
                 _env_file=None,  # type: ignore[call-arg]
-                JWT_SECRET="test-secret-key-abc123",
+                JWT_SECRET="0123456789abcdef" * 4,
                 ADMIN_PASSWORD="TestAdminPass!2026",
                 environment="production",
                 AUTH_COOKIE_SECURE=True,
@@ -100,7 +100,7 @@ def test_email_backend_env_override_smtp_requires_smtp_host():
     with pytest.raises(ValueError, match="SMTP_HOST"):
         Settings(
             _env_file=None,  # type: ignore[call-arg]
-            JWT_SECRET="test-secret-key-abc123",
+            JWT_SECRET="0123456789abcdef" * 4,
             ADMIN_PASSWORD="TestAdminPass!2026",
             environment="production",
             AUTH_COOKIE_SECURE=True,

@@ -87,6 +87,9 @@ security:
   password_min_length: 8
   max_login_attempts: 5
   account_lockout_minutes: 15
+  # A refresh token presented again within this time of its rotation gets a
+  # retryable 401 (two tabs refreshing at once) instead of ending the session.
+  refresh_race_grace_seconds: 20
 
 # Email delivery — "console" logs token URLs to stdout (dev default);
 # "smtp" sends real emails (requires SMTP_* env vars in .env).

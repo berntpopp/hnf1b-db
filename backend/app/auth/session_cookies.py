@@ -27,6 +27,7 @@ def set_auth_cookies(
         secure=settings.AUTH_COOKIE_SECURE,
         samesite=settings.AUTH_COOKIE_SAMESITE,
         path=settings.CSRF_COOKIE_PATH,
+        domain=settings.CSRF_COOKIE_DOMAIN,
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
     )
 
@@ -40,4 +41,5 @@ def clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(
         key=settings.CSRF_COOKIE_NAME,
         path=settings.CSRF_COOKIE_PATH,
+        domain=settings.CSRF_COOKIE_DOMAIN,
     )

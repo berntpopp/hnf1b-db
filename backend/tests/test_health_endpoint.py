@@ -114,7 +114,7 @@ async def test_health_ready_reports_503_on_redis_failure(async_client, monkeypat
 
 @pytest.mark.asyncio
 async def test_cache_ready_checks_redis_ping(monkeypatch):
-    """_cache_ready should invoke redis ping when connected."""
+    """_cache_ready pings Redis and keeps the driver's message out of the result."""
     from unittest.mock import AsyncMock, MagicMock
 
     from app.core.cache import cache
@@ -135,4 +135,24 @@ async def test_cache_ready_checks_redis_ping(monkeypatch):
     mock_redis.ping = AsyncMock(side_effect=ConnectionError("Connection lost"))
     ready, error = await _cache_ready()
     assert ready is False
-    assert "Connection lost" in str(error)
+    assert error == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_health_does_not_leak_database_error(async_client, monkeypatch, caplog):
+    """The public endpoint hides the driver's message; the log keeps it."""
+    from unittest.mock import MagicMock
+
+    engine = MagicMock()
+    engine.connect.side_effect = OSError('password failed for user "hnf1b_user"')
+    monkeypatch.setattr("app.main.engine", engine)
+
+    response = await async_client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["dependencies"]["database"] == {
+        "ready": False,
+        "error": "unavailable",
+    }
+    assert "hnf1b_user" not in response.text
+    assert "hnf1b_user" in caplog.text

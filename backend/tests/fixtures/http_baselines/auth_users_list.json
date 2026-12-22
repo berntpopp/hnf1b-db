@@ -8,6 +8,7 @@
       "is_active": true,
       "is_verified": true,
       "last_login": "<normalized>",
+      "locked_until": null,
       "permissions": [
         "users:read",
         "users:write",
@@ -28,6 +29,7 @@
       "is_active": "bool",
       "is_verified": "bool",
       "last_login": "volatile",
+      "locked_until": null,
       "permissions": [
         "list",
         "str"

@@ -142,3 +142,15 @@ async def test_post_comment_runtime_errors_use_exact_shared_envelope(
         "message": "Internal server error",
     }
     assert "private database detail" not in internal.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("comment_id", ["99999999999999999999", "0"])
+async def test_out_of_range_comment_id_is_rejected(
+    async_client, curator_headers, comment_id
+):
+    """An id the column cannot hold used to be a 500 from the driver."""
+    response = await async_client.get(
+        f"/api/v2/comments/{comment_id}", headers=curator_headers
+    )
+    assert response.status_code == 422

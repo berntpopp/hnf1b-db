@@ -8,6 +8,7 @@ raising, so a version endpoint built on top of these never takes the API down.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 from sqlalchemy import text
@@ -36,13 +37,15 @@ def _find_alembic_ini() -> Path | None:
     return None
 
 
+@lru_cache(maxsize=1)
 def get_head_revision() -> str | None:
     """Return the latest migration revision defined in the codebase (head).
 
     Resolved from the Alembic ``ScriptDirectory``. Returns ``None`` if Alembic
     is unavailable or the migration tree cannot be read. Multiple heads (an
     un-merged migration tree) are joined with commas so the drift is visible
-    rather than hidden behind an exception.
+    rather than hidden behind an exception. Cached: reading every migration
+    script takes ~10 ms, and they cannot change while the process runs.
     """
     ini = _find_alembic_ini()
     if ini is None:
