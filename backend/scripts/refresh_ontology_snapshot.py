@@ -209,6 +209,23 @@ def build_term_id_list() -> list[str]:
     return unique_ids
 
 
+class LookupFailed(Exception):
+    """The ontology service gave no usable answer about a term."""
+
+
+def _get_json(url: str, params: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Return the JSON object at *url*, or raise :class:`LookupFailed`."""
+    try:
+        response = requests.get(url, params=params, timeout=_REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise LookupFailed(str(exc)) from exc
+    if not isinstance(data, dict):
+        raise LookupFailed("the answer is not a JSON object")
+    return data
+
+
 def _fetch_hpo(term_id: str) -> Optional[dict[str, Any]]:
     """Fetch `{name, synonyms, definition}` for an `HP:` id from ontology.jax.org.
 
@@ -216,25 +233,10 @@ def _fetch_hpo(term_id: str) -> Optional[dict[str, Any]]:
     `description`); the id in the path is used as-is, no colon encoding.
     """
     url = f"https://ontology.jax.org/api/hp/terms/{term_id}"
-    try:
-        response = requests.get(url, timeout=_REQUEST_TIMEOUT_SECONDS)
-    except requests.RequestException as exc:
-        logger.warning("HPO lookup for %s failed: %s", term_id, exc)
-        return None
-
-    if response.status_code != 200:
-        logger.warning(
-            "HPO lookup for %s returned HTTP %s", term_id, response.status_code
-        )
-        return None
-
-    data = response.json()
+    data = _get_json(url)
     name = data.get("name")
     if not name:
-        logger.warning(
-            "HPO lookup for %s returned no name (obsolete or unknown id)", term_id
-        )
-        return None
+        raise LookupFailed("no name in the answer (obsolete or unknown id)")
 
     return {
         "name": name,
@@ -249,9 +251,10 @@ def _fetch_ols4(term_id: str) -> Optional[dict[str, Any]]:
     Uses `/ontologies/{ont}/terms?iri=...` (exact identifier lookup), never
     `/search` — see the module docstring for why.
 
-    Symmetric with `_fetch_hpo`'s validation: a malformed, obsolete, or
-    mismatched response is logged and skipped (returns `None`) rather than
-    silently written into the snapshot. An unvalidated OLS4 response could
+    Symmetric with `_fetch_hpo`'s validation: a malformed or mismatched
+    response raises `LookupFailed`, and an obsolete term is logged and skipped
+    (returns `None`), rather than silently written into the snapshot. An
+    unvalidated OLS4 response could
     put a wrong or empty name in the pinned snapshot, which would make A3
     endorse a wrong term — the exact defect class this module exists to
     prevent.
@@ -262,38 +265,16 @@ def _fetch_ols4(term_id: str) -> Optional[dict[str, Any]]:
 
         iri = iri_template.format(term_id.split(":", 1)[1])
         url = f"https://www.ebi.ac.uk/ols4/api/ontologies/{ontology}/terms"
-        try:
-            response = requests.get(
-                url, params={"iri": iri}, timeout=_REQUEST_TIMEOUT_SECONDS
-            )
-        except requests.RequestException as exc:
-            logger.warning("OLS4 lookup for %s failed: %s", term_id, exc)
-            return None
-
-        if response.status_code != 200:
-            logger.warning(
-                "OLS4 lookup for %s returned HTTP %s", term_id, response.status_code
-            )
-            return None
-
-        data = response.json()
+        data = _get_json(url, params={"iri": iri})
         terms = data.get("_embedded", {}).get("terms", [])
         if not terms:
-            logger.warning("OLS4 lookup for %s returned no terms", term_id)
-            return None
+            raise LookupFailed("no terms in the answer")
 
         term = terms[0]
 
         returned_iri = term.get("iri")
         if returned_iri != iri:
-            logger.warning(
-                "OLS4 lookup for %s returned a term whose iri (%s) does not "
-                "match the requested iri (%s); skipping",
-                term_id,
-                returned_iri,
-                iri,
-            )
-            return None
+            raise LookupFailed(f"answer is for another term ({returned_iri})")
 
         if term.get("is_obsolete"):
             logger.warning(
@@ -303,10 +284,7 @@ def _fetch_ols4(term_id: str) -> Optional[dict[str, Any]]:
 
         name = term.get("label") or ""
         if not name:
-            logger.warning(
-                "OLS4 lookup for %s returned an empty label; skipping", term_id
-            )
-            return None
+            raise LookupFailed("empty label in the answer")
 
         description = term.get("description") or []
         return {
@@ -333,28 +311,45 @@ def resolve_term(term_id: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def _ontology_version(ontology_key: str) -> str:
-    """Fetch an ontology's release version string from OLS4's ontology metadata."""
+def _ontology_version(ontology_key: str) -> Optional[str]:
+    """Fetch an ontology's release version string, `None` if OLS4 names none."""
     url = f"https://www.ebi.ac.uk/ols4/api/ontologies/{ontology_key}"
     try:
-        response = requests.get(url, timeout=_REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-    except requests.RequestException as exc:
+        return _get_json(url).get("version")
+    except LookupFailed as exc:
         logger.warning("Could not fetch %s ontology version: %s", ontology_key, exc)
-        return "unknown"
-
-    data = response.json()
-    return data.get("version") or "unknown"
+        return None
 
 
-def build_snapshot() -> dict[str, Any]:
-    """Resolve every term id and assemble the snapshot document."""
+def _stored_snapshot() -> dict[str, Any]:
+    """Return the committed snapshot, empty before the first run."""
+    if not _SNAPSHOT_PATH.exists():
+        return {"_generated_against": {}, "terms": {}}
+    return json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+
+
+def build_snapshot() -> tuple[dict[str, Any], list[str]]:
+    """Resolve every term id and assemble the snapshot document.
+
+    Returns:
+        The document, and the ids whose lookup failed. Such a term keeps its
+        entry from the committed snapshot, if it has one.
+    """
     term_ids = build_term_id_list()
+    stored = _stored_snapshot()
+    failed: list[str] = []
 
     terms: dict[str, Any] = {}
     unresolved: list[str] = []
     for term_id in term_ids:
-        resolved = resolve_term(term_id)
+        try:
+            resolved = resolve_term(term_id)
+        except (LookupFailed, AttributeError, TypeError) as exc:
+            logger.warning("Lookup of %s failed, entry kept: %s", term_id, exc)
+            failed.append(term_id)
+            if term_id in stored["terms"]:
+                terms[term_id] = stored["terms"][term_id]
+            continue
         if resolved is None:
             unresolved.append(term_id)
             continue
@@ -373,15 +368,13 @@ def build_snapshot() -> dict[str, Any]:
     # metadata, so the version is sourced from OLS4 even though the term data
     # for HP: ids comes from ontology.jax.org per the module docstring.
     generated_against = {
-        "hp": _ontology_version("hp"),
-        "mondo": _ontology_version("mondo"),
-        "ordo": _ontology_version("ordo"),
-        "eco": _ontology_version("eco"),
-        "so": _ontology_version("so"),
-        "geno": _ontology_version("geno"),
+        key: _ontology_version(key)
+        or stored["_generated_against"].get(key)
+        or "unknown"
+        for key in ("hp", "mondo", "ordo", "eco", "so", "geno")
     }
 
-    return {"_generated_against": generated_against, "terms": terms}
+    return {"_generated_against": generated_against, "terms": terms}, failed
 
 
 def _render(snapshot: dict[str, Any]) -> str:
@@ -402,7 +395,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    snapshot = build_snapshot()
+    snapshot, failed = build_snapshot()
     rendered = _render(snapshot)
 
     if args.check:
@@ -417,13 +410,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        if failed:
+            print(f"{len(failed)} term(s) could not be checked.", file=sys.stderr)
+            return 1
         print("Ontology snapshot is up to date.")
         return 0
 
     _DATA_DIR.mkdir(parents=True, exist_ok=True)
     _SNAPSHOT_PATH.write_text(rendered, encoding="utf-8")
     print(f"Wrote {_SNAPSHOT_PATH} ({len(snapshot['terms'])} terms).")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
