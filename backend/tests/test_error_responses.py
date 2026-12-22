@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
+from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 
 
@@ -121,3 +122,43 @@ def test_uncaught_error_is_500_with_shape(app):
     assert "detail" in body
     assert "error_code" in body
     assert body["error_code"] in ("internal_error", "server_error")
+
+
+def test_http_exception_headers_are_preserved():
+    """Retry-After and WWW-Authenticate must reach the client."""
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    @test_app.get("/limited")
+    async def limited():
+        raise HTTPException(429, "Slow down", headers={"Retry-After": "7"})
+
+    response = TestClient(test_app).get("/limited")
+    assert response.headers["Retry-After"] == "7"
+
+
+def test_uncaught_error_has_cors_and_security_headers(caplog):
+    """A cross-origin browser must see the 500, not a network error."""
+    from app.main import app as real_app
+
+    routes = list(real_app.router.routes)
+
+    @real_app.get("/boom")
+    async def boom():
+        raise RuntimeError("secret detail")
+
+    origin = settings.get_cors_origins_list()[0]
+    try:
+        client = TestClient(real_app, raise_server_exceptions=False)
+        response = client.get("/boom", headers={"Origin": origin})
+    finally:
+        real_app.router.routes[:] = routes
+
+    assert response.status_code == 500
+    assert response.json()["error_code"] == "internal_error"
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    assert "secret detail" not in response.text
+    assert response.headers["Access-Control-Allow-Origin"] == origin
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "secret detail" in caplog.text  # still logged once, with traceback
+    assert caplog.text.count("Uncaught exception in request") == 1

@@ -1,5 +1,6 @@
 """HNF1B Phenopackets API v2 - Complete replacement with GA4GH Phenopackets."""
 
+import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -12,10 +13,13 @@ from app import hpo_proxy, variant_validator_endpoint
 from app.api import auth_endpoints
 from app.api.admin import router as admin_router
 from app.api.version import router as version_router
+from app.auth.email import wait_for_pending_emails
+from app.auth.maintenance import prepare_auth
 from app.comments.routers import router as comments_router
 from app.core.cache import cache, close_cache, init_cache
 from app.core.config import settings
-from app.core.exceptions import register_exception_handlers
+from app.core.exceptions import InternalErrorMiddleware, register_exception_handlers
+from app.core.logging_config import configure_logging
 from app.core.mv_cache import init_mv_cache
 from app.core.request_id import RequestIdMiddleware
 from app.core.security_headers import SecurityHeadersMiddleware
@@ -30,6 +34,8 @@ from app.search.routers import router as search_router
 from app.seo import router as seo_router
 from app.users.mentionable import router as users_mentionable_router
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -43,14 +49,17 @@ async def lifespan(app: FastAPI):
     - Materialized view availability cache (O(1) lookups)
     """
     # Application startup
+    configure_logging(settings.LOG_LEVEL)
     await init_cache()  # Initialize Redis cache
 
     # Initialize materialized view cache (checks availability once at startup)
     async with async_session_maker() as db:
         await init_mv_cache(db)
+        await prepare_auth(db)
 
     yield
     # Cleanup on shutdown
+    await wait_for_pending_emails(timeout=5)
     await close_cache()  # Close Redis connection
     await engine.dispose()
 
@@ -68,6 +77,9 @@ app = FastAPI(
 
 # Register standardized exception handlers (Wave 2 T11)
 register_exception_handlers(app)
+
+# First, i.e. innermost, so 500 responses pass through the middlewares below.
+app.add_middleware(InternalErrorMiddleware)
 
 # Security headers middleware (runs on every response, before CORS)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -94,6 +106,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],  # Specific methods
     allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],  # Specific headers
+    expose_headers=["Retry-After", "X-Request-ID"],
 )
 
 
@@ -122,17 +135,14 @@ app.include_router(version_router, prefix="/api/v2")
 # branch in production is cryptographically* unlikely (*not really, but
 # close enough — three independent guards all have to be bypassed).
 if settings.enable_dev_auth and settings.environment == "development":
-    import logging as _dev_logging
-
     from app.api import dev_endpoints  # noqa: E402
 
     app.include_router(dev_endpoints.router)
 
-    _dev_logger = _dev_logging.getLogger(__name__)
-    _dev_logger.warning("=" * 60)
-    _dev_logger.warning("DEV AUTH ROUTER MOUNTED — DO NOT RUN IN PRODUCTION")
-    _dev_logger.warning("POST /api/v2/dev/login-as/{username} is live")
-    _dev_logger.warning("=" * 60)
+    logger.warning("=" * 60)
+    logger.warning("DEV AUTH ROUTER MOUNTED — DO NOT RUN IN PRODUCTION")
+    logger.warning("POST /api/v2/dev/login-as/{username} is live")
+    logger.warning("=" * 60)
 
 
 # Root endpoint
@@ -161,13 +171,18 @@ async def root():
 
 
 async def _database_ready() -> tuple[bool, str | None]:
-    """Check whether the primary database is reachable."""
+    """Check whether the primary database is reachable.
+
+    ``/health`` is public, so the driver's message (host, user name) goes to
+    the log and the response only says that the dependency is unavailable.
+    """
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         return True, None
-    except Exception as exc:  # pragma: no cover - exercised via route tests
-        return False, str(exc)
+    except Exception as exc:
+        logger.warning("Database health check failed: %s", exc)
+        return False, "unavailable"
 
 
 async def _cache_ready() -> tuple[bool, str | None]:
@@ -177,8 +192,9 @@ async def _cache_ready() -> tuple[bool, str | None]:
     try:
         await cache._redis.ping()
         return True, None
-    except Exception as exc:  # pragma: no cover - exercised via route tests
-        return False, str(exc)
+    except Exception as exc:
+        logger.warning("Redis health check failed: %s", exc)
+        return False, "unavailable"
 
 
 @app.get("/health/live")
