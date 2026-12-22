@@ -91,6 +91,10 @@ export function useUrlState(schema, options = {}) {
   // Create refs for each parameter
   const refs = {};
   const paramKeys = Object.keys(schema);
+  // The query of another page is not this page's state: without this check,
+  // leaving the page would reset the refs (one more request) on the way out.
+  const ownPath = route.path;
+  const hasLeft = () => route.path !== ownPath;
 
   // Track if we're currently updating URL to avoid loops
   let isUpdatingUrl = false;
@@ -113,7 +117,7 @@ export function useUrlState(schema, options = {}) {
    * Update URL with current state of all refs
    */
   const updateUrl = () => {
-    if (isUpdatingFromUrl) return;
+    if (isUpdatingFromUrl || hasLeft()) return;
 
     isUpdatingUrl = true;
 
@@ -150,7 +154,7 @@ export function useUrlState(schema, options = {}) {
    * Update refs from URL query parameters
    */
   const updateFromUrl = () => {
-    if (isUpdatingUrl) return;
+    if (isUpdatingUrl || hasLeft()) return;
 
     isUpdatingFromUrl = true;
 

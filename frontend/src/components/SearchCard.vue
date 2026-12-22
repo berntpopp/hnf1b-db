@@ -96,7 +96,8 @@
             Type at least 2 characters to see suggestions.
           </template>
           <template v-else>
-            <div class="mb-2">No quick matches for “{{ trimmedQuery }}”.</div>
+            <div v-if="noDataState === 'failed'" class="mb-2">Suggestions could not be loaded.</div>
+            <div v-else class="mb-2">No quick matches for “{{ trimmedQuery }}”.</div>
             <v-btn
               size="small"
               variant="tonal"
@@ -115,11 +116,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onBeforeUnmount, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
+import debounce from 'just-debounce-it';
 import { searchAutocomplete } from '@/api';
 import { addRecentSearch, getRecentSearches, clearRecentSearches } from '@/utils/searchHistory';
-import { debounce } from '@/utils/debounce';
+import { createLatestRequest } from '@/utils/latestRequest';
+import { searchResultRoute } from '@/utils/searchResultRoute';
 
 const router = useRouter();
 const searchQuery = ref('');
@@ -138,39 +141,48 @@ const trimmedQuery = computed(() => (searchQuery.value ?? '').trim());
 /**
  * Drives the #no-data slot so the dropdown explains itself instead of
  * rendering Vuetify's default "No data available".
- * @returns {'loading'|'recent'|'empty'|'tooShort'|'noMatch'}
+ * @returns {'loading'|'recent'|'empty'|'tooShort'|'failed'|'noMatch'}
  */
 const noDataState = computed(() => {
   if (loading.value) return 'loading';
   const q = trimmedQuery.value;
   if (q.length === 0) return recentSearches.value.length > 0 ? 'recent' : 'empty';
   if (q.length < 2) return 'tooShort';
+  if (failed.value) return 'failed';
   return 'noMatch';
 });
 
+const latest = createLatestRequest();
+const failed = ref(false);
+
 const fetchSuggestions = async (query) => {
+  const isCurrent = latest.begin();
+  failed.value = false;
   if (!query || query.length < 2) {
     suggestions.value = [];
+    loading.value = false;
     return;
   }
 
   loading.value = true;
   try {
     const response = await searchAutocomplete(query);
-    suggestions.value = response.data.results || [];
+    if (isCurrent()) suggestions.value = response.data.results || [];
   } catch (error) {
+    if (!isCurrent()) return;
     suggestions.value = [];
-    if (window.logService) {
-      window.logService.error('Autocomplete failed', { error: error.message });
-    } else {
-      console.error('Autocomplete failed', { error: error.message });
-    }
+    failed.value = true;
+    window.logService?.error('Autocomplete failed', { error: error.message });
   } finally {
-    loading.value = false;
+    if (isCurrent()) loading.value = false;
   }
 };
 
 const debouncedSearch = debounce(fetchSuggestions, 300);
+onBeforeUnmount(() => {
+  debouncedSearch.cancel();
+  latest.invalidate();
+});
 
 /** Map a result type to its suggestion icon + colour. */
 const TYPE_ICONS = {
@@ -227,31 +239,7 @@ const onSelect = (item) => {
   if (!item) return;
 
   addRecentSearch(item.label);
-
-  // Handle different result types
-  if (item.type === 'Phenopacket') {
-    router.push(`/phenopackets/${item.id}`);
-  } else if (item.type === 'Publication') {
-    // Navigate to publications list filtered by this publication
-    // Or a detail page if it existed
-    router.push({
-      name: 'Publications',
-      query: { q: item.id }, // Search by PMID
-    });
-  } else if (item.type === 'Variant') {
-    // Navigate to variants list filtered by this variant
-    // Assuming item.id is usable as a query (e.g. HGVS or ID)
-    router.push({
-      name: 'Variants',
-      query: { q: item.label }, // Search by label (usually HGVS)
-    });
-  } else {
-    // Default fallback: Global Search Results
-    router.push({
-      name: 'SearchResults',
-      query: { q: item.label },
-    });
-  }
+  router.push(searchResultRoute(item));
 };
 
 const onEnter = () => {

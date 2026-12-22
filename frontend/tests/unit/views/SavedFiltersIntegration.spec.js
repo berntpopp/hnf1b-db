@@ -220,7 +220,9 @@ describe('Saved cohort filters view integration', () => {
       expect(wrapper.vm.classificationFilter).toBe('LIKELY_PATHOGENIC');
       expect(wrapper.vm.consequenceFilter).toBe('missense_variant');
       expect(wrapper.vm.domainFilter).toBe('DNA-binding');
-      expect(getVariants).toHaveBeenCalled();
+      // The whole preset is one state change, so it is one request.
+      await flushPromises();
+      expect(getVariants).toHaveBeenCalledTimes(1);
     });
   });
 
