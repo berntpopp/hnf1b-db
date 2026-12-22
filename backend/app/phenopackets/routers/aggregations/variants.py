@@ -15,8 +15,13 @@ from .common import (
     get_db,
     text,
 )
-from .sql_fragments import VARIANT_TYPE_CASE
-from .sql_fragments.ctes import PUBLIC_FILTER_FRAGMENT
+from .sql_fragments import (
+    GI_VARIATION_DESCRIPTOR,
+    PUBLIC_FILTER_FRAGMENT,
+    VARIANT_TYPE_CASE,
+    most_severe_classification_sql,
+    pathogenicity_sql,
+)
 
 router = APIRouter()
 
@@ -44,32 +49,38 @@ async def aggregate_variant_pathogenicity(
         db: Database session dependency
     """
     if count_mode == "unique":
-        # Count unique variants by variant ID
+        # Each variant counts once, under the class shown in the variant table: the
+        # most severe one when reports disagree.
         query = f"""
-        SELECT
-            gi->>'interpretationStatus' as classification,
-            COUNT(DISTINCT vd->>'id') as count
-        FROM
-            phenopackets p
-            JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-            jsonb_array_elements(r.content_jsonb->'interpretations') as interp,
-            jsonb_array_elements(interp->'diagnosis'->'genomicInterpretations') as gi,
-            LATERAL (
-                SELECT gi->'variantInterpretation'->'variationDescriptor' as vd
-            ) sub
-        WHERE
-            gi->'variantInterpretation'->'variationDescriptor' IS NOT NULL
-            AND {PUBLIC_FILTER_FRAGMENT}
-        GROUP BY
-            gi->>'interpretationStatus'
-        ORDER BY
-            count DESC
+        WITH unique_variants AS (
+            SELECT {most_severe_classification_sql("status")} as classification
+            FROM (
+                SELECT
+                    {GI_VARIATION_DESCRIPTOR}->>'id' as variant_id,
+                    {pathogenicity_sql("gi")} as status
+                FROM
+                    phenopackets p
+                    JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
+                    jsonb_array_elements(r.content_jsonb->'interpretations') as interp,
+                    jsonb_array_elements(
+                        interp->'diagnosis'->'genomicInterpretations'
+                    ) as gi
+                WHERE
+                    {GI_VARIATION_DESCRIPTOR}->>'id' IS NOT NULL
+                    AND {PUBLIC_FILTER_FRAGMENT}
+            ) statuses
+            GROUP BY variant_id
+        )
+        SELECT classification, COUNT(*) as count
+        FROM unique_variants
+        GROUP BY classification
+        ORDER BY count DESC
         """
     else:
         # Count all variant instances (original behavior)
         query = f"""
         SELECT
-            gi->>'interpretationStatus' as classification,
+            {pathogenicity_sql("gi")} as classification,
             COUNT(*) as count
         FROM
             phenopackets p
@@ -79,7 +90,7 @@ async def aggregate_variant_pathogenicity(
         WHERE
             {PUBLIC_FILTER_FRAGMENT}
         GROUP BY
-            gi->>'interpretationStatus'
+            classification
         ORDER BY
             count DESC
         """
@@ -92,7 +103,7 @@ async def aggregate_variant_pathogenicity(
 
     return [
         AggregationResult(
-            label=row["classification"],
+            label=row["classification"] or "NOT_PROVIDED",
             count=int(row["count"]),
             percentage=row["percentage"],
         )
@@ -126,9 +137,9 @@ async def aggregate_variant_types(
         # Count unique variants by variant ID
         query = f"""
         WITH variant_types AS (
-            SELECT DISTINCT
+            SELECT
                 vd->>'id' as variant_id,
-                {VARIANT_TYPE_CASE} as variant_type
+                MAX({VARIANT_TYPE_CASE}) as variant_type
             FROM
                 phenopackets p
                 JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
@@ -140,8 +151,9 @@ async def aggregate_variant_types(
                 SELECT gi->'variantInterpretation'->'variationDescriptor' as vd
             ) sub
             WHERE
-                gi->'variantInterpretation'->'variationDescriptor' IS NOT NULL
+                vd->>'id' IS NOT NULL
                 AND {PUBLIC_FILTER_FRAGMENT}
+            GROUP BY vd->>'id'
         )
         SELECT
             variant_type,

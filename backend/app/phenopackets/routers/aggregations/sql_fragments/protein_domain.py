@@ -10,31 +10,41 @@ Reference: UniProt P35680, doi:10.3390/ijms251910609.
 
 from __future__ import annotations
 
+from typing import cast
+
+from app.reference.service.constants import HNF1B_DOMAINS
+
 # =============================================================================
 # Protein Domain Constants (HNF1B)
 # =============================================================================
 
-# HNF1B protein domain boundaries (amino acid positions).
-# Based on UniProt P35680 and published literature.
+# Amino-acid ranges by full and short name, e.g. "POU-Specific Domain" and "POU-S".
+# The reference module owns the numbers (UniProt P35680).
+DOMAIN_RANGES: dict[str, tuple[int, int]] = {
+    cast(str, domain[key]): (cast(int, domain["start"]), cast(int, domain["end"]))
+    for domain in HNF1B_DOMAINS
+    for key in ("name", "short_name")
+}
+
+
+def _domain(short_name: str, label: str, description: str) -> dict[str, int | str]:
+    start, end = DOMAIN_RANGES[short_name]
+    return {"start": start, "end": end, "label": label, "description": description}
+
+
+# Domains compared in the survival analysis.
 HNF1B_PROTEIN_DOMAINS: dict[str, dict[str, int | str]] = {
-    "POU-S": {
-        "start": 90,
-        "end": 173,
-        "label": "POU-S (DNA Binding 1)",
-        "description": "POU-specific domain for DNA binding",
-    },
-    "POU-H": {
-        "start": 232,
-        "end": 305,
-        "label": "POU-H (DNA Binding 2)",
-        "description": "POU-homeodomain for DNA binding",
-    },
-    "TAD": {
-        "start": 314,
-        "end": 557,
-        "label": "TAD (Transactivation)",
-        "description": "C-terminal transactivation domain for coactivator recruitment",
-    },
+    "POU-S": _domain(
+        "POU-S", "POU-S (DNA Binding 1)", "POU-specific domain for DNA binding"
+    ),
+    "POU-H": _domain(
+        "POU-H", "POU-H (DNA Binding 2)", "POU-homeodomain for DNA binding"
+    ),
+    "TAD": _domain(
+        "TAD",
+        "TAD (Transactivation)",
+        "C-terminal transactivation domain for coactivator recruitment",
+    ),
 }
 
 
@@ -44,7 +54,7 @@ def get_amino_acid_position_sql(hgvs_p: str = "vf.hgvs_p") -> str:
     Args:
         hgvs_p: SQL expression holding the protein notation.
     """
-    return f"(regexp_match({hgvs_p}, 'p\\.[A-Z][a-z]{{0,2}}(\\d+)'))[1]::int"
+    return f"(regexp_match({hgvs_p}, 'p\\.\\(?[A-Z][a-z]{{0,2}}(\\d+)'))[1]::int"
 
 
 def get_protein_domain_classification_sql(hgvs_p: str = "vf.hgvs_p") -> str:

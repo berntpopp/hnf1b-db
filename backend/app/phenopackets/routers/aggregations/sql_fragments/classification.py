@@ -302,75 +302,26 @@ VARIANT_TYPE_CASE = f"""
 STRUCTURAL_TYPE_CASE = """
 COALESCE(
     vd->'structuralType'->>'label',
-    CASE
-        WHEN (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) ~ 'del[A-Z]*ins' THEN 'indel'
-        WHEN (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) ~ 'ins' AND (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) !~ 'del' THEN 'insertion'
-        WHEN (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) ~ 'del' AND (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) !~ 'ins' THEN 'deletion'
-        WHEN (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) ~ 'dup' THEN 'duplication'
-        WHEN (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) ~ 'inv' THEN 'inversion'
-        WHEN vd->'vcfRecord'->>'alt' ~ '^<(DEL|DUP|INS|INV|CNV)' THEN 'CNV'
-        WHEN (
-            SELECT elem->>'value'
-            FROM jsonb_array_elements(vd->'expressions') elem
-            WHERE elem->>'syntax' = 'hgvs.c'
-            LIMIT 1
-        ) ~ '>[ACGT]' THEN 'SNV'
-        WHEN vd->>'moleculeContext' = 'genomic' THEN 'SNV'
-        ELSE 'OTHER'
-    END,
-    vd->'molecularConsequences'->0->>'label'
+    (
+        SELECT CASE
+            WHEN hgvs_c ~ 'del[A-Z]*ins' THEN 'indel'
+            WHEN hgvs_c ~ 'ins' THEN 'insertion'
+            WHEN hgvs_c ~ 'del' THEN 'deletion'
+            WHEN hgvs_c ~ 'dup' THEN 'duplication'
+            WHEN hgvs_c ~ 'inv' THEN 'inversion'
+            WHEN vd->'vcfRecord'->>'alt' ~ '^<(DEL|DUP|INS|INV|CNV)' THEN 'CNV'
+            WHEN hgvs_c ~ '>[ACGT]' THEN 'SNV'
+            WHEN vd->>'moleculeContext' = 'genomic' THEN 'SNV'
+            ELSE 'OTHER'
+        END
+        FROM (
+            SELECT (
+                SELECT elem->>'value'
+                FROM jsonb_array_elements(vd->'expressions') elem
+                WHERE elem->>'syntax' = 'hgvs.c'
+                LIMIT 1
+            ) AS hgvs_c
+        ) notation
+    )
 )
 """
-
-
-VALID_STRUCTURAL_TYPES = frozenset(
-    {"SNV", "deletion", "duplication", "insertion", "indel", "inversion", "CNV"}
-)
-
-
-def get_structural_type_filter(variant_type: str) -> str:
-    """Generate a SQL WHERE clause filtering by structural type.
-
-    Uses :data:`STRUCTURAL_TYPE_CASE` as the single source of truth
-    so the filter always matches the display classification. Returns
-    an empty string for unknown types so the caller can treat it as
-    "no filter".
-    """
-    if variant_type not in VALID_STRUCTURAL_TYPES:
-        return ""
-    return f"({STRUCTURAL_TYPE_CASE}) = '{variant_type}'"

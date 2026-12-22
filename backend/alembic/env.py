@@ -139,6 +139,8 @@ def include_object(object_, name, type_, reflected, compare_to):  # noqa: ARG001
     * ``variant_annotations`` — managed by raw SQL migration
       ``7b2a3c4d5e6f_add_variant_annotations_table`` and populated via
       the VEP annotation pipeline.
+    * ``variant_public_numbers`` — permanent VarN numbers, managed by
+      ``a2c0d1e2f301_persist_variant_public_numbers`` and its trigger.
     * ``publication_fulltext`` / ``publication_fulltext_embeddings`` —
       managed by raw SQL migration ``e7a1b9c3d2f4_publication_fulltext_rag``
       and populated via the publication full-text backfill (the latter holds a
@@ -184,6 +186,7 @@ def include_object(object_, name, type_, reflected, compare_to):  # noqa: ARG001
         "segregation_values",
         "sex_values",
         "variant_annotations",
+        "variant_public_numbers",
     }:
         return False
     # Raw-SQL GIN/functional/partial indexes and legacy constraint names are

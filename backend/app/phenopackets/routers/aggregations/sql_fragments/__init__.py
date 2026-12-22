@@ -22,9 +22,7 @@ Submodules:
 from .classification import (
     CNV_MIN_LENGTH_BP,
     STRUCTURAL_TYPE_CASE,
-    VALID_STRUCTURAL_TYPES,
     VARIANT_TYPE_CASE,
-    get_structural_type_filter,
     is_missense_sql,
     structural_length_sql,
     variant_class_sql,
@@ -57,6 +55,7 @@ from .paths import (
     pathogenicity_sql,
 )
 from .protein_domain import (
+    DOMAIN_RANGES,
     HNF1B_PROTEIN_DOMAINS,
     get_amino_acid_position_sql,
     get_protein_domain_classification_sql,
@@ -82,8 +81,6 @@ __all__ = [
     # Classification
     "VARIANT_TYPE_CASE",
     "STRUCTURAL_TYPE_CASE",
-    "VALID_STRUCTURAL_TYPES",
-    "get_structural_type_filter",
     "is_missense_sql",
     "structural_length_sql",
     "variant_class_sql",
@@ -99,6 +96,7 @@ __all__ = [
     "get_pending_variants_count_query",
     "get_variant_sync_status_query",
     # Protein domain
+    "DOMAIN_RANGES",
     "HNF1B_PROTEIN_DOMAINS",
     "get_amino_acid_position_sql",
     "get_protein_domain_classification_sql",
