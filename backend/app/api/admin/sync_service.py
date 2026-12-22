@@ -10,8 +10,9 @@ and upserts, and a failed fetch leaves the old row.
 
 from __future__ import annotations
 
+import functools
 import logging
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from fastapi import BackgroundTasks
 from sqlalchemy import text
@@ -57,6 +58,17 @@ def already_running_response(active: SyncTaskState) -> SyncTaskResponse:
     )
 
 
+def _kept_alive(task: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[None]]:
+    """Renew the heartbeat of a background task for as long as it runs."""
+
+    @functools.wraps(task)
+    async def wrapper(task_id: str, store: SyncTaskStore, *args, **kwargs) -> None:
+        async with store.heartbeat(task_id):
+            await task(task_id, store, *args, **kwargs)
+
+    return wrapper
+
+
 async def _log_result(kind: str, task_id: str, store: SyncTaskStore) -> None:
     """Log the final counters of a finished task."""
     final = await store.get(task_id)
@@ -92,6 +104,7 @@ async def start_publication_sync_task(
     return plan, state, False
 
 
+@_kept_alive
 async def run_publication_sync_task(
     task_id: str, store: SyncTaskStore, plan: SyncPlan
 ) -> None:
@@ -132,6 +145,7 @@ async def fetch_variants_to_sync(db: AsyncSession, *, force: bool) -> list[str]:
     return sorted(row.variant_id for row in result.fetchall())
 
 
+@_kept_alive
 async def run_variant_sync(
     task_id: str, store: SyncTaskStore, *, force: bool = False
 ) -> None:
@@ -174,6 +188,7 @@ async def run_variant_sync(
         logger.exception("Variant sync failed")
 
 
+@_kept_alive
 async def run_reference_init(task_id: str, store: SyncTaskStore) -> None:
     """Background task: initialise reference data (GRCh38 + HNF1B core)."""
     await store.mark_running(task_id)
@@ -198,6 +213,7 @@ async def run_reference_init(task_id: str, store: SyncTaskStore) -> None:
         logger.error("Reference data init failed: %s", exc)
 
 
+@_kept_alive
 async def run_genes_sync(task_id: str, store: SyncTaskStore) -> None:
     """Background task: sync chr17q12 genes from Ensembl REST."""
     await store.mark_running(task_id)

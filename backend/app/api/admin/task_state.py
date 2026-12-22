@@ -39,12 +39,14 @@ shadow each other through the ``latest`` pointer.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from app.core.cache import CacheService
 from app.core.cache import cache as default_cache
@@ -55,9 +57,11 @@ KEY_PREFIX = "admin:sync_task:"
 LATEST_PREFIX = "admin:sync_task:latest:"
 DEFAULT_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 
-#: A running task saves its state after every item. One item, retries included,
-#: takes less than this, so longer silence means that the worker is gone.
-MAX_SILENCE = timedelta(minutes=15)
+#: A running task renews its heartbeat this often. The key expires soon after
+#: the worker is gone, so a restart does not block the next sync for long.
+HEARTBEAT_PREFIX = "admin:sync_task:heartbeat:"
+HEARTBEAT_INTERVAL_SECONDS = 20.0
+HEARTBEAT_TTL_SECONDS = 90
 
 
 class TaskStatus(str, Enum):
@@ -103,7 +107,6 @@ class SyncTaskState:
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     error: Optional[str] = None
-    updated_at: Optional[str] = None
 
     @property
     def is_active(self) -> bool:
@@ -138,7 +141,6 @@ class SyncTaskState:
             started_at=data.get("started_at"),
             completed_at=data.get("completed_at"),
             error=data.get("error"),
-            updated_at=data.get("updated_at"),
         )
 
 
@@ -176,6 +178,7 @@ class SyncTaskStore:
         """
         task_id = self._generate_task_id(kind)
         state = SyncTaskState(task_id=task_id, kind=kind, total=total)
+        await self._beat(task_id)
         await self._save(state)
         await self._set_latest(kind, task_id)
         return state
@@ -185,18 +188,17 @@ class SyncTaskStore:
     async def get(self, task_id: str) -> Optional[SyncTaskState]:
         """Fetch a task by id; returns ``None`` when it has expired or never existed.
 
-        A task that claims to be active but went silent (its worker was
+        A task that claims to be active without a heartbeat (its worker was
         restarted) is reported as failed.
         """
         state = await self._load(task_id)
-        if state is not None and state.is_active and state.updated_at:
-            silence = datetime.now(timezone.utc) - datetime.fromisoformat(
-                state.updated_at
-            )
-            if silence > MAX_SILENCE:
-                state.status = TaskStatus.FAILED
-                state.error = "The task stopped without finishing"
-                state.completed_at = state.updated_at
+        if (
+            state is not None
+            and state.is_active
+            and await self._cache.get(f"{HEARTBEAT_PREFIX}{task_id}") is None
+        ):
+            state.status = TaskStatus.FAILED
+            state.error = "The task stopped without finishing"
         return state
 
     async def get_latest(self, kind: TaskKind) -> Optional[SyncTaskState]:
@@ -210,6 +212,23 @@ class SyncTaskStore:
         """Return the task of *kind* that is still pending or running, if any."""
         latest = await self.get_latest(kind)
         return latest if latest is not None and latest.is_active else None
+
+    # --------------------------------------------------------------- heartbeat
+
+    @asynccontextmanager
+    async def heartbeat(self, task_id: str) -> AsyncIterator[None]:
+        """Show that a worker is on the task, however long one item takes."""
+
+        async def beat_forever() -> None:
+            while True:
+                await self._beat(task_id)
+                await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+
+        beating = asyncio.create_task(beat_forever())
+        try:
+            yield
+        finally:
+            beating.cancel()
 
     # ------------------------------------------------------------------ update
 
@@ -293,6 +312,12 @@ class SyncTaskStore:
 
     # ----------------------------------------------------------------- helpers
 
+    async def _beat(self, task_id: str) -> None:
+        # A key of its own, so that a beat never overwrites newer task state.
+        await self._cache.set(
+            f"{HEARTBEAT_PREFIX}{task_id}", "1", ttl=HEARTBEAT_TTL_SECONDS
+        )
+
     async def _load(self, task_id: str) -> Optional[SyncTaskState]:
         """Read the stored state as it is."""
         data = await self._cache.get_json(f"{KEY_PREFIX}{task_id}")
@@ -310,7 +335,6 @@ class SyncTaskStore:
         return f"{kind.value}_{stamp}_{suffix}"
 
     async def _save(self, state: SyncTaskState) -> None:
-        state.updated_at = datetime.now(timezone.utc).isoformat()
         await self._cache.set_json(
             f"{KEY_PREFIX}{state.task_id}",
             state.to_dict(),

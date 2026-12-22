@@ -6,6 +6,7 @@ really use, so the clients, the orchestration and the database writes all run.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -13,7 +14,7 @@ import pytest
 from sqlalchemy import text
 
 from app import database
-from app.api.admin import sync_service
+from app.api.admin import sync_service, task_state
 from app.api.admin.task_state import (
     SyncTaskStore,
     TaskKind,
@@ -566,19 +567,57 @@ async def test_admin_statistics_pending_matches_the_plan(
 
 
 @pytest.mark.asyncio
-async def test_silent_task_is_reported_as_failed(monkeypatch):
-    """After a restart the dashboard must not poll a dead task for a day."""
-    from datetime import timedelta
-
-    from app.api.admin import task_state
-
+async def test_restart_fails_a_task_and_frees_its_kind():
+    """A dead task must neither look alive nor block the next sync for a day."""
     store = SyncTaskStore()
     task = await store.create(TaskKind.VARIANT, total=3)
     await store.mark_running(task.task_id)
     assert (await store.get_active(TaskKind.VARIANT)).task_id == task.task_id
-    monkeypatch.setattr(task_state, "MAX_SILENCE", timedelta(seconds=-1))
+    # What the expiry does once the worker is gone.
+    await store._cache.delete(f"{task_state.HEARTBEAT_PREFIX}{task.task_id}")
     assert (await store.get(task.task_id)).status == TaskStatus.FAILED
     assert await store.get_active(TaskKind.VARIANT) is None
+
+
+@pytest.mark.asyncio
+async def test_slow_item_does_not_look_like_a_restart(monkeypatch):
+    """The heartbeat is independent of progress, for example in an outage."""
+    monkeypatch.setattr(task_state, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    store = SyncTaskStore()
+    task = await store.create(TaskKind.VARIANT, total=1)
+    key = f"{task_state.HEARTBEAT_PREFIX}{task.task_id}"
+
+    @sync_service._kept_alive
+    async def slow_item(task_id, store):
+        await store.mark_running(task_id)
+        await store._cache.delete(key)
+        await asyncio.sleep(0.2)
+        assert await store.get_active(TaskKind.VARIANT) is not None
+
+    await slow_item(task.task_id, store)
+    await store._cache.delete(key)
+    await asyncio.sleep(0.05)
+    assert await store._cache.get(key) is None, "the heartbeat ends with the task"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind, path",
+    [
+        (TaskKind.PUBLICATION, "publications"),
+        (TaskKind.VARIANT, "variants"),
+        (TaskKind.GENES, "genes"),
+    ],
+)
+async def test_running_task_is_returned_for_every_kind(
+    async_client, admin_headers, kind, path
+):
+    """A second start of the same kind answers with the task that runs."""
+    task = await get_sync_task_store().create(kind, total=1)
+    response = await async_client.post(
+        f"/api/v2/admin/sync/{path}", headers=admin_headers
+    )
+    assert response.json()["task_id"] == task.task_id
 
 
 @pytest.mark.asyncio
