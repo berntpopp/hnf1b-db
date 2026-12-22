@@ -18,8 +18,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.10 /uv /usr/local/bin/uv
 # Copy dependency files
 COPY pyproject.toml uv.lock ./
 
-# Install Python dependencies (including migration tools for data import)
-RUN uv sync --frozen --group migration
+# Install Python dependencies
+RUN uv sync --frozen
 
 # Security: Create non-root user (same UID as Dockerfile.prod). It owns /app
 # because imports and dry runs write there.

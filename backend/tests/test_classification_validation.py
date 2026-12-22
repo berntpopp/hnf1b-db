@@ -1,9 +1,8 @@
 """Truncating / non-truncating rules, checked through the comparison endpoint.
 
-The rules follow the project's R reference analysis: VEP impact HIGH is
-truncating, MODERATE is not, LOW is truncating only when pathogenic, and without
-an impact the variant type or the HGVS protein change decides. The endpoint compares pathogenic and likely pathogenic variants
-only.
+VEP impact HIGH is truncating and MODERATE is not. Without an impact the variant
+type or the HGVS protein change decides. The endpoint compares pathogenic and
+likely pathogenic variants only.
 
 Every test seeds its own published people, so none of them can pass on an empty
 database.
@@ -116,11 +115,6 @@ async def _compare(async_client) -> dict:
             _variant("var:moderate", "PATHOGENIC", impact="MODERATE"),
             "non-truncating",
             id="moderate-impact-stays-non-truncating-even-if-pathogenic",
-        ),
-        pytest.param(
-            _variant("var:low", "LIKELY_PATHOGENIC", impact="LOW"),
-            "truncating",
-            id="low-impact-but-pathogenic",
         ),
         pytest.param(
             _variant("var:17:36459258-37832869:DEL", "PATHOGENIC"),

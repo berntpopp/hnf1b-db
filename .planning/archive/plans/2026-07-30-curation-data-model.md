@@ -179,7 +179,7 @@ const createInterpretation = (variantNotation, geneSymbol, annotationData = {}) 
     id: `var:${variantNotation}`,
     label: variantNotation,
     geneContext: {
-      valueId: geneSymbol === 'HNF1B' ? 'HGNC:5024' : '',
+      valueId: geneSymbol === 'HNF1B' ? 'HGNC:11630' : '',
       symbol: geneSymbol,
     },
     moleculeContext: inferMoleculeContext(variantNotation),

@@ -7,7 +7,6 @@ dependencies = [
     # Core FastAPI dependencies
     "email-validator>=2.3.0",
     "fastapi>=0.116.1",
-    "pandas>=2.3.2",
     "pwdlib[argon2,bcrypt]>=0.3.1", # Argon2id primary + bcrypt verifier fallback (Wave 5b Task 11)
     "pydantic>=2.13.0",
     "pydantic-settings>=2.15.0",
@@ -50,11 +49,6 @@ test = [
     "pytest-asyncio>=1.2.0",  # Updated for pytest 8.x compatibility (0.21.1 incompatible)
     "pytest-cov==7.1.0",
     "pytest-xdist>=3.6.0",  # Parallel test execution with per-worker DB isolation
-    "tqdm>=4.67.3",
-    "types-tqdm>=4.70.0.20260906",  # Type stubs for tqdm
-]
-migration = [
-    "tqdm>=4.67.3",  # Progress bars for migration
 ]
 
 [tool.mypy]
@@ -67,7 +61,7 @@ warn_unused_ignores = true
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["pandas.*", "scipy.*", "jsonpatch.*"]
+module = ["scipy.*", "jsonpatch.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
