@@ -53,6 +53,22 @@ def _live_openapi() -> Dict[str, Any]:
     return json.loads(json.dumps(app.openapi(), sort_keys=True))
 
 
+def _with_stable_422_phrase(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Undo Python 3.13's new wording for HTTP 422 in default descriptions.
+
+    FastAPI takes the text from ``http.HTTPStatus``, so it would otherwise make
+    the comparison depend on the Python version that runs the test.
+    """
+    for path_item in spec["paths"].values():
+        for operation in path_item.values():
+            if not isinstance(operation, dict):
+                continue
+            response = operation.get("responses", {}).get("422", {})
+            if response.get("description") == "Unprocessable Content":
+                response["description"] = "Unprocessable Entity"
+    return spec
+
+
 def test_openapi_snapshot_matches_live() -> None:
     """The committed snapshot must equal the live ``app.openapi()`` schema."""
     assert SNAPSHOT_PATH.exists(), (
@@ -60,8 +76,8 @@ def test_openapi_snapshot_matches_live() -> None:
         "Run scripts/dump_openapi.py to refresh "
         "mcp/contract/openapi.snapshot.json"
     )
-    committed = json.loads(SNAPSHOT_PATH.read_text())
-    live = _live_openapi()
+    committed = _with_stable_422_phrase(json.loads(SNAPSHOT_PATH.read_text()))
+    live = _with_stable_422_phrase(_live_openapi())
     assert committed == live, (
         "OpenAPI schema drifted from the committed snapshot. "
         "Run scripts/dump_openapi.py to refresh "
