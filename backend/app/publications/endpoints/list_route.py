@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -66,12 +67,15 @@ def _build_where_clauses(
 
     if q:
         clauses.append("""(
-            pc.pmid ILIKE :search_query
+            pc.pmid ILIKE :pmid_query
             OR pm.title ILIKE :search_query
             OR pm.journal ILIKE :search_query
             OR pm.authors::text ILIKE :search_query
         )""")
         params["search_query"] = f"%{escape_like(q)}%"
+        # Citations write the number as "PMID:12345678" or "PMID 12345678".
+        pmid = re.sub(r"^\s*pmid:?\s*", "", q, flags=re.IGNORECASE)
+        params["pmid_query"] = f"%{escape_like(pmid)}%"
 
     return clauses, params
 

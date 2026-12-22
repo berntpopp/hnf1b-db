@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -30,6 +31,13 @@ DEFAULT_CACHE_MAX_BYTES: int = 64 * 1024 * 1024
 #: hundred full phenopackets would push out everything that is worth keeping.
 MAX_CACHEABLE_BODY_BYTES: int = 2 * 1024 * 1024
 
+#: The backend joins its validation errors into one string; this reads the first.
+_BACKEND_422_DETAIL = re.compile(
+    r"(?:query|path|header)\.(?P<field>[^:]+): (?P<message>.+?)"
+    r"(?=; (?:query|path|header)\.|$)",
+    re.DOTALL,
+)
+
 #: Map of upstream query-parameter names → the contract enum that constrains
 #: them. Used to surface ``allowed`` values in 422 error envelopes so a calling
 #: LLM can self-correct in a single retry.
@@ -44,9 +52,9 @@ _FIELD_ALLOWED: dict[str, list[str]] = {
 def _build_422_error(resp: httpx.Response) -> McpToolError:
     """Translate an upstream 422 into an actionable ``invalid_input`` error.
 
-    Parses the FastAPI validation body
-    (``{"detail":[{"loc":[...],"msg":"...","input":...}]}``) to name the
-    offending field and value, attaching ``field``, ``allowed`` (when the field
+    Parses the backend's ``{"detail": "query.<field>: <message>; ..."}``, or the
+    plain FastAPI list (``[{"loc":[...],"msg":"...","input":...}]``), to name
+    the offending field and value, attaching ``field``, ``allowed`` (when the field
     maps to a known contract enum), ``hint``, and the raw ``upstream_detail`` so
     a consuming model can correct its call without fetching raw schemas.
 
@@ -63,8 +71,12 @@ def _build_422_error(resp: httpx.Response) -> McpToolError:
 
     detail = body.get("detail") if isinstance(body, dict) else None
 
-    if isinstance(detail, list) and detail and isinstance(detail[0], dict):
-        first = detail[0]
+    errors: Any = detail
+    if isinstance(detail, str) and (match := _BACKEND_422_DETAIL.match(detail)):
+        errors = [{"loc": [match["field"]], "msg": match["message"]}]
+
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        first = errors[0]
         loc = first.get("loc") or []
         field = str(loc[-1]) if loc else "unknown"
         upstream_msg = str(first.get("msg") or "value not permitted by the data API")

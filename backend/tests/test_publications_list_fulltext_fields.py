@@ -148,3 +148,15 @@ async def test_list_endpoint_defaults_when_no_metadata(
     assert item["coverage"] == "title_only"
     assert item["has_full_text"] is False
     assert item["abstract"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["32574212", "PMID:32574212", "pmid 32574212"])
+async def test_search_accepts_the_usual_ways_to_write_a_pmid(
+    async_client, db_session, admin_user, query
+):
+    await _seed_published_pub_with_coverage(
+        db_session, pmid="PMID:32574212", actor_id=admin_user.id
+    )
+    resp = await async_client.get("/api/v2/publications/", params={"q": query})
+    assert [item["pmid"] for item in resp.json()["data"]] == ["32574212"]
