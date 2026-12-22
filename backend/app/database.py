@@ -39,6 +39,7 @@ def build_engine(environment: str) -> AsyncEngine:
         # Echo SQL queries in development (set to False in production)
         echo=False,
         # Errors are logged, and bound values include emails and password hashes.
+        # PostgreSQL's own DETAIL line can still quote a row on constraint errors.
         hide_parameters=environment != "development",
         # Connection arguments
         connect_args={
