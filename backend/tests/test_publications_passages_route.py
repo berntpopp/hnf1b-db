@@ -38,8 +38,19 @@ _PASSAGES = [
 ]
 
 
+async def _store_citation(db, pmid, *, title):
+    """Insert the citation row that passages refer to."""
+    await db.execute(
+        text(
+            "INSERT INTO publication_metadata (pmid, title, authors) "
+            "VALUES (:pmid, :title, '[]'::jsonb)"
+        ),
+        {"pmid": pmid, "title": title},
+    )
+
+
 async def _seed(db):
-    await persistence.ensure_metadata_row(db, PMID, title="Seed")
+    await _store_citation(db, PMID, title="Seed")
     await db.execute(
         text("UPDATE publication_metadata SET coverage='full_text' WHERE pmid=:p"),
         {"p": PMID},
@@ -185,9 +196,7 @@ async def test_suggest_phenotypes_from_passages(async_client, db_session):
 async def test_suggest_phenotypes_with_negation(async_client, db_session):
     """Verify negation cues are scoped to the local clause around each phenotype."""
     negated_pmid = "PMID:99"
-    await persistence.ensure_metadata_row(
-        db_session, negated_pmid, title="Negation test"
-    )
+    await _store_citation(db_session, negated_pmid, title="Negation test")
     passages = [
         PassageRow(
             negated_pmid,
@@ -225,7 +234,7 @@ async def test_suggest_phenotypes_with_negation(async_client, db_session):
 async def test_suggest_phenotypes_fallback_to_metadata(async_client, db_session):
     """Verify fallback to publication_metadata when no fulltext passages exist."""
     meta_pmid = "PMID:88"
-    await persistence.ensure_metadata_row(
+    await _store_citation(
         db_session, meta_pmid, title="Renal study without hypokalemia"
     )
     await db_session.execute(

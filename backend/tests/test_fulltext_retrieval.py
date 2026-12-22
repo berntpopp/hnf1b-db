@@ -8,7 +8,7 @@ FakeEmbeddingProvider), filters, response modes, and budget truncation.
 import pytest
 from sqlalchemy import text
 
-from app.publications.fulltext import persistence
+from app.publications.fulltext import persistence, retrieval
 from app.publications.fulltext.embeddings import FakeEmbeddingProvider, hash_text
 from app.publications.fulltext.retrieval import search_passages
 from app.publications.fulltext.types import PassageRow
@@ -59,9 +59,20 @@ _PASSAGES = [
 ]
 
 
+async def _store_citation(db, pmid, *, title):
+    """Insert the citation row that passages refer to."""
+    await db.execute(
+        text(
+            "INSERT INTO publication_metadata (pmid, title, authors) "
+            "VALUES (:pmid, :title, '[]'::jsonb)"
+        ),
+        {"pmid": pmid, "title": title},
+    )
+
+
 async def _seed(db, *, with_embeddings=False):
     """Seed one publication + its passages (and optional fake embeddings)."""
-    await persistence.ensure_metadata_row(db, PMID, title="Seed pub")
+    await _store_citation(db, PMID, title="Seed pub")
     await db.execute(
         text("UPDATE publication_metadata SET coverage='full_text' WHERE pmid=:p"),
         {"p": PMID},
@@ -186,7 +197,7 @@ async def test_brief_snippet_carries_real_context_not_stub(db_session):
         40,
         "pubtator_full_bioc",
     )
-    await persistence.ensure_metadata_row(db_session, sparse_pmid, title="Sparse pub")
+    await _store_citation(db_session, sparse_pmid, title="Sparse pub")
     await db_session.execute(
         text("UPDATE publication_metadata SET coverage='full_text' WHERE pmid=:p"),
         {"p": sparse_pmid},
@@ -419,3 +430,50 @@ async def test_invalid_rerank_and_mode_raise(db_session):
         await search_passages(db_session, "x", rerank="bogus")
     with pytest.raises(ValueError):
         await search_passages(db_session, "x", mode="bogus")
+
+
+@pytest.mark.asyncio
+async def test_dense_leg_returns_as_many_rows_as_configured(db_session):
+    """HNSW stops at ef_search (default 40), so limit 50 returned 40 rows."""
+    await _store_citation(db_session, PMID, title="Seed pub")
+    rows = [
+        PassageRow(PMID, f"{PMID}:results:{i}", "results", i, f"text {i}", 6, 2, "x")
+        for i in range(60)
+    ]
+    await persistence.replace_passages(db_session, PMID, rows)
+    provider = FakeEmbeddingProvider(dim=384)
+    for row in rows:
+        [vector] = await provider.embed([row.text], is_query=False)
+        await persistence.upsert_embedding(
+            db_session,
+            passage_id=row.passage_id,
+            pmid=PMID,
+            model_name=provider.model_name,
+            embedding=vector,
+            text_hash="h",
+        )
+    await db_session.execute(text("SET LOCAL enable_seqscan = off"))
+    await db_session.execute(text("SET LOCAL enable_sort = off"))
+    [query] = await provider.embed(["text 1"], is_query=True)
+    found = await retrieval._dense_candidates(
+        db_session,
+        query,
+        model_name=provider.model_name,
+        pmids=None,
+        sections=None,
+        limit=50,
+    )
+    assert len(found) == 50
+
+
+@pytest.mark.asyncio
+async def test_equal_lexical_matches_prefer_the_abstract(db_session):
+    """Two equally good matches: the section decides, not the row order."""
+    await _store_citation(db_session, PMID, title="Seed pub")
+    rows = [
+        PassageRow(PMID, f"{PMID}:{s}:0", s, i, "Renal cysts.", 12, 3, "x")
+        for i, s in enumerate(("methods", "abstract"))
+    ]
+    await persistence.replace_passages(db_session, PMID, rows)
+    result = await search_passages(db_session, "renal cysts")
+    assert [p.section for p in result.passages] == ["abstract", "methods"]

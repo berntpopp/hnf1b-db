@@ -13,18 +13,21 @@ The async wrapper performs I/O and is integration-tested by the orchestrator.
 from __future__ import annotations
 
 import html
-import logging
+import re
 from typing import TYPE_CHECKING, Optional, Union
 
 import aiohttp
 from lxml import etree  # type: ignore[import-untyped]
 
-from app.publications.fulltext.types import AbstractResult
+from app.publications.fulltext.types import AbstractResult, UpstreamFetchError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-logger = logging.getLogger(__name__)
+#: The closing (or self-closed empty) root element of an efetch response.
+_COMPLETE_ARTICLE_SET_RE = re.compile(
+    r"</PubmedArticleSet>\s*$|<PubmedArticleSet\s*/>\s*$"
+)
 
 #: Blank-line separator between abstract blocks (kept out of docstrings to
 #: avoid a literal escape sequence triggering the pydocstyle D301 rule).
@@ -174,7 +177,12 @@ async def fetch_abstracts(
     Returns:
         A mapping from normalized PMID to its
         :class:`~app.publications.fulltext.types.AbstractResult`, merged across
-        all batches.
+        all batches. A PMID that efetch did not return is missing from the
+        mapping; a record without an abstract has ``text=None``.
+
+    Raises:
+        UpstreamFetchError: When efetch answers with an HTTP error or with a
+            body that is not a complete ``PubmedArticleSet``.
     """
     bare = _bare_pmids(pmids)
     if not bare:
@@ -199,17 +207,14 @@ async def fetch_abstracts(
             data=params,
             timeout=aiohttp.ClientTimeout(total=timeout),
         ) as response:
-            # Guard against parsing a 429/5xx error body as if it were efetch
-            # XML (which would silently mark every PMID in the batch as having
-            # no abstract). Skip the batch and let the orchestrator's degrade
-            # path record the absence honestly.
             if response.status >= 400:
-                logger.warning(
-                    "efetch returned HTTP %s for %d ids; skipping batch",
-                    response.status,
-                    len(batch),
+                raise UpstreamFetchError(
+                    f"efetch returned HTTP {response.status} for {len(batch)} ids"
                 )
-                continue
             xml = await response.text()
+        # NCBI also reports errors with HTTP 200, and the parser recovers from
+        # truncated XML. Neither may look like "these records have no abstract".
+        if not _COMPLETE_ARTICLE_SET_RE.search(xml):
+            raise UpstreamFetchError("efetch did not return a complete article set")
         merged.update(parse_efetch_xml(xml))
     return merged

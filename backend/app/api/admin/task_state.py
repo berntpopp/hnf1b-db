@@ -42,7 +42,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional
 
@@ -55,6 +55,10 @@ KEY_PREFIX = "admin:sync_task:"
 LATEST_PREFIX = "admin:sync_task:latest:"
 DEFAULT_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 
+#: A running task saves its state after every item. One item, retries included,
+#: takes less than this, so longer silence means that the worker is gone.
+MAX_SILENCE = timedelta(minutes=15)
+
 
 class TaskStatus(str, Enum):
     """Lifecycle states of a sync task."""
@@ -62,6 +66,7 @@ class TaskStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
+    COMPLETED_WITH_ERRORS = "completed_with_errors"
     FAILED = "failed"
     IDLE = "idle"
 
@@ -98,6 +103,17 @@ class SyncTaskState:
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     error: Optional[str] = None
+    updated_at: Optional[str] = None
+
+    @property
+    def is_active(self) -> bool:
+        """Whether the task is waiting to run or running."""
+        return self.status in (TaskStatus.PENDING, TaskStatus.RUNNING)
+
+    def recompute_progress(self) -> None:
+        """Set ``progress`` to the share of items that were tried."""
+        done = self.processed + self.errors
+        self.progress = min(100.0, done / self.total * 100) if self.total > 0 else 100.0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-friendly dict (enums → their string values)."""
@@ -122,6 +138,7 @@ class SyncTaskState:
             started_at=data.get("started_at"),
             completed_at=data.get("completed_at"),
             error=data.get("error"),
+            updated_at=data.get("updated_at"),
         )
 
 
@@ -166,11 +183,21 @@ class SyncTaskStore:
     # -------------------------------------------------------------------- read
 
     async def get(self, task_id: str) -> Optional[SyncTaskState]:
-        """Fetch a task by id; returns ``None`` when it has expired or never existed."""
-        data = await self._cache.get_json(f"{KEY_PREFIX}{task_id}")
-        if data is None:
-            return None
-        return SyncTaskState.from_dict(data)
+        """Fetch a task by id; returns ``None`` when it has expired or never existed.
+
+        A task that claims to be active but went silent (its worker was
+        restarted) is reported as failed.
+        """
+        state = await self._load(task_id)
+        if state is not None and state.is_active and state.updated_at:
+            silence = datetime.now(timezone.utc) - datetime.fromisoformat(
+                state.updated_at
+            )
+            if silence > MAX_SILENCE:
+                state.status = TaskStatus.FAILED
+                state.error = "The task stopped without finishing"
+                state.completed_at = state.updated_at
+        return state
 
     async def get_latest(self, kind: TaskKind) -> Optional[SyncTaskState]:
         """Return the most-recent task of a given kind, if any."""
@@ -179,11 +206,16 @@ class SyncTaskStore:
             return None
         return await self.get(task_id)
 
+    async def get_active(self, kind: TaskKind) -> Optional[SyncTaskState]:
+        """Return the task of *kind* that is still pending or running, if any."""
+        latest = await self.get_latest(kind)
+        return latest if latest is not None and latest.is_active else None
+
     # ------------------------------------------------------------------ update
 
     async def mark_running(self, task_id: str) -> None:
         """Flip status to RUNNING and stamp ``started_at``."""
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             logger.warning("mark_running called on missing task: %s", task_id)
             return
@@ -205,7 +237,7 @@ class SyncTaskStore:
         callers can chain a save with a ``log.info`` without issuing a second
         ``get``.
         """
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             logger.warning("update_counts called on missing task: %s", task_id)
             return None
@@ -215,44 +247,43 @@ class SyncTaskStore:
             state.total = total
         if errors is not None:
             state.errors = errors
-        state.progress = (
-            (state.processed / state.total * 100) if state.total > 0 else 100.0
-        )
+        state.recompute_progress()
         await self._save(state)
         return state
 
     async def increment_processed(self, task_id: str) -> None:
         """Bump ``processed`` by one and recompute ``progress``."""
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             return
         state.processed += 1
-        state.progress = (
-            (state.processed / state.total * 100) if state.total > 0 else 100.0
-        )
+        state.recompute_progress()
         await self._save(state)
 
     async def increment_errors(self, task_id: str, count: int = 1) -> None:
         """Bump the ``errors`` counter (accepts a per-batch count)."""
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             return
         state.errors += count
+        state.recompute_progress()
         await self._save(state)
 
     async def complete(self, task_id: str) -> None:
-        """Mark a task COMPLETED, set progress to 100, stamp completion time."""
-        state = await self.get(task_id)
+        """Finish a task, as ``completed_with_errors`` if any item failed."""
+        state = await self._load(task_id)
         if state is None:
             return
-        state.status = TaskStatus.COMPLETED
+        state.status = (
+            TaskStatus.COMPLETED_WITH_ERRORS if state.errors else TaskStatus.COMPLETED
+        )
         state.progress = 100.0
         state.completed_at = datetime.now(timezone.utc).isoformat()
         await self._save(state)
 
     async def fail(self, task_id: str, error: str) -> None:
         """Mark a task failed, record the error message, stamp ``completed_at``."""
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             return
         state.status = TaskStatus.FAILED
@@ -261,6 +292,11 @@ class SyncTaskStore:
         await self._save(state)
 
     # ----------------------------------------------------------------- helpers
+
+    async def _load(self, task_id: str) -> Optional[SyncTaskState]:
+        """Read the stored state as it is."""
+        data = await self._cache.get_json(f"{KEY_PREFIX}{task_id}")
+        return SyncTaskState.from_dict(data) if data is not None else None
 
     def _generate_task_id(self, kind: TaskKind) -> str:
         """Produce a human-parseable, monotonically-ordered task id.
@@ -274,6 +310,7 @@ class SyncTaskStore:
         return f"{kind.value}_{stamp}_{suffix}"
 
     async def _save(self, state: SyncTaskState) -> None:
+        state.updated_at = datetime.now(timezone.utc).isoformat()
         await self._cache.set_json(
             f"{KEY_PREFIX}{state.task_id}",
             state.to_dict(),

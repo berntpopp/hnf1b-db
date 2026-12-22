@@ -12,7 +12,9 @@ canonical text literal (``"[v1,v2,...]"``) and cast with ``::vector`` in SQL.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Callable, Optional, Sequence
 
 from sqlalchemy import text
@@ -38,26 +40,51 @@ def to_vector_literal(embedding: Sequence[float]) -> str:
     return "[" + ",".join(f"{component:.7g}" for component in embedding) + "]"
 
 
-async def ensure_metadata_row(db: AsyncSession, pmid: str, *, title: str = "") -> None:
-    """Insert a minimal ``publication_metadata`` row if one does not yet exist.
+@dataclass(frozen=True)
+class StoredCoverage:
+    """The abstract and full-text columns stored for one publication.
 
-    The full-text orchestration only ever *updates* the new RAG columns, so a
-    base row must exist. Normal flows create it via the existing PubMed metadata
-    service; this is a defensive backstop (e.g. backfilling a PMID that has no
-    cached metadata yet) that never clobbers existing data.
+    Attributes:
+        abstract: Stored abstract, or ``None``.
+        coverage: Stored coverage tier, or ``None`` before the first fetch.
+        license: Stored normalized license token, or ``None``.
+        pmcid: Stored PMC accession, or ``None``.
+    """
+
+    abstract: Optional[str]
+    coverage: Optional[str]
+    license: Optional[str]
+    pmcid: Optional[str]
+
+
+async def fetch_stored_coverage(
+    db: AsyncSession, pmid: str
+) -> Optional[StoredCoverage]:
+    """Return what is stored for *pmid*, or ``None`` when it has no row.
 
     Args:
         db: The async session.
         pmid: PMID (prefixed or bare).
-        title: Placeholder title used only when inserting a new row.
+
+    Returns:
+        The stored columns, or ``None``.
     """
-    await db.execute(
-        text(
-            "INSERT INTO publication_metadata (pmid, title, authors, data_source) "
-            "VALUES (:pmid, :title, '[]'::jsonb, 'PubMed') "
-            "ON CONFLICT (pmid) DO NOTHING"
-        ),
-        {"pmid": _normalize_pmid(pmid), "title": title or "Title unavailable"},
+    row = (
+        await db.execute(
+            text(
+                "SELECT abstract, coverage, license, pmcid "
+                "FROM publication_metadata WHERE pmid = :pmid"
+            ),
+            {"pmid": _normalize_pmid(pmid)},
+        )
+    ).first()
+    if row is None:
+        return None
+    return StoredCoverage(
+        abstract=row.abstract,
+        coverage=row.coverage,
+        license=row.license,
+        pmcid=row.pmcid,
     )
 
 
@@ -76,17 +103,19 @@ async def update_metadata_coverage(
     Args:
         db: The async session.
         pmid: PMID (prefixed or bare).
-        abstract: Abstract text to store (``None`` leaves it null).
+        abstract: Abstract text to store (``None`` clears it).
         coverage: Coverage tier (``full_text|abstract_only|title_only``).
         license: Normalized license token, or ``None``.
         pmcid: PMC accession, or ``None``.
-        fulltext_fetched_at: Timestamp of this fetch; defaults to ``now(UTC)``.
+        fulltext_fetched_at: Time of this fetch. ``None`` keeps the stored
+            time, so that an incomplete fetch is repeated by the next sync.
     """
     await db.execute(
         text(
             "UPDATE publication_metadata SET "
             "abstract = :abstract, coverage = :coverage, license = :license, "
-            "pmcid = :pmcid, fulltext_fetched_at = :fetched_at "
+            "pmcid = :pmcid, fulltext_fetched_at = "
+            "COALESCE(CAST(:fetched_at AS timestamptz), fulltext_fetched_at) "
             "WHERE pmid = :pmid"
         ),
         {
@@ -95,7 +124,7 @@ async def update_metadata_coverage(
             "coverage": coverage,
             "license": license,
             "pmcid": pmcid,
-            "fetched_at": fulltext_fetched_at or datetime.now(timezone.utc),
+            "fetched_at": fulltext_fetched_at,
         },
     )
 
@@ -106,8 +135,10 @@ async def replace_passages(
     """Replace all stored passages for *pmid* with *passages*.
 
     Deletes the publication's existing rows (cascading to their embeddings via
-    the FK) and inserts the new set. Does not commit — the caller owns the
-    transaction so the metadata update and passage replacement are atomic.
+    the FK) and inserts the new set. Identical passages are left alone, because
+    a rewrite would only destroy their embeddings. Does not commit — the caller
+    owns the transaction so the metadata update and passage replacement are
+    atomic.
 
     Args:
         db: The async session.
@@ -115,9 +146,23 @@ async def replace_passages(
         passages: The new passage rows (may be empty to clear).
 
     Returns:
-        The number of passage rows inserted.
+        The number of passages now stored.
     """
     normalized = _normalize_pmid(pmid)
+    stored = await db.execute(
+        text(
+            "SELECT passage_id, section, seq, text, token_count, source "
+            "FROM publication_fulltext WHERE pmid = :pmid ORDER BY seq"
+        ),
+        {"pmid": normalized},
+    )
+    wanted = [
+        (p.passage_id, p.section, p.seq, p.text, p.token_count, p.source)
+        for p in sorted(passages, key=lambda p: p.seq)
+    ]
+    if [tuple(row) for row in stored.fetchall()] == wanted:
+        return len(passages)
+
     await db.execute(
         text("DELETE FROM publication_fulltext WHERE pmid = :pmid"),
         {"pmid": normalized},
@@ -156,7 +201,7 @@ async def fetch_passages_needing_embedding(
     *,
     model_name: str,
     text_hash_of: Callable[[str], str],
-    limit: int = 500,
+    limit: Optional[int] = None,
 ) -> list[tuple[str, str, str]]:
     """Return passages that lack a current embedding for *model_name*.
 
@@ -169,7 +214,7 @@ async def fetch_passages_needing_embedding(
         db: The async session.
         model_name: The embedding model identifier.
         text_hash_of: Callable mapping passage text to its SHA-256 hex digest.
-        limit: Maximum number of passages to return.
+        limit: Maximum number of passages to return; ``None`` for all.
 
     Returns:
         A list of ``(passage_id, pmid, text)`` tuples to embed.
@@ -184,14 +229,12 @@ async def fetch_passages_needing_embedding(
         ),
         {"model": model_name},
     )
-    out: list[tuple[str, str, str]] = []
-    for row in result.fetchall():
-        if row.stored_hash == text_hash_of(row.text):
-            continue
-        out.append((row.passage_id, row.pmid, row.text))
-        if len(out) >= limit:
-            break
-    return out
+    stale = (
+        (row.passage_id, row.pmid, row.text)
+        for row in result
+        if row.stored_hash != text_hash_of(row.text)
+    )
+    return list(islice(stale, limit))
 
 
 async def upsert_embedding(

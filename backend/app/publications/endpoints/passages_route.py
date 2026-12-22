@@ -240,6 +240,50 @@ def _get_hpo_terms_for_suggestion() -> list[tuple[re.Pattern[str], str, str]]:
     return compiled
 
 
+def _suggest_phenotypes(
+    passages: list[dict[str, str]],
+) -> list[PhenotypeSuggestionItem]:
+    """Find HPO terms in *passages*, once per term and negation state."""
+    hpo_candidates = _get_hpo_terms_for_suggestion()
+    suggestions: list[PhenotypeSuggestionItem] = []
+    seen_keys: set[tuple[str, bool]] = set()
+
+    for passage in passages:
+        passage_text = passage["text"]
+        if not passage_text:
+            continue
+        raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", passage_text)
+        for sentence in raw_sentences:
+            s_clean = sentence.strip()
+            if not s_clean:
+                continue
+            matched_in_sentence: set[str] = set()
+
+            for pattern, term_id, canonical_name in hpo_candidates:
+                if term_id in matched_in_sentence:
+                    continue
+                match = pattern.search(s_clean)
+                if match:
+                    matched_in_sentence.add(term_id)
+                    is_negated = _is_match_negated(s_clean, match.start(), match.end())
+                    dedup_key = (term_id, is_negated)
+                    if dedup_key not in seen_keys:
+                        seen_keys.add(dedup_key)
+                        suggestions.append(
+                            PhenotypeSuggestionItem(
+                                hpo_id=term_id,
+                                label=canonical_name,
+                                excluded=is_negated,
+                                section=passage["section"],
+                                passage_id=passage["passage_id"],
+                                sentence=s_clean,
+                                score=1.0,
+                            )
+                        )
+
+    return suggestions
+
+
 @router.get(
     "/passages/suggest-phenotypes",
     response_model=PhenotypeSuggestionResponse,
@@ -307,42 +351,8 @@ async def suggest_phenotypes_from_pmid(
                     }
                 )
 
-    hpo_candidates = _get_hpo_terms_for_suggestion()
-    suggestions: list[PhenotypeSuggestionItem] = []
-    seen_keys: set[tuple[str, bool]] = set()
-
-    for passage in passages_to_scan:
-        passage_text = passage["text"]
-        if not passage_text:
-            continue
-        raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", passage_text)
-        for sentence in raw_sentences:
-            s_clean = sentence.strip()
-            if not s_clean:
-                continue
-            matched_in_sentence: set[str] = set()
-
-            for pattern, term_id, canonical_name in hpo_candidates:
-                if term_id in matched_in_sentence:
-                    continue
-                match = pattern.search(s_clean)
-                if match:
-                    matched_in_sentence.add(term_id)
-                    is_negated = _is_match_negated(s_clean, match.start(), match.end())
-                    dedup_key = (term_id, is_negated)
-                    if dedup_key not in seen_keys:
-                        seen_keys.add(dedup_key)
-                        suggestions.append(
-                            PhenotypeSuggestionItem(
-                                hpo_id=term_id,
-                                label=canonical_name,
-                                excluded=is_negated,
-                                section=passage["section"],
-                                passage_id=passage["passage_id"],
-                                sentence=s_clean,
-                                score=1.0,
-                            )
-                        )
+    # The pattern scan takes up to half a second for a full paper.
+    suggestions = await asyncio.to_thread(_suggest_phenotypes, passages_to_scan)
 
     return PhenotypeSuggestionResponse(
         pmid=clean_pmid,

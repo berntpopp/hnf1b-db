@@ -39,13 +39,16 @@ router = APIRouter(tags=["publications"])
 async def _ensure_metadata(pmid: str, db: AsyncSession) -> dict:
     """Validate the PMID and make sure its publication_metadata row exists."""
     try:
-        return await get_publication_metadata(pmid, db, fetched_by="curator")
+        metadata = await get_publication_metadata(pmid, db, fetched_by="curator")
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid PMID: {exc}")
     except PubMedNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
     except PubMedError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"PubMed: {exc}")
+    # Release the connection: the caller may talk to NCBI for a long time.
+    await db.commit()
+    return metadata
 
 
 @router.get(

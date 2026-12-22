@@ -56,6 +56,15 @@ PassageSource = Literal[
 # --- Fetch / parse results -------------------------------------------------
 
 
+class UpstreamFetchError(Exception):
+    """An external service did not give a usable answer.
+
+    This says nothing about whether the content exists. Callers must keep what
+    is stored and must not treat it like a "no abstract" or "no full text"
+    answer.
+    """
+
+
 @dataclass
 class AbstractResult:
     """Parsed abstract for a single publication.
