@@ -574,4 +574,20 @@ describe('VariantAnnotationForm — detailed variant entry (Task 5)', () => {
       value: 'chr17-36459258-A-G',
     });
   });
+
+  it.each([
+    { valueId: 'HGNC:5024', symbol: 'HNF4A' },
+    { valueId: 'ENSG00000275410', symbol: 'HNF1B' },
+  ])('leaves the gene context $valueId / $symbol alone on an edit', async (geneContext) => {
+    const interpretation = fixtureInterpretation('other');
+    const variant = interpretation.diagnosis.genomicInterpretations[0].variantInterpretation;
+    variant.variationDescriptor.geneContext = geneContext;
+    const wrapper = mountDetailedForm({ modelValue: [interpretation] });
+
+    await wrapper.get('[data-testid="edit-variant-btn-0"]').trigger('click');
+    await saveDetailedBtn(wrapper).trigger('click');
+
+    const emitted = wrapper.emitted('update:modelValue');
+    expect(descriptorOf(emitted[emitted.length - 1][0][0]).geneContext).toEqual(geneContext);
+  });
 });

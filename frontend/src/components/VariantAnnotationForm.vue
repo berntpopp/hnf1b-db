@@ -617,8 +617,10 @@ function buildVariationDescriptor(editor, existingDescriptor) {
     descriptor.description = editor.variantReported;
   }
 
-  // Also corrects variants this form once stored under HNF4A's id (HGNC:5024).
-  if (!descriptor.geneContext || descriptor.geneContext.symbol === HNF1B_GENE.symbol) {
+  // Earlier versions of this form stored HNF1B under HNF4A's id. Correct exactly
+  // that pair; any other gene context is the curator's or importer's and stays.
+  const { valueId, symbol } = descriptor.geneContext ?? {};
+  if (!descriptor.geneContext || (valueId === 'HGNC:5024' && symbol === HNF1B_GENE.symbol)) {
     descriptor.geneContext = { ...descriptor.geneContext, ...HNF1B_GENE };
   }
   descriptor.moleculeContext =

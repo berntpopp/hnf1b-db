@@ -366,7 +366,7 @@ Ensure parent container has width: 100%:
 
 ### HNF1B Gene
 
-- **HGNC ID**: HGNC:5024
+- **HGNC ID**: HGNC:11630
 - **Chromosome**: 17q12
 - **Coordinates (GRCh38)**: chr17:37,686,430-37,745,059
 - **Transcript**: NM_000458.4 (MANE Select)
