@@ -139,7 +139,7 @@
               :y1="backboneY"
               :x2="svgWidth - margin.right"
               :y2="backboneY"
-              stroke="rgb(var(--v-theme-on-surface))"
+              stroke="#9E9E9E"
               stroke-width="4"
             />
 
@@ -173,7 +173,7 @@
                 :y="backboneY + 5"
                 text-anchor="middle"
                 class="domain-label"
-                fill="#424242"
+                fill="#000000"
               >
                 {{ domain.shortName }}
               </text>
@@ -210,7 +210,8 @@
                 :stroke="getGroupColor(group)"
                 :stroke-width="2"
               />
-              <!-- Lollipop circles (stacked if multiple) -->
+              <!-- Lollipop circles (stacked if multiple). The outline is the background
+                   colour, so neighbours stay apart without hiding their own colour. -->
               <g
                 v-for="(variant, vIndex) in group"
                 :key="`variant-${variant.variant_id}-${vIndex}`"
@@ -220,8 +221,8 @@
                   :cy="backboneY - domainHeight / 2 - getLollipopHeight(group.slice(0, vIndex + 1))"
                   :r="8"
                   :fill="getVariantColor(variant)"
-                  stroke="rgb(var(--v-theme-on-surface))"
-                  :stroke-width="1.5"
+                  stroke="rgb(var(--v-theme-surface))"
+                  :stroke-width="1"
                   class="lollipop-circle"
                   @mouseenter="showVariantTooltip($event, variant)"
                   @mousemove="updateTooltipPosition($event)"
