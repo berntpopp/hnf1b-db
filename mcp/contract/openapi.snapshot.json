@@ -9404,6 +9404,7 @@
             "schema": {
               "default": 1,
               "description": "Page number (1-indexed)",
+              "maximum": 1000000,
               "minimum": 1,
               "title": "Page[Number]",
               "type": "integer"
@@ -10275,6 +10276,7 @@
             "schema": {
               "default": 0,
               "description": "Pagination offset",
+              "maximum": 1000000000,
               "minimum": 0,
               "title": "Skip",
               "type": "integer"
@@ -10394,6 +10396,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 1000000000,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -10611,6 +10614,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "maximum": 1000000,
               "minimum": 1,
               "title": "Page[Number]",
               "type": "integer"
@@ -12157,6 +12161,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "maximum": 1000000,
               "minimum": 1,
               "title": "Page[Number]",
               "type": "integer"

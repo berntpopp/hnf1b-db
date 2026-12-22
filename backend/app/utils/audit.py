@@ -29,7 +29,7 @@ async def create_audit_entry(
     Args:
         db: Database session
         phenopacket_id: ID of the phenopacket being changed
-        action: Action type (CREATE, UPDATE, DELETE)
+        action: Action type (CREATE, UPDATE, DELETE, RESTORE)
         old_value: Previous phenopacket state (None for CREATE)
         new_value: New phenopacket state (None for DELETE)
         changed_by_id: ``users.id`` of the actor who made the change.
@@ -45,7 +45,7 @@ async def create_audit_entry(
         ValueError: If action is invalid or required fields missing
     """
     # Validate action
-    valid_actions = {"CREATE", "UPDATE", "DELETE"}
+    valid_actions = {"CREATE", "UPDATE", "DELETE", "RESTORE"}
     if action not in valid_actions:
         raise ValueError(f"Invalid action '{action}'. Must be one of {valid_actions}")
 
@@ -154,7 +154,7 @@ def generate_change_summary(
     """Generate human-readable summary of changes.
 
     Args:
-        action: Action type (CREATE, UPDATE, DELETE)
+        action: Action type (CREATE, UPDATE, DELETE, RESTORE)
         old_value: Previous phenopacket state
         new_value: New phenopacket state
 
@@ -165,6 +165,7 @@ def generate_change_summary(
         CREATE: "Initial import: 8 phenotype(s), 1 variant(s)"
         UPDATE: "Updated 3 phenotype(s), added 1 variant, changed sex to FEMALE"
         DELETE: "Soft deleted phenopacket"
+        RESTORE: "Restored phenopacket"
     """
     if action == "CREATE":
         return _generate_create_summary(new_value)
@@ -172,6 +173,8 @@ def generate_change_summary(
         return _generate_update_summary(old_value, new_value)
     elif action == "DELETE":
         return "Soft deleted phenopacket"
+    elif action == "RESTORE":
+        return "Restored phenopacket"
     else:
         return f"Unknown action: {action}"
 

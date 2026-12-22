@@ -24,7 +24,6 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.models.user import User
 from app.phenopackets.models import (
     Phenopacket,
-    PhenopacketAudit,
     PhenopacketCreate,
 )
 from app.phenopackets.repositories import PhenopacketRepository
@@ -494,16 +493,16 @@ class PhenopacketService:
             async with self._repo.session.begin_nested():
                 phenopacket.deleted_at = None
                 phenopacket.deleted_by_id = None
-                self._repo.session.add(
-                    PhenopacketAudit(
-                        phenopacket_id=phenopacket_id,
-                        action="RESTORE",
-                        changed_by_id=actor_id,
-                        change_reason=change_reason,
-                        change_summary="Restored phenopacket",
-                    )
+                await create_audit_entry(
+                    db=self._repo.session,
+                    phenopacket_id=phenopacket_id,
+                    action="RESTORE",
+                    old_value=None,
+                    new_value=phenopacket.phenopacket,
+                    changed_by_id=actor_id,
+                    change_reason=change_reason,
                 )
-        except SQLAlchemyError as exc:
+        except (SQLAlchemyError, ValueError) as exc:
             raise self._database_error("restore", phenopacket_id, exc) from exc
 
         self._schedule_search_refresh()
