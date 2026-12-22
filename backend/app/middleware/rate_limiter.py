@@ -8,21 +8,40 @@ Configuration is loaded from config.yaml via app.core.config.
 """
 
 import logging
-from typing import Dict
+from ipaddress import IPv4Address, IPv6Address, ip_address
 
 from fastapi import HTTPException, Request
 
 from app.core.cache import cache
-from app.core.config import settings
+from app.core.config import parse_networks, settings
+from app.utils.audit_logger import log_rate_limit_exceeded
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_ip(value: str) -> IPv4Address | IPv6Address | None:
+    """Parse an address, unwrapping IPv4-mapped IPv6; ``None`` if invalid."""
+    try:
+        address = ip_address(value.strip())
+    except ValueError:
+        return None
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    """Tell whether a peer may speak for somebody else's address."""
+    address = _parse_ip(host)
+    return address is not None and any(
+        address in network for network in parse_networks(settings.TRUSTED_PROXY_IPS)
+    )
 
 
 def get_client_ip(request: Request) -> str:
     """Extract client IP address from request.
 
-    Checks X-Forwarded-For header first (for proxied requests),
-    then falls back to direct client IP.
+    The X-Real-IP and X-Forwarded-For headers are used only when the immediate
+    peer is one of ``settings.TRUSTED_PROXY_IPS``. Everybody else could put
+    any address there and so choose their own rate-limit bucket.
 
     Args:
         request: FastAPI request object
@@ -30,24 +49,23 @@ def get_client_ip(request: Request) -> str:
     Returns:
         Client IP address as string
     """
-    # Check X-Real-IP header (set by trusted reverse proxy)
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
+    peer = request.client.host if request.client else None
+    if peer is None:
+        return "unknown"
+    if not _is_trusted_proxy(peer):
+        return peer
 
-    # Check X-Forwarded-For header (for requests behind proxy/load balancer)
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        # X-Forwarded-For can contain multiple IPs, take the last one
-        # appended by trusted proxy
-        return forwarded_for.split(",")[-1].strip()
-
-    # Fall back to direct client IP
-    if request.client:
-        return request.client.host
-
-    # Default if no client info available
-    return "unknown"
+    # X-Forwarded-For can contain multiple IPs; only the last one was appended
+    # by the trusted proxy itself.
+    forwarded = (
+        request.headers.get("X-Real-IP", ""),
+        request.headers.get("X-Forwarded-For", "").split(",")[-1],
+    )
+    for value in forwarded:
+        address = _parse_ip(value)
+        if address is not None:
+            return str(address)
+    return peer
 
 
 async def check_rate_limit(request: Request) -> None:
@@ -78,9 +96,10 @@ async def check_rate_limit(request: Request) -> None:
     count = await cache.incr(key, ttl=window)
 
     if count > limit:
-        logger.warning(
-            f"Rate limit exceeded for IP {client_ip}: "
-            f"{count}/{limit} requests in {window}s"
+        log_rate_limit_exceeded(
+            client_ip=client_ip,
+            request_count=count,
+            request_path=request.url.path,
         )
         raise HTTPException(
             status_code=429,
@@ -107,24 +126,3 @@ async def reset_rate_limits() -> None:
     """
     deleted = await cache.clear_pattern("rate_limit:*")
     logger.info(f"Reset {deleted} rate limit counters")
-
-
-def get_rate_limit_status(request: Request) -> Dict[str, int]:
-    """Get current rate limit status for a client (sync version for headers).
-
-    Note: This is a synchronous function for use in response headers.
-    For actual rate limiting, use check_rate_limit() which is async.
-
-    Args:
-        request: FastAPI request object
-
-    Returns:
-        Dictionary with rate limit info for response headers
-    """
-    limit = settings.rate_limiting.api.requests_per_second
-    window = settings.rate_limiting.api.window_seconds
-
-    return {
-        "X-RateLimit-Limit": limit,
-        "X-RateLimit-Window": window,
-    }
