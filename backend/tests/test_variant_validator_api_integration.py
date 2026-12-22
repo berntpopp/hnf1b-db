@@ -389,20 +389,18 @@ class TestSuggestEndpoint:
         assert any("NM_" in s or "ENST" in s for s in data["suggestions"])
 
     @pytest.mark.asyncio
-    async def test_suggest_vcf_format(self):
-        """Test getting suggestions for VCF-like notation."""
+    async def test_suggest_from_genomic_position(self):
+        """A typed chromosome and position find the matching known variants."""
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
-            response = await client.get("/api/v2/variants/suggest/17:36459258:A:G")
+            response = await client.get("/api/v2/variants/suggest/17:36459258")
 
         assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert "suggestions" in data
-        # The endpoint returns matching variants or format hints
-        # For input "17:36459258:A:G", it should match variants with "17:"
-        if len(data["suggestions"]) > 0:
-            assert any("17:" in s or "17-" in s for s in data["suggestions"])
+        assert response.json()["suggestions"] == [
+            "17:36459258-37832869:DEL",
+            "17:36459258-37832869:DUP",
+        ]
 
     @pytest.mark.asyncio
     async def test_suggest_empty_notation(self):
@@ -420,9 +418,6 @@ class TestEndpointErrorHandling:
     """Test error handling across all endpoints."""
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="Error handling behavior may vary with fallback validation"
-    )
     async def test_validate_vep_service_unavailable(self):
         """Test handling when VEP service is unavailable."""
         with patch("httpx.AsyncClient") as mock_client:
@@ -444,14 +439,13 @@ class TestEndpointErrorHandling:
 
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
-            assert data["is_valid"] is False
-            # Service unavailable may or may not generate specific suggestions
-            assert "suggestions" in data
+            # The notation itself is correct. Without VEP the endpoint checks the
+            # format only, and shows that by returning no annotation.
+            assert data["is_valid"] is True
+            assert data["errors"] == []
+            assert data["vep_annotation"] is None
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="Error handling behavior may vary with fallback validation"
-    )
     async def test_annotate_vep_timeout(self):
         """Test handling VEP API timeout."""
         with patch("httpx.AsyncClient") as mock_client:
@@ -471,9 +465,6 @@ class TestEndpointErrorHandling:
             assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="Error handling behavior may vary with fallback validation"
-    )
     async def test_recode_network_error(self):
         """Test handling network errors during recoding."""
         with patch("httpx.AsyncClient") as mock_client:

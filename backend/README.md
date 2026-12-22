@@ -136,7 +136,7 @@ make check            # Run lint + typecheck + tests
 - `test_variant_validator_api_integration.py` - Variant annotation API tests (18 tests)
 - `test_batch_endpoints.py` - Batch endpoint performance
 - `test_jsonb_indexes.py` - Database index verification
-- `test_phenopackets.py` - Core CRUD operations
+- `test_phenopackets_crud.py` - Core CRUD operations
 
 ## Database Migrations
 
