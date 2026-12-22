@@ -8402,6 +8402,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "maximum": 1000000,
               "minimum": 1,
               "title": "Page[Number]",
               "type": "integer"
@@ -9580,7 +9581,7 @@
     },
     "/api/v2/phenopackets/aggregate/all-variants": {
       "get": {
-        "description": "Search and filter variants with offset pagination.\n\nUses page[number] and page[size] for direct page access.\n\n**Search Fields:**\n- Transcript (c. notation): e.g., \"c.1654-2A>T\"\n- Protein (p. notation): e.g., \"p.Arg177Ter\"\n- Variant ID: e.g., \"Var1\", \"ga4gh:VA.xxx\"\n- HG38 Coordinates: e.g., \"chr17:36098063\"\n\n**Filters:**\n- variant_type: SNV, deletion, duplication, insertion, CNV\n- classification: PATHOGENIC, LIKELY_PATHOGENIC, etc. When reports disagree the\n  most severe class counts and ``classification_conflict`` is true\n- gene: HNF1B\n- consequence: Frameshift, Nonsense, Missense, etc.\n- domain: POU-Specific Domain, POU Homeodomain, etc.",
+        "description": "Search and filter variants with offset pagination.\n\nUses page[number] and page[size] for direct page access.\n\n**Search Fields:**\n- Transcript (c. notation): e.g., \"c.1654-2A>T\"\n- Protein (p. notation): e.g., \"p.Arg177Ter\"\n- Variant ID: e.g., \"Var1\", \"ga4gh:VA.xxx\"\n- HG38 Coordinates: e.g., \"chr17:37739439\"\n\n**Filters:**\n- variant_type: SNV, deletion, duplication, insertion, CNV\n- classification: PATHOGENIC, LIKELY_PATHOGENIC, etc. When reports disagree the\n  most severe class counts and ``classification_conflict`` is true\n- gene: HNF1B\n- consequence: Frameshift, Nonsense, Missense, etc.\n- domain: POU-Specific Domain, POU Homeodomain, etc.",
         "operationId": "aggregate_all_variants_api_v2_phenopackets_aggregate_all_variants_get",
         "parameters": [
           {
@@ -9786,7 +9787,7 @@
     },
     "/api/v2/phenopackets/aggregate/by-disease": {
       "get": {
-        "description": "Aggregate phenopackets by disease.\n\nUses materialized views when available for O(1) performance,\nfalling back to published-head live queries.",
+        "description": "Count people per disease.\n\nEach person counts once per disease, whatever the number of entries or label\nspellings; a disease recorded as excluded does not count.\n\nUses materialized views when available for O(1) performance,\nfalling back to published-head live queries.",
         "operationId": "aggregate_by_disease_api_v2_phenopackets_aggregate_by_disease_get",
         "responses": {
           "200": {
@@ -9812,7 +9813,7 @@
     },
     "/api/v2/phenopackets/aggregate/by-feature": {
       "get": {
-        "description": "Aggregate phenopackets by phenotypic features.\n\nReturns phenotypic features with three counts:\n- present_count: Features reported as present (excluded=false)\n- absent_count: Features reported as absent (excluded=true)\n- not_reported_count: Phenopackets without this feature reported\n\nThe main 'count' field represents present_count for backwards compatibility.\n\nUses materialized views when available for O(1) performance,\nfalling back to published-head live queries.",
+        "description": "Aggregate phenopackets by phenotypic features.\n\nThe unit is the person. Each person has one status per term, so the three counts\nadd up to the number of published people:\n- present_count: People with the feature recorded as present at least once\n- absent_count: People with the feature recorded only as absent (excluded=true)\n- not_reported_count: People without this feature reported\n\nThe main 'count' field represents present_count for backwards compatibility.\n\nUses materialized views when available for O(1) performance,\nfalling back to published-head live queries.",
         "operationId": "aggregate_by_feature_api_v2_phenopackets_aggregate_by_feature_get",
         "responses": {
           "200": {
@@ -9860,7 +9861,7 @@
     },
     "/api/v2/phenopackets/aggregate/kidney-stages": {
       "get": {
-        "description": "Get distribution of kidney disease stages.\n\nThe cohort encodes CKD stages as STANDALONE HPO feature terms (HP:0012623\nStage 1 \u2026 HP:0003774 Stage 5, plus HP:0012622 unspecified CKD) \u2014 NOT as a\n``Stage`` modifier on a single CKD feature. This aggregates the present\noccurrences of those terms (``settings.hpo_terms.ckd_stages``), using the same\npresent-count semantics as /by-feature so the two reconcile. ``percentage`` is\neach stage's share of all staged-CKD annotations.",
+        "description": "Get distribution of kidney disease stages.\n\nThe cohort encodes CKD stages as STANDALONE HPO feature terms (HP:0012623\nStage 1 \u2026 HP:0003774 Stage 5, plus HP:0012622 unspecified CKD) \u2014 NOT as a\n``Stage`` modifier on a single CKD feature. This counts the people with each of\nthose terms present (``settings.hpo_terms.ckd_stages``), exactly like\n``present_count`` of /by-feature. Somebody with several stages counts in each of\nthem, so ``percentage`` is a stage's share of the sum of these counts, and the\nnumber of people with CKD comes from /ckd-summary.",
         "operationId": "aggregate_kidney_stages_api_v2_phenopackets_aggregate_kidney_stages_get",
         "responses": {
           "200": {
@@ -12493,6 +12494,7 @@
             "schema": {
               "default": 1,
               "description": "Page number",
+              "maximum": 1000000,
               "minimum": 1,
               "title": "Page[Number]",
               "type": "integer"
@@ -12520,6 +12522,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 9999,
+                  "minimum": 0,
                   "type": "integer"
                 },
                 {
@@ -12538,6 +12542,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 9999,
+                  "minimum": 0,
                   "type": "integer"
                 },
                 {
@@ -12556,6 +12562,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 9999,
+                  "minimum": 0,
                   "type": "integer"
                 },
                 {
@@ -12646,7 +12654,7 @@
     },
     "/api/v2/publications/passages": {
       "get": {
-        "description": "Rank stored open-access passages for a free-text query using hybrid retrieval:\n    PostgreSQL full-text search (always) fused with optional pgvector semantic\n    search via Reciprocal Rank Fusion.\n\n    **Read-only and public.** Returns license-gated open-access passages only.\n\n    - `q`: free-text query (required).\n    - `pmids`: comma-separated PMID filter (prefixed or bare).\n    - `sections`: comma-separated canonical section filter\n      (title, abstract, intro, methods, results, discussion, conclusion, table).\n    - `rerank`: `rrf` (lexical+dense when embeddings exist), `lexical`, or `off`.\n    - `mode`: `full` (passage text, budgeted by `max_chars`), `brief`\n      (highlighted snippet), or `ids_only`.\n    - `limit`, `snippet_chars`, `max_chars`: result sizing / token budgeting.\n\n    Each hit carries a stable `passage_id` to cite. The response `meta` block\n    reports which rerank strategy actually ran and candidate counts.",
+        "description": "Rank stored open-access passages for a free-text query using hybrid retrieval:\n    PostgreSQL full-text search (always) fused with optional pgvector semantic\n    search via Reciprocal Rank Fusion.\n\n    **Read-only and public.** Returns license-gated open-access passages only, of\n    papers that a published record cites. Curators search all stored papers.\n\n    - `q`: free-text query (required).\n    - `pmids`: comma-separated PMID filter (prefixed or bare).\n    - `sections`: comma-separated canonical section filter\n      (title, abstract, intro, methods, results, discussion, conclusion, table).\n    - `rerank`: `rrf` (lexical+dense when embeddings exist), `lexical`, or `off`.\n    - `mode`: `full` (passage text, budgeted by `max_chars`), `brief`\n      (highlighted snippet), or `ids_only`.\n    - `limit`, `snippet_chars`, `max_chars`: result sizing / token budgeting.\n\n    Each hit carries a stable `passage_id` to cite. The response `meta` block\n    reports which rerank strategy actually ran and candidate counts.",
         "operationId": "search_publication_passages_api_v2_publications_passages_get",
         "parameters": [
           {
@@ -13810,7 +13818,7 @@
     },
     "/api/v2/variants/annotate": {
       "post": {
-        "description": "Annotate variant using Ensembl Variant Effect Predictor (VEP).\n\nReturns comprehensive variant annotations including:\n- **Consequence predictions** (splice_donor_variant, missense_variant, etc.)\n- **Impact severity** (HIGH, MODERATE, LOW, MODIFIER)\n- **CADD scores** (deleteriousness prediction, >30 = likely pathogenic)\n- **gnomAD frequencies** (population allele frequency)\n- **Gene and transcript context** (MANE Select preferred)\n\n**Supported Input Formats:**\n- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`\n- VCF: `17-37739439-C-T` or `chr17-37739439-C-T`\n- rsID: `rs1568670479`\n\n**Performance:**\n- First call: ~500ms (VEP API call)\n- Cached calls: ~10ms\n- Rate limit: 15 requests/second\n\n**Example Use Cases:**\n- Clinical interpretation of patient variants\n- Research batch annotation of variant lists\n- Phenopacket variant validation",
+        "description": "Annotate variant using Ensembl Variant Effect Predictor (VEP).\n\nReturns comprehensive variant annotations including:\n- **Consequence predictions** (splice_donor_variant, missense_variant, etc.)\n- **Impact severity** (HIGH, MODERATE, LOW, MODIFIER)\n- **CADD scores** (deleteriousness prediction, >30 = likely pathogenic)\n- **gnomAD frequencies** (population allele frequency)\n- **Gene and transcript context** (MANE Select preferred)\n\n**Supported Input Formats:**\n- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`\n- VCF: `17-37739439-C-T` or `chr17-37739439-C-T`\n- rsID: `rs1568670479`\n\n**Performance:**\n- First call: ~500ms (VEP API call)\n- Cached calls: ~10ms\n- Rate limit: 5 requests/second per client\n\n**Example Use Cases:**\n- Clinical interpretation of patient variants\n- Research batch annotation of variant lists\n- Phenopacket variant validation",
         "operationId": "annotate_variant_api_v2_variants_annotate_post",
         "parameters": [
           {
@@ -13907,7 +13915,7 @@
     },
     "/api/v2/variants/recode": {
       "post": {
-        "description": "Convert variant between different notation formats.\n\nThis endpoint uses Ensembl VEP's variant_recoder API to convert between:\n- **HGVS notations** (coding, protein, genomic)\n- **VCF format** (chromosome-position-ref-alt)\n- **SPDI notation** (sequence position deletion insertion)\n- **Variant IDs** (rsIDs, ClinVar IDs)\n\n**Common Workflows:**\n- `rsID \u2192 HGVS`: Literature reference to clinical notation\n- `HGVS \u2192 VCF`: Clinical notation to database query format\n- `VCF \u2192 HGVS`: Sequencing data to clinical report format\n\n**Input Formats:**\n- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`\n- VCF: `17-37739439-C-T` or `chr17-37739439-C-T`\n- rsID: `rs1568670479`\n\n**Performance:**\n- Cached responses: ~10ms\n- First call: ~600ms (VEP API)\n- Rate limit: 15 requests/second",
+        "description": "Convert variant between different notation formats.\n\nThis endpoint uses Ensembl VEP's variant_recoder API to convert between:\n- **HGVS notations** (coding, protein, genomic)\n- **VCF format** (chromosome-position-ref-alt)\n- **SPDI notation** (sequence position deletion insertion)\n- **Variant IDs** (rsIDs, ClinVar IDs)\n\n**Common Workflows:**\n- `rsID \u2192 HGVS`: Literature reference to clinical notation\n- `HGVS \u2192 VCF`: Clinical notation to database query format\n- `VCF \u2192 HGVS`: Sequencing data to clinical report format\n\n**Input Formats:**\n- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`\n- VCF: `17-37739439-C-T` or `chr17-37739439-C-T`\n- rsID: `rs1568670479`\n\n**Performance:**\n- Cached responses: ~10ms\n- First call: ~600ms (VEP API)\n- Rate limit: 5 requests/second per client",
         "operationId": "recode_variant_api_v2_variants_recode_post",
         "parameters": [
           {
@@ -14085,11 +14093,10 @@
                   "matching_variants": {
                     "summary": "Partial input matches variants",
                     "value": {
-                      "query": "NM_000458",
+                      "query": "c.544",
                       "suggestions": [
                         "NM_000458.4:c.544+1G>A",
-                        "NM_000458.4:c.443C>T",
-                        "NM_000458.4:c.494G>A"
+                        "NM_000458.4:c.544C>T"
                       ]
                     }
                   }
@@ -14140,14 +14147,13 @@
                     "summary": "Invalid notation with suggestions",
                     "value": {
                       "errors": [
-                        "Could not recognize variant format"
+                        "Could not recognize variant format: NM_000458.4c.544+1G>A"
                       ],
                       "is_valid": false,
                       "notation": "NM_000458.4c.544+1G>A",
                       "notation_type": "unknown",
                       "suggestions": [
-                        "Missing ':' after transcript ID",
-                        "Did you mean: NM_000458.4:c.544+1G>A?"
+                        "Similar valid formats: NM_000458.4:c.544+1G>A, NM_000458.4:c.1234A>T, NM_000458.4:c.123del"
                       ]
                     }
                   },

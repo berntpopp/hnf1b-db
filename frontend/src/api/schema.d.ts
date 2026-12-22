@@ -1227,7 +1227,7 @@ export interface paths {
          *     - Transcript (c. notation): e.g., "c.1654-2A>T"
          *     - Protein (p. notation): e.g., "p.Arg177Ter"
          *     - Variant ID: e.g., "Var1", "ga4gh:VA.xxx"
-         *     - HG38 Coordinates: e.g., "chr17:36098063"
+         *     - HG38 Coordinates: e.g., "chr17:37739439"
          *
          *     **Filters:**
          *     - variant_type: SNV, deletion, duplication, insertion, CNV
@@ -1255,7 +1255,10 @@ export interface paths {
         };
         /**
          * Aggregate By Disease
-         * @description Aggregate phenopackets by disease.
+         * @description Count people per disease.
+         *
+         *     Each person counts once per disease, whatever the number of entries or label
+         *     spellings; a disease recorded as excluded does not count.
          *
          *     Uses materialized views when available for O(1) performance,
          *     falling back to published-head live queries.
@@ -1280,10 +1283,11 @@ export interface paths {
          * Aggregate By Feature
          * @description Aggregate phenopackets by phenotypic features.
          *
-         *     Returns phenotypic features with three counts:
-         *     - present_count: Features reported as present (excluded=false)
-         *     - absent_count: Features reported as absent (excluded=true)
-         *     - not_reported_count: Phenopackets without this feature reported
+         *     The unit is the person. Each person has one status per term, so the three counts
+         *     add up to the number of published people:
+         *     - present_count: People with the feature recorded as present at least once
+         *     - absent_count: People with the feature recorded only as absent (excluded=true)
+         *     - not_reported_count: People without this feature reported
          *
          *     The main 'count' field represents present_count for backwards compatibility.
          *
@@ -1338,10 +1342,11 @@ export interface paths {
          *
          *     The cohort encodes CKD stages as STANDALONE HPO feature terms (HP:0012623
          *     Stage 1 … HP:0003774 Stage 5, plus HP:0012622 unspecified CKD) — NOT as a
-         *     ``Stage`` modifier on a single CKD feature. This aggregates the present
-         *     occurrences of those terms (``settings.hpo_terms.ckd_stages``), using the same
-         *     present-count semantics as /by-feature so the two reconcile. ``percentage`` is
-         *     each stage's share of all staged-CKD annotations.
+         *     ``Stage`` modifier on a single CKD feature. This counts the people with each of
+         *     those terms present (``settings.hpo_terms.ckd_stages``), exactly like
+         *     ``present_count`` of /by-feature. Somebody with several stages counts in each of
+         *     them, so ``percentage`` is a stage's share of the sum of these counts, and the
+         *     number of people with CKD comes from /ckd-summary.
          */
         get: operations["aggregate_kidney_stages_api_v2_phenopackets_aggregate_kidney_stages_get"];
         put?: never;
@@ -2316,7 +2321,8 @@ export interface paths {
          *         PostgreSQL full-text search (always) fused with optional pgvector semantic
          *         search via Reciprocal Rank Fusion.
          *
-         *         **Read-only and public.** Returns license-gated open-access passages only.
+         *         **Read-only and public.** Returns license-gated open-access passages only, of
+         *         papers that a published record cites. Curators search all stored papers.
          *
          *         - `q`: free-text query (required).
          *         - `pmids`: comma-separated PMID filter (prefixed or bare).
@@ -2931,7 +2937,7 @@ export interface paths {
          *     **Performance:**
          *     - First call: ~500ms (VEP API call)
          *     - Cached calls: ~10ms
-         *     - Rate limit: 15 requests/second
+         *     - Rate limit: 5 requests/second per client
          *
          *     **Example Use Cases:**
          *     - Clinical interpretation of patient variants
@@ -2977,7 +2983,7 @@ export interface paths {
          *     **Performance:**
          *     - Cached responses: ~10ms
          *     - First call: ~600ms (VEP API)
-         *     - Rate limit: 15 requests/second
+         *     - Rate limit: 5 requests/second per client
          */
         post: operations["recode_variant_api_v2_variants_recode_post"];
         delete?: never;
