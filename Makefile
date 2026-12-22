@@ -1,23 +1,40 @@
-.PHONY: help install dev test lint format typecheck server clean hybrid-up hybrid-down \
-        dev-up dev-down dev-logs backend frontend status db-migrate db-upgrade db-reset db-init db-create-admin \
-        phenopackets-migrate phenopackets-migrate-test phenopackets-migrate-dry check reset clean-all \
-        docker-build docker-npm docker-npm-bg docker-down docker-logs docker-clean docker-clean-all \
-        docker-dev docker-dev-bg docker-health docker-ps docker-db-migrate docker-db-init docker-db-backup \
-        docker-shell-api docker-shell-db docker-import-full docker-import-test \
-        publications-sync publications-sync-dry publications-sync-test docker-publications-sync \
+.PHONY: help install dev test lint format typecheck server clean reset check \
+        hybrid-up hybrid-down dev-up dev-down dev-logs backend frontend status clean-all \
+        db-migrate db-upgrade db-reset db-init db-create-admin dev-seed-users \
+        phenopackets-migrate phenopackets-migrate-dry \
+        publications-sync publications-sync-dry publications-sync-test \
         publications-backfill publications-backfill-dry publications-backfill-test publications-backfill-embeddings \
-        variants-sync variants-sync-dry variants-sync-test docker-variants-sync \
-        reference-init reference-init-docker genes-sync genes-sync-dry genes-sync-test docker-genes-sync \
-        dev-seed-users openapi-types ci ci-static ci-hygiene ci-backend-static ci-mcp ci-frontend-static
+        variants-sync variants-sync-dry variants-sync-test \
+        reference-init genes-sync genes-sync-dry genes-sync-test \
+        openapi-types openapi-types-check \
+        ci ci-static ci-hygiene ci-backend-static ci-mcp ci-frontend-static ci-docker \
+        docker-build docker-npm docker-npm-bg docker-down docker-logs docker-logs-api docker-logs-frontend \
+        docker-clean docker-health docker-ps \
+        docker-db-migrate docker-db-init docker-db-backup docker-db-restore docker-shell-api docker-shell-db \
+        docker-import-full docker-import-full-with-sync docker-publications-sync docker-variants-sync \
+        docker-reference-init docker-genes-sync
 
-# Detect docker compose command
-DOCKER_COMPOSE := $(shell if command -v docker-compose >/dev/null 2>&1; then echo "docker-compose"; else echo "docker compose"; fi)
+# Docker Compose v2. The standalone binary is only a fallback: where both exist
+# it is often the old v1, which cannot read these files.
+DOCKER_COMPOSE := $(shell if docker compose version >/dev/null 2>&1; then echo "docker compose"; else echo "docker-compose"; fi)
 
 # Docker compose file paths
 COMPOSE_BASE := docker/docker-compose.yml
 COMPOSE_NPM := docker/docker-compose.npm.yml
 COMPOSE_DEV := docker/docker-compose.dev.yml
 ENV_FILE := .env.docker
+
+# The base stack for commands that start nothing (logs, ps, down). Compose
+# refuses the file without JWT_SECRET, so without an env file give it a dummy.
+COMPOSE_LOCAL = $(if $(wildcard $(ENV_FILE)),$(DOCKER_COMPOSE) --env-file $(ENV_FILE),JWT_SECRET=unused $(DOCKER_COMPOSE)) -f $(COMPOSE_BASE)
+
+# Run a command in the running API container, production (hnf1b_api_npm) or not.
+define api_exec
+	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
+	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
+	echo "Using container: $$API_CONTAINER"; \
+	docker exec $(2) "$$API_CONTAINER" $(1)
+endef
 
 help:  ## Show this help message
 	@echo "╔════════════════════════════════════════════════════════════════╗"
@@ -37,7 +54,7 @@ help:  ## Show this help message
 	@echo ""
 	@echo "🔧 BACKEND COMMANDS:"
 	@echo "  make install         - Install backend dependencies"
-	@echo "  make dev             - Install all dependencies (dev + test)"
+	@echo "  make dev             - Install backend, frontend and mcp dependencies"
 	@echo "  make server          - Start backend development server"
 	@echo "  make test            - Run backend tests"
 	@echo "  make lint            - Lint backend code"
@@ -49,12 +66,12 @@ help:  ## Show this help message
 	@echo ""
 	@echo "🗄️ DATABASE:"
 	@echo "  make db-init         - Initialize database (migrations + admin user)"
-	@echo "  make db-create-admin - Create/update admin user"
+	@echo "  make db-create-admin - Create admin user"
 	@echo "  make db-migrate      - Create new migration"
 	@echo "  make db-upgrade      - Apply migrations"
-	@echo "  make db-reset        - Reset database"
-	@echo "  make phenopackets-migrate      - Import all data from Google Sheets"
-	@echo "  make phenopackets-migrate-test - Import test data (20 individuals)"
+	@echo "  make db-reset        - Drop and recreate the local development database (asks first)"
+	@echo "  make phenopackets-migrate      - Import the pinned source snapshot (needs SOURCE_IMPORT_*)"
+	@echo "  make phenopackets-migrate-dry  - Write 20 individuals to a JSON file, no database"
 	@echo "  make publications-sync         - Sync publication metadata from PubMed"
 	@echo "  make variants-sync             - Sync variant annotations from VEP"
 	@echo "  make reference-init            - Initialize reference data (GRCh38 + HNF1B)"
@@ -65,7 +82,8 @@ help:  ## Show this help message
 	@echo ""
 	@echo "🧹 CLEANUP:"
 	@echo "  make clean           - Remove backend cache files"
-	@echo "  make clean-all       - Stop all services and clean data"
+	@echo "  make reset           - Recreate the backend virtual environment"
+	@echo "  make clean-all       - Stop Docker services and DELETE their data (asks first)"
 	@echo ""
 	@echo "🐋 DOCKER PRODUCTION (NPM):"
 	@echo "  make docker-build    - Build production Docker images"
@@ -75,23 +93,24 @@ help:  ## Show this help message
 	@echo "  make docker-logs     - View container logs"
 	@echo "  make docker-health   - Check container health"
 	@echo "  make docker-clean    - Clean up (preserves volumes)"
-	@echo "  make docker-clean-all - Full clean (DATA LOSS!)"
 	@echo ""
 	@echo "💾 DOCKER DATABASE:"
 	@echo "  make docker-db-migrate - Run migrations in Docker"
-	@echo "  make docker-db-backup  - Backup database"
-	@echo "  make docker-import-full - Import all data"
-	@echo "  make docker-import-test - Import test data (20 records)"
+	@echo "  make docker-db-backup  - Backup database (verified, keeps the last 7)"
+	@echo "  make docker-db-restore FILE=backups/<name>.dump - Restore a backup"
+	@echo "  make docker-import-full - Import the pinned source snapshot (needs SOURCE_IMPORT_*)"
 	@echo ""
 
 install:  ## Install dependencies
 	cd backend && uv sync
 
-dev:  ## Install dependencies including dev and test groups
+dev:  ## Install backend, frontend and mcp dependencies including dev and test groups
 	cd backend && uv sync --group dev --group test
+	cd mcp && uv sync --group dev
+	cd frontend && npm ci
 
-test:  ## Run tests
-	cd backend && uv run --group dev --group test pytest
+test:  ## Run backend tests (excluding benchmarks and live-network guards)
+	$(MAKE) -C backend test
 
 lint:  ## Run linting (ruff)
 	cd backend && uv run --group dev --group test ruff check .
@@ -103,8 +122,15 @@ format:  ## Format code (ruff)
 typecheck:  ## Run type checking (mypy)
 	cd backend && uv run --group dev --group test mypy app/ migration/
 
+# Pinned so that a new generator release cannot fail the drift check.
+OPENAPI_TYPESCRIPT := npx --yes openapi-typescript@7.13.0 mcp/contract/openapi.snapshot.json
+
 openapi-types:  ## Generate TypeScript types from OpenAPI schema
-	npx --yes openapi-typescript mcp/contract/openapi.snapshot.json -o frontend/src/api/schema.d.ts
+	$(OPENAPI_TYPESCRIPT) -o frontend/src/api/schema.d.ts
+
+openapi-types-check:  ## Fail if the committed TypeScript types are stale
+	@$(OPENAPI_TYPESCRIPT) --check -o frontend/src/api/schema.d.ts \
+	  || { echo "frontend/src/api/schema.d.ts is stale: run 'make openapi-types' and commit it"; exit 1; }
 
 server:  ## Start development server
 	cd backend && uv run python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
@@ -136,10 +162,10 @@ dev-up:  ## Start full stack in Docker (with ports exposed). Needs .env.docker (
 	@echo ""
 
 dev-down:  ## Stop all Docker services (preserves volumes)
-	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) --env-file $(ENV_FILE) down
+	$(COMPOSE_LOCAL) down
 
 dev-logs:  ## Show Docker logs
-	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) logs -f
+	$(COMPOSE_LOCAL) logs -f
 
 # Component Commands
 backend:  ## Run backend locally
@@ -153,14 +179,14 @@ status:  ## Show system status
 	@echo "=== System Status ==="
 	@echo ""
 	@echo "Docker Containers:"
-	@$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) ps 2>/dev/null || echo "No containers running"
+	@-$(COMPOSE_LOCAL) ps
+	@-$(DOCKER_COMPOSE) -f $(COMPOSE_DEV) ps
 	@echo ""
 	@echo "Backend Status:"
-	@-curl -s http://localhost:8000/health 2>/dev/null | head -1 || echo "Backend not running"
+	@curl -sf http://localhost:8000/health && echo || echo "Backend not running or not healthy"
 	@echo ""
 	@echo "Frontend Status:"
-	@-curl -s http://localhost:5173 >/dev/null 2>&1 && echo "Frontend running on port 5173" || echo "Frontend not running"
-	@echo ""
+	@curl -sf -o /dev/null http://localhost:5173 && echo "Frontend running on port 5173" || echo "Frontend not running"
 
 # Database Migration Commands
 db-migrate:  ## Create new Alembic migration (usage: make db-migrate MESSAGE="description")
@@ -169,27 +195,24 @@ db-migrate:  ## Create new Alembic migration (usage: make db-migrate MESSAGE="de
 db-upgrade:  ## Apply pending database migrations
 	cd backend && uv run alembic upgrade head
 
-db-reset:  ## Reset database (drop and recreate all tables)
-	cd backend && uv run alembic downgrade base
-	cd backend && uv run alembic upgrade head
+db-reset:  ## Drop and recreate the local development database (asks first)
+	$(MAKE) -C backend db-reset
 
 db-init:  ## Initialize database (run migrations + create admin user)
 	cd backend && make db-init
 
-db-create-admin:  ## Create or update admin user
+db-create-admin:  ## Create admin user
 	cd backend && make db-create-admin
 
 dev-seed-users:  ## Seed dev-mode admin, curator A/B, legacy curator, and viewer fixtures
 	@$(MAKE) -C backend dev-seed-users
 
-# Phenopackets Migration Commands (Primary method for data import)
-phenopackets-migrate:  ## Migrate data directly from Google Sheets to Phenopackets format
+# Curation import. Reads a pinned local snapshot and needs the SOURCE_IMPORT_*
+# settings; see docs/deployment/docker.md.
+phenopackets-migrate:  ## Import the pinned source snapshot as phenopackets
 	cd backend && uv run python -m migration.direct_sheets_to_phenopackets
 
-phenopackets-migrate-test:  ## Test migration with limited data (20 individuals)
-	cd backend && uv run python -m migration.direct_sheets_to_phenopackets --test
-
-phenopackets-migrate-dry:  ## Dry run migration - outputs to JSON file without database
+phenopackets-migrate-dry:  ## Project 20 individuals into a JSON file without changing the database
 	cd backend && uv run python -m migration.direct_sheets_to_phenopackets --test --dry-run
 
 # Publication Metadata Sync Commands
@@ -262,22 +285,25 @@ ci-frontend-static:
 	cd frontend && npm run lint:check \
 	  && npx prettier --check "{src,tests}/**/*.{js,jsx,vue,json,css,scss,md}" \
 	  && npx vitest run --coverage --maxWorkers=4
+	$(MAKE) openapi-types-check
 
-clean:  ## Remove virtual environment and cache
-	cd backend && rm -rf .venv
-	cd backend && rm -rf __pycache__
-	find backend -type d -name "__pycache__" -exec rm -rf {} +
-	find backend -type f -name "*.pyc" -delete
+ci-docker:  ## Production compose guards + backup/restore smoke test (needs Docker)
+	python3 docker/tests/check_prod_config.py
+	docker/tests/backup_restore_smoke.sh
 
-clean-all:  ## Stop all services and clean data
-	@echo "Stopping all services..."
-	@$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) down -v 2>/dev/null || true
-	@$(DOCKER_COMPOSE) -f $(COMPOSE_DEV) down -v 2>/dev/null || true
-	@-pkill -f "uvicorn app.main:app" 2>/dev/null || true
-	@-pkill -f "vite.*5173" 2>/dev/null || true
-	@echo "✅ All services stopped and data cleaned"
+clean:  ## Remove backend cache files (keeps the virtual environment)
+	$(MAKE) -C backend clean
 
-reset: clean install  ## Clean and reinstall everything
+clean-all:  ## Stop Docker services and DELETE their data volumes (asks first)
+	@if docker ps --all --format '{{.Names}}' | grep -Eq '^hnf1b_.*_npm$$'; then \
+	  echo "Refusing: this host has the production stack, which uses the same data volumes."; exit 1; fi
+	@echo "WARNING: This stops the local Docker services and deletes their databases!"
+	@read -p "Are you sure? [y/N] " confirm && [ "$$confirm" = "y" ]
+	$(COMPOSE_LOCAL) down -v
+	$(DOCKER_COMPOSE) -f $(COMPOSE_DEV) down -v
+
+reset:  ## Recreate the backend virtual environment
+	$(MAKE) -C backend reset
 
 # ============================================
 # Docker Production Targets (NPM)
@@ -304,23 +330,15 @@ docker-logs-api:  ## View API container logs
 docker-logs-frontend:  ## View frontend container logs
 	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) logs -f hnf1b_frontend
 
-docker-clean:  ## Clean up (preserves volumes)
+docker-clean:  ## Remove containers and local images (the data volumes are external and always kept)
 	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) down --rmi local
-
-docker-clean-all:  ## Full clean (removes volumes - DATA LOSS!)
-	@echo "WARNING: This will delete all data!"
-	@read -p "Are you sure? [y/N] " confirm && [ "$$confirm" = "y" ]
-	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) down -v --rmi local
 
 # ============================================
 # Health & Status
 # ============================================
 
 docker-health:  ## Check container health status
-	@echo "Checking container health..."
-	@docker inspect --format='{{.Name}}: {{.State.Health.Status}}' hnf1b_api hnf1b_frontend hnf1b_db hnf1b_cache 2>/dev/null || \
-	docker inspect --format='{{.Name}}: {{.State.Health.Status}}' hnf1b_api_npm hnf1b_frontend_npm hnf1b_db hnf1b_cache 2>/dev/null || \
-	echo "Containers not running"
+	@docker ps --all --filter 'name=^hnf1b_' --format '{{.Names}}: {{.Status}}'
 
 docker-ps:  ## Show running containers
 	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) ps
@@ -328,88 +346,46 @@ docker-ps:  ## Show running containers
 # ============================================
 # Database Operations (Docker)
 # ============================================
-# Note: These targets auto-detect whether to use standard (hnf1b_api) or NPM
-# (hnf1b_api_npm) container names based on which containers are running.
-
 docker-db-migrate:  ## Run Alembic migrations in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER alembic upgrade head
+	$(call api_exec,alembic upgrade head)
 
-docker-db-init:  ## Initialize database with admin user in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python -m app.scripts.create_admin
+docker-db-init:  ## Create the admin user in Docker
+	$(call api_exec,python scripts/create_admin_user.py)
 
-docker-db-backup:  ## Backup database
+docker-db-backup:  ## Backup database (verified, keeps the last 7)
 	./docker/backup.sh
 
+docker-db-restore:  ## Restore a backup (usage: make docker-db-restore FILE=backups/<name>.dump)
+	./docker/restore.sh "$(FILE)"
+
 docker-shell-api:  ## Shell into API container
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Connecting to: $$API_CONTAINER"; \
-	docker exec -it $$API_CONTAINER /bin/sh
+	$(call api_exec,/bin/sh,-it)
 
 docker-shell-db:  ## Connect to PostgreSQL CLI
-	@DB_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_db$$' | head -1); \
-	if [ -z "$$DB_CONTAINER" ]; then echo "Error: No DB container running"; exit 1; fi; \
-	echo "Connecting to: $$DB_CONTAINER"; \
-	docker exec -it $$DB_CONTAINER psql -U $${POSTGRES_USER:-hnf1b_user} -d $${POSTGRES_DB:-hnf1b_phenopackets}
+	docker exec -it hnf1b_db sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
 
 # ============================================
 # Data Import (Docker)
 # ============================================
 
-docker-import-full:  ## Run full data import in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python -m migration.direct_sheets_to_phenopackets
-
-docker-import-test:  ## Run test data import in Docker (20 records)
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python -m migration.direct_sheets_to_phenopackets --test
+docker-import-full:  ## Import the pinned source snapshot in Docker (needs SOURCE_IMPORT_*)
+	$(call api_exec,python -m migration.direct_sheets_to_phenopackets)
 
 docker-publications-sync:  ## Sync publication metadata from PubMed in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python scripts/sync_publication_metadata.py
+	$(call api_exec,python scripts/sync_publication_metadata.py)
 
 docker-variants-sync:  ## Sync variant annotations from VEP in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python scripts/sync_variant_annotations.py
+	$(call api_exec,python scripts/sync_variant_annotations.py)
 
 docker-reference-init:  ## Initialize reference data in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python scripts/sync_reference_data.py --init
+	$(call api_exec,python scripts/sync_reference_data.py --init)
 
 docker-genes-sync:  ## Sync chr17q12 genes from Ensembl in Docker
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	docker exec $$API_CONTAINER python scripts/sync_reference_data.py --genes
+	$(call api_exec,python scripts/sync_reference_data.py --genes)
 
-# Combined data import command (reference + phenopackets + publications + variants + genes)
-docker-import-full-with-sync:  ## Full data import with all syncs (reference, phenopackets, publications, variants, genes)
-	@API_CONTAINER=$$(docker ps --format '{{.Names}}' | grep -E '^hnf1b_api(_npm)?$$' | head -1); \
-	if [ -z "$$API_CONTAINER" ]; then echo "Error: No API container running"; exit 1; fi; \
-	echo "Using container: $$API_CONTAINER"; \
-	echo "Step 1/5: Initializing reference data (GRCh38 + HNF1B)..."; \
-	docker exec $$API_CONTAINER python scripts/sync_reference_data.py --init; \
-	echo "Step 2/5: Importing phenopackets..."; \
-	docker exec $$API_CONTAINER python -m migration.direct_sheets_to_phenopackets; \
-	echo "Step 3/5: Syncing publication metadata from PubMed..."; \
-	docker exec $$API_CONTAINER python scripts/sync_publication_metadata.py; \
-	echo "Step 4/5: Syncing variant annotations from VEP..."; \
-	docker exec $$API_CONTAINER python scripts/sync_variant_annotations.py; \
-	echo "Step 5/5: Syncing chr17q12 genes from Ensembl..."; \
-	docker exec $$API_CONTAINER python scripts/sync_reference_data.py --genes
+docker-import-full-with-sync:  ## Import plus all syncs, in order; stops at the first failure
+	$(MAKE) docker-reference-init
+	$(MAKE) docker-import-full
+	$(MAKE) docker-publications-sync
+	$(MAKE) docker-variants-sync
+	$(MAKE) docker-genes-sync
