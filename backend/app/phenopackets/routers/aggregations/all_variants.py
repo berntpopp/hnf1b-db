@@ -224,7 +224,7 @@ async def aggregate_all_variants(
     # Audit logging (GDPR compliance)
     log_variant_search(
         client_ip=get_client_ip(request),
-        user_id=user.email if user else None,
+        user_id=str(user.id) if user else None,
         query=validated_query,
         variant_type=validated_variant_type,
         classification=validated_classification,

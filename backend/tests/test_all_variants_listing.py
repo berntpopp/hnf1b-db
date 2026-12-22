@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.core.cache import cache
+from app.phenopackets.routers.aggregations import all_variants
 from tests.analytics_seed import cnv, publish, record, variant
 
 PATH = "/api/v2/phenopackets/aggregate/all-variants"
@@ -162,3 +163,16 @@ async def test_variant_types_share_the_cnv_threshold(
             "Copy Number Loss": 1,
             "Deletion": 1,
         }
+
+
+@pytest.mark.asyncio
+async def test_audit_log_names_the_user_by_id(
+    async_client, admin_user, admin_headers, monkeypatch
+):
+    """Logs identify the account without holding its email address."""
+    logged: dict = {}
+    monkeypatch.setattr(all_variants, "log_variant_search", logged.update)
+    cache.clear_fallback()
+    response = await async_client.get(PATH, headers=admin_headers)
+    assert response.status_code == 200
+    assert logged["user_id"] == str(admin_user.id)
