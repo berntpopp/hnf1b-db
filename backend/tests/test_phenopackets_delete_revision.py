@@ -14,7 +14,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.database import async_session_maker
-from app.phenopackets.models import Phenopacket, PhenopacketUpdate
+from app.phenopackets.models import Phenopacket
 from app.phenopackets.repositories import PhenopacketRepository
 from app.phenopackets.services.phenopacket_service import (
     PhenopacketService,
@@ -143,6 +143,7 @@ async def test_delete_fails_when_revision_changes_before_commit(
         subject_id=create_payload["phenopacket"]["subject"]["id"],
         subject_sex=create_payload["phenopacket"]["subject"].get("sex", "UNKNOWN_SEX"),
         created_by_id=admin_user.id,
+        draft_owner_id=admin_user.id,
         state="draft",
         revision=1,
     )
@@ -178,9 +179,13 @@ async def test_delete_fails_when_revision_changes_before_commit(
     async def actor_b_update() -> None:
         await stale_ready.wait()
         async with async_session_maker() as session:
-            service = PhenopacketService(PhenopacketRepository(session))
-            update_payload = PhenopacketUpdate(
-                phenopacket={
+            record = await PhenopacketRepository(session).get_by_id(
+                "delete-revision-race"
+            )
+            assert record is not None
+            updated = await PhenopacketStateService(session).edit_record(
+                record.id,
+                new_content={
                     **create_payload["phenopacket"],
                     "phenotypicFeatures": [
                         {
@@ -188,20 +193,18 @@ async def test_delete_fails_when_revision_changes_before_commit(
                         }
                     ],
                 },
-                revision=1,
                 change_reason="concurrent edit",
-            )
-            updated = await service.update(
-                "delete-revision-race",
-                update_payload,
-                actor_id=admin_user.id,
+                expected_revision=1,
+                actor=admin_user,
             )
             assert updated.revision == 2
             # Service mutators participate in the caller transaction.
             await session.commit()
         update_done.set()
 
-    await __import__("asyncio").gather(actor_a_delete(), actor_b_update())
+    # If the update fails, the delete would otherwise wait for it forever.
+    async with __import__("asyncio").timeout(30):
+        await __import__("asyncio").gather(actor_a_delete(), actor_b_update())
 
 
 @pytest.mark.asyncio

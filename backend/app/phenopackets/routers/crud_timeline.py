@@ -175,7 +175,7 @@ _RENAL_IDS = frozenset(
         "HP:0000119",
         # Oligomeganephronia. HPO has no term for it, so the corpus stores the
         # Orphanet one (75 occurrences) -- the same id the kidney-morphology
-        # query filters on (clinical_queries.py::MORPHOLOGY_TERM_LABELS). It is
+        # query filters on. It is
         # unambiguously a renal finding; leaving it out bucketed all 75 as
         # "other". Non-HPO ids are legitimate here: this set is matched by
         # exact id, and nothing about the bucket logic requires an HP prefix.

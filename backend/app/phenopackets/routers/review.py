@@ -18,6 +18,7 @@ from app.phenopackets.review.schemas import (
     ReviewQueueQuery,
     ReviewQueueResponse,
 )
+from app.phenopackets.routers.crud_helpers import MAX_PAGE_NUMBER
 
 router = APIRouter(tags=["phenopackets-review"])
 
@@ -39,7 +40,7 @@ def _require_review_actor(
     summary="List the server-driven curator review queue",
 )
 async def list_review_queue(
-    page_number: int = Query(1, alias="page[number]", ge=1),
+    page_number: int = Query(1, alias="page[number]", ge=1, le=MAX_PAGE_NUMBER),
     page_size: int = Query(25, alias="page[size]", ge=1, le=100),
     filter_state: Literal[
         "draft", "in_review", "changes_requested", "approved"
