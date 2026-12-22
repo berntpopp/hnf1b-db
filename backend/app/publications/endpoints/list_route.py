@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.json_api import JsonApiResponse
 from app.utils.pagination import build_offset_response, parse_sort_parameter
+from app.utils.search_text import SearchText, escape_like
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ def _build_where_clauses(
             OR pm.journal ILIKE :search_query
             OR pm.authors::text ILIKE :search_query
         )""")
-        params["search_query"] = f"%{q}%"
+        params["search_query"] = f"%{escape_like(q)}%"
 
     return clauses, params
 
@@ -128,13 +129,13 @@ async def list_publications(
         20, alias="page[size]", ge=1, le=1000, description="Page size"
     ),
     filter_year: Optional[int] = Query(
-        None, alias="filter[year]", description="Exact year"
+        None, alias="filter[year]", ge=0, le=9999, description="Exact year"
     ),
     filter_year_gte: Optional[int] = Query(
-        None, alias="filter[year_gte]", description="Year >="
+        None, alias="filter[year_gte]", ge=0, le=9999, description="Year >="
     ),
     filter_year_lte: Optional[int] = Query(
-        None, alias="filter[year_lte]", description="Year <="
+        None, alias="filter[year_lte]", ge=0, le=9999, description="Year <="
     ),
     filter_has_doi: Optional[bool] = Query(
         None, alias="filter[has_doi]", description="Has DOI"
@@ -143,7 +144,9 @@ async def list_publications(
         "-phenopacket_count",
         description="Sort fields (comma-separated, - for desc)",
     ),
-    q: Optional[str] = Query(None, description="Search in title, authors, journal"),
+    q: Optional[SearchText] = Query(
+        None, description="Search in title, authors, journal"
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """List publications with offset pagination, filtering, sorting, and search."""

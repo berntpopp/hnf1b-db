@@ -94,6 +94,7 @@ from app.phenopackets.services.representation_service import (
 from app.phenopackets.services.revision_ledger import published_origin_id
 from app.phenopackets.services.state_service import PhenopacketStateService
 from app.utils.pagination import build_offset_response
+from app.utils.search_text import SearchText
 
 router = APIRouter(tags=["phenopackets-crud"])
 logger = logging.getLogger(__name__)
@@ -152,7 +153,7 @@ async def list_phenopackets(
         description="Items per page (max: 1000)",
     ),
     # Filters
-    filter_sex: Optional[str] = Query(
+    filter_sex: Optional[SearchText] = Query(
         None, alias="filter[sex]", description="Filter by subject sex"
     ),
     filter_has_variants: Optional[bool] = Query(
