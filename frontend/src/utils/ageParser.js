@@ -144,7 +144,7 @@ export function getOrganSystem(hpoId) {
   // ever reached this block, so it was dead code -- e.g.
   // getOrganSystem('HP:0000078') returned 'renal', confirmed by executing
   // this module directly. Found while fixing the HP:0033133 -> HP:0033132
-  // renal-classification defect (docs/superpowers/plans/
+  // renal-classification defect (.planning/archive/plans/
   // 2026-07-30-ontology-data-quality.md, C2).
   //
   // 79 is deliberately excluded from the first range: HP:0000079 is

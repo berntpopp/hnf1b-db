@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the pinned ontology snapshot consumed by `app.ontology.conformance`.
 
-Spec: docs/superpowers/specs/2026-07-30-ontology-data-quality-design.md §3.3.
+Spec: .planning/archive/specs/2026-07-30-ontology-data-quality-design.md §3.3.
 
 `app/ontology/conformance.py`'s A3 check (`check_label`) resolves every stored
 `(id, label)` pair against a **pinned, committed** snapshot rather than a live

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Whole-corpus ontology preflight report.
 
-docs/superpowers/plans/2026-07-30-ontology-data-quality.md Task 5.
+.planning/archive/plans/2026-07-30-ontology-data-quality.md Task 5.
 
 The arithmetic that cannot live in pytest: ``conftest.py``'s autouse
 ``_isolate_database_between_tests`` truncates ``phenopackets`` and

@@ -127,8 +127,6 @@ convention = "google"
 # D103: test functions don't need formal docstrings
 "tests/*.py" = ["E501", "D103", "D205", "D301"]
 # App files with SQL/JSONPath queries and long API parameters
-"app/phenopackets/clinical_endpoints.py" = ["E501"]  # JSONPath queries
-"app/phenopackets/clinical_queries.py" = ["E501"]  # JSONPath and SQL queries
 "app/phenopackets/routers/aggregations/survival/handlers/*.py" = ["E501", "D102"]  # SQL query strings, concrete overrides of ABC methods
 "app/phenopackets/variant_search_validation.py" = ["E501"]  # Long comments
 "app/core/patterns.py" = ["E501"]  # Long regex patterns

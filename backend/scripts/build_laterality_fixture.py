@@ -2,7 +2,7 @@
 r"""Build the de-identified laterality-restoration fixture from the source workbook.
 
 docs/ontology-defect-report-2026-07-30.md §3 and
-docs/superpowers/plans/2026-07-30-ontology-data-quality.md Task 4.
+.planning/archive/plans/2026-07-30-ontology-data-quality.md Task 4.
 
 ``extractors.py`` (before its correction) matched laterality cell values
 against four bare tokens (``bilateral``, ``unilateral``, ``left``, ``right``)

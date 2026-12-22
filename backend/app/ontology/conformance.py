@@ -38,7 +38,7 @@ something other than what it claims:
 
 Neither function repairs a disagreement. Both only report it — the decision
 belongs to a human curator, not to code. See
-docs/superpowers/specs/2026-07-30-ontology-data-quality-design.md §3.3 and
+.planning/archive/specs/2026-07-30-ontology-data-quality-design.md §3.3 and
 docs/ontology-defect-report-2026-07-30.md.
 """
 

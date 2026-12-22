@@ -1,7 +1,7 @@
 """Restore the laterality annotations dropped by an importer defect.
 
 docs/ontology-defect-report-2026-07-30.md §3,
-docs/superpowers/plans/2026-07-30-ontology-data-quality.md Task 4, and
+.planning/archive/plans/2026-07-30-ontology-data-quality.md Task 4, and
 docs/adr/0003-ga4gh-conformance-debt.md Amendment 1 (D5 -- this restoration
 is authorized as journalled, reversible data recovery, not GA4GH
 conformance work).
