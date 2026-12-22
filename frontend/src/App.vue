@@ -4,7 +4,10 @@
     <AppBar @toggle-drawer="drawer = !drawer" />
     <MobileDrawer v-model="drawer" />
     <v-main id="main-content" tabindex="-1">
-      <router-view />
+      <router-view v-slot="{ Component, route }">
+        <!-- Views are reused across params unless their route defines `meta.viewKey` -->
+        <component :is="Component" :key="route.meta.viewKey?.(route)" />
+      </router-view>
     </v-main>
     <FooterBar />
     <LogViewer />

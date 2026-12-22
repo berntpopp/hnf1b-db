@@ -8,7 +8,40 @@ import {
   isDevQuickLoginEnabled,
 } from '@/config/devAuth';
 import { clearTokens, getAccessToken, getCsrfToken, persistTokens } from '@/api/session';
+import { isRefreshRace, isSessionRejected } from '@/api/refreshErrors';
 import { formatApiError } from '@/utils/apiError';
+
+const REFRESH_LOCK = 'hnf1b-auth-refresh';
+// Just above the request timeout, so one hung tab cannot block the others.
+const REFRESH_LOCK_WAIT_MS = 12000;
+const REFRESH_RACE_RETRY_MS = 300;
+
+/**
+ * Run `task` in one tab at a time. The refresh cookie is shared by all tabs and
+ * rotates on every use, so parallel refreshes would invalidate each other.
+ */
+async function withRefreshLock(task) {
+  // Web Locks exist only in secure contexts; the server's grace period covers the rest.
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return task();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REFRESH_LOCK_WAIT_MS);
+  let started = false;
+  const run = () => {
+    started = true;
+    clearTimeout(timer);
+    return task();
+  };
+  try {
+    return await locks.request(REFRESH_LOCK, { signal: controller.signal }, run);
+  } catch (err) {
+    if (started) throw err;
+    return run();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const useAuthStore = defineStore('auth', () => {
   // State
@@ -18,6 +51,7 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref(null);
   const hasInitialized = ref(false);
   let initializationPromise = null;
+  let refreshPromise = null;
 
   // Getters
   const isAuthenticated = computed(() => !!accessToken.value && !!user.value);
@@ -117,12 +151,29 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function refreshAccessToken() {
+  async function requestRefresh() {
+    const post = () => apiClient.post('/auth/refresh', null, { withCredentials: true });
+    try {
+      return await post();
+    } catch (err) {
+      if (!isRefreshRace(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, REFRESH_RACE_RETRY_MS));
+      return post();
+    }
+  }
+
+  /** Rotate the session. Concurrent callers share one request. */
+  function refreshAccessToken() {
+    refreshPromise ??= rotateSession().finally(() => {
+      refreshPromise = null;
+    });
+    return refreshPromise;
+  }
+
+  async function rotateSession() {
     const wasAuthenticated = !!user.value;
     try {
-      const response = await apiClient.post('/auth/refresh', null, {
-        withCredentials: true,
-      });
+      const response = await withRefreshLock(requestRefresh);
 
       const { access_token } = response.data;
 
@@ -144,8 +195,8 @@ export const useAuthStore = defineStore('auth', () => {
         });
       }
 
-      // If refresh fails, logout user (skip backend call since token is already invalid)
-      await logout(true);
+      // Skip the backend logout call: the server has already ended the session.
+      if (isSessionRejected(err)) await logout(true);
       throw err;
     }
   }

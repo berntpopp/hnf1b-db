@@ -111,6 +111,19 @@ describe('transport — request auth and refresh queue', () => {
     expect(logoutConfig.withCredentials).toBe(true);
   });
 
+  it('gives writes as much time as the backend allows them', async () => {
+    const { SLOW_REQUEST_TIMEOUT_MS } = await import('@/api/transport');
+    const timeoutOf = (method, url, timeout = 10000) =>
+      requestInterceptorFulfill({ method, url, timeout, headers: {} }).timeout;
+
+    expect(SLOW_REQUEST_TIMEOUT_MS).toBeGreaterThan(60000);
+    expect(timeoutOf('post', '/phenopackets/batch')).toBe(SLOW_REQUEST_TIMEOUT_MS);
+    expect(timeoutOf('put', '/phenopackets/P1')).toBe(SLOW_REQUEST_TIMEOUT_MS);
+    expect(timeoutOf('get', '/phenopackets')).toBe(10000);
+    expect(timeoutOf('post', '/auth/refresh')).toBe(10000);
+    expect(timeoutOf('post', '/variants/annotate', 5000)).toBe(5000);
+  });
+
   it('coalesces 5 concurrent 401s into a single refresh call', async () => {
     await import('@/api/transport');
 
@@ -180,7 +193,9 @@ describe('transport — request auth and refresh queue', () => {
   it('rejects queued requests when refresh fails', async () => {
     await import('@/api/transport');
 
-    mockRefreshAccessToken.mockRejectedValue(new Error('Refresh failed'));
+    mockRefreshAccessToken.mockRejectedValue(
+      Object.assign(new Error('Refresh failed'), { response: { status: 401 } })
+    );
 
     const errors = Array.from({ length: 3 }, (_, i) => ({
       config: { url: `/data/${i}`, headers: {}, _retry: false },
