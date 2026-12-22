@@ -349,3 +349,42 @@ async def test_import_batch_schedules_one_search_refresh(
     assert calls == []
     await _import(async_client, curator_headers, documents, dry_run=False)
     assert calls == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_ids_differing_only_by_spaces_do_not_become_two_records(
+    async_client, curator_headers, dry_run
+):
+    """A pasted "P1 " would count the person behind "P1" twice."""
+    await _import(
+        async_client,
+        curator_headers,
+        [_valid_phenopacket("SPACE-1", "S-1")],
+        dry_run=False,
+    )
+    documents = [
+        _valid_phenopacket("SPACE-1 ", "S-1"),
+        _valid_phenopacket("SPACE-2", "S-2"),
+        _valid_phenopacket("SPACE-2\t", "S-2"),
+    ]
+
+    body = await _import(async_client, curator_headers, documents, dry_run=dry_run)
+
+    assert [row["valid"] for row in body["results"]] == [False, True, False]
+    assert not {"SPACE-1 ", "SPACE-2\t"} & await _stored_ids()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["text", [1], {"a": "b"}])
+async def test_malformed_document_is_a_client_error(
+    async_client, curator_headers, value
+):
+    """A string where a list belongs used to surface as a 500."""
+    document = _valid_phenopacket("MALFORMED-1", "S-1") | {"interpretations": value}
+    response = await async_client.post(
+        "/api/v2/phenopackets/",
+        json={"phenopacket": document},
+        headers=curator_headers,
+    )
+    assert response.status_code == 400, response.text

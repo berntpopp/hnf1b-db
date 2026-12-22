@@ -86,11 +86,6 @@ async def run_batch_import(
             content = await service.prepare(document)
         except ServiceValidationError as exc:
             errors.extend(exc.errors)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
-            # A row whose structure the checks do not expect must not fail the
-            # rows around it. Database errors do propagate.
-            logger.warning("Batch import row %d could not be checked: %r", idx, exc)
-            errors.append("Validation error: the document structure is not supported")
 
         result = BatchImportRowResult(
             row_index=idx,

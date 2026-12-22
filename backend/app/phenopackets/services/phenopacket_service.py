@@ -224,6 +224,20 @@ class PhenopacketService:
         Raises:
             ServiceValidationError: The document cannot be persisted.
         """
+        try:
+            return await self._prepare(document, expected_id)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # The checks assume the general shape of a phenopacket, so a string
+            # where they expect a list raises. That is the client's error.
+            logger.warning("Document could not be checked: %r", exc)
+            raise ServiceValidationError(
+                ["Validation error: the document structure is not supported"]
+            ) from exc
+
+    async def _prepare(
+        self, document: Dict[str, Any], expected_id: Optional[str]
+    ) -> Dict[str, Any]:
+        """Run the checks of :meth:`prepare`."""
         sanitized = self._sanitizer.sanitize_phenopacket(document)
         errors = storage_errors(sanitized)
         if errors:
@@ -238,6 +252,9 @@ class PhenopacketService:
         errors = self._validator.validate(sanitized)
         if errors:
             raise ServiceValidationError(errors)
+        if expected_id is None and sanitized["id"] != sanitized["id"].strip():
+            # "P1 " would become a second record for the person behind "P1".
+            raise ServiceValidationError(["id: must not start or end with whitespace"])
         if expected_id is not None and sanitized["id"] != expected_id:
             raise ServiceValidationError(
                 [f"id: must match the record being updated ({expected_id})"]
