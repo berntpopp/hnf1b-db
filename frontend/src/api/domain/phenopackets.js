@@ -2,18 +2,6 @@
 import { apiClient } from '../transport';
 
 /**
- * DEPRECATED: Use cursor pagination instead.
- * This function is kept for backwards compatibility during migration.
- * @deprecated Use buildCursorParams from @/utils/pagination instead
- */
-export function pageToSkipLimit(page, pageSize) {
-  return {
-    skip: (page - 1) * pageSize,
-    limit: pageSize,
-  };
-}
-
-/**
  * Get a list of phenopackets with JSON:API pagination and filtering.
  * Supports offset pagination, cursor pagination, and legacy skip/limit for backwards compatibility.
  *
@@ -138,17 +126,6 @@ export const deletePhenopacket = (id, revision, changeReason) =>
 export const getPhenopacketAuditHistory = (id) => apiClient.get(`/phenopackets/${id}/audit`);
 
 /**
- * Get multiple phenopackets by IDs in a single request.
- * Prevents N+1 query problem.
- * @param {Array<string>} phenopacketIds - Array of phenopacket IDs
- * @returns {Promise} Axios promise with array of phenopacket documents
- */
-export const getPhenopacketsBatch = (phenopacketIds) =>
-  apiClient.get('/phenopackets/batch', {
-    params: { phenopacket_ids: phenopacketIds.join(',') },
-  });
-
-/**
  * Search phenopackets with advanced filters using GET request.
  * @param {Object} params - Search criteria as query parameters
  *   - q: Full-text search query (optional)
@@ -160,35 +137,6 @@ export const getPhenopacketsBatch = (phenopacketIds) =>
  * @returns {Promise} Axios promise with search results
  */
 export const searchPhenopackets = (params) => apiClient.get('/phenopackets/search', { params });
-
-/**
- * Get facet counts for search filters based on current search criteria.
- * @param {Object} params - Search criteria as query parameters
- *   - q: Full-text search query (optional)
- *   - hpo_id: HPO term ID (optional)
- *   - sex: Subject sex (optional)
- *   - gene: Gene symbol (optional)
- *   - pmid: Publication PMID (optional)
- * @returns {Promise} Axios promise with facet counts for filters
- */
-export const getSearchFacets = (params) => apiClient.get('/phenopackets/search/facets', { params });
-
-/**
- * Get phenopackets filtered by sex.
- * @param {string} sex - Sex value (MALE, FEMALE, OTHER_SEX, UNKNOWN_SEX)
- * @param {Object} params - Additional query parameters
- * @returns {Promise} Axios promise with filtered phenopackets
- */
-export const getPhenopacketsBySex = (sex, params = {}) =>
-  apiClient.get('/phenopackets/', { params: { ...params, sex } });
-
-/**
- * Get phenopackets that contain genomic interpretations.
- * @param {Object} params - Query parameters
- * @returns {Promise} Axios promise with phenopackets containing variants
- */
-export const getPhenopacketsWithVariants = (params = {}) =>
-  apiClient.get('/phenopackets/', { params: { ...params, has_variants: true } });
 
 /**
  * Get phenopackets citing a specific publication.
@@ -203,26 +151,6 @@ export const getPhenopacketsWithVariants = (params = {}) =>
  */
 export const getPhenopacketsByPublication = (pmid, params = {}) =>
   apiClient.get(`/phenopackets/by-publication/${pmid}`, { params });
-
-/**
- * Get phenotypic features for multiple phenopackets (batch).
- * @param {string} phenopacketIds - Comma-separated phenopacket IDs
- * @returns {Promise} Axios promise with features data
- */
-export const getPhenotypicFeaturesBatch = (phenopacketIds) =>
-  apiClient.get('/phenopackets/features/batch', {
-    params: { phenopacket_ids: phenopacketIds },
-  });
-
-/**
- * Get variants for multiple phenopackets (batch).
- * @param {string} phenopacketIds - Comma-separated phenopacket IDs
- * @returns {Promise} Axios promise with variants data
- */
-export const getVariantsBatch = (phenopacketIds) =>
-  apiClient.get('/phenopackets/variants/batch', {
-    params: { phenopacket_ids: phenopacketIds },
-  });
 
 /**
  * Get all phenopackets that contain a specific variant.
@@ -297,12 +225,3 @@ export const fetchRevisions = (id, { pageSize = 50, pageNumber = 1 } = {}) =>
   apiClient.get(`/phenopackets/${id}/revisions`, {
     params: { 'page[size]': pageSize, 'page[number]': pageNumber },
   });
-
-/**
- * GET a single revision with full content (curator/admin only, Wave 7/D.1 §7.1).
- * @param {string} id - Phenopacket ID
- * @param {number} revisionId - Revision row ID
- * @returns {Promise} Axios promise with RevisionResponse including content_jsonb
- */
-export const fetchRevisionDetail = (id, revisionId) =>
-  apiClient.get(`/phenopackets/${id}/revisions/${revisionId}`);

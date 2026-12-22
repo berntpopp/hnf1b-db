@@ -30,11 +30,6 @@ export const listComments = ({
   return apiClient.get('/comments', { params });
 };
 
-export const getComment = (id, { includeDeleted = false } = {}) =>
-  apiClient.get(`/comments/${id}`, {
-    params: includeDeleted ? { include: 'deleted' } : {},
-  });
-
 export const createComment = ({
   recordType,
   recordId,

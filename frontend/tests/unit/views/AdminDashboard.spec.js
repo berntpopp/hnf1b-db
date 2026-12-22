@@ -40,7 +40,6 @@ vi.mock('@/api', () => ({
   startReferenceInit: vi.fn().mockResolvedValue({ data: { status: 'ok' } }),
   startGenesSync: vi.fn().mockResolvedValue({ data: { task_id: 'genes-1' } }),
   getGenesSyncStatus: vi.fn().mockResolvedValue({ data: { status: 'idle' } }),
-  getReferenceDataStatus: vi.fn().mockResolvedValue({ data: {} }),
 }));
 
 // Polyfill ResizeObserver (happy-dom doesn't ship it and Vuetify needs it).
