@@ -42,11 +42,6 @@ from .paths import (
     CLASSIFICATION_SEVERITY,
     CURRENT_AGE_PATH,
     GI_VARIATION_DESCRIPTOR,
-    INTERP_STATUS_PATH,
-    VD_BASE,
-    VD_EXPRESSIONS,
-    VD_EXTENSIONS,
-    VD_ID,
     classification_conflict_sql,
     has_feature_sql,
     is_pathogenic_sql,
@@ -64,13 +59,8 @@ from .protein_domain import (
 
 __all__ = [
     # Paths
-    "VD_BASE",
-    "VD_ID",
-    "VD_EXTENSIONS",
-    "VD_EXPRESSIONS",
     "CURRENT_AGE_PATH",
     "GI_VARIATION_DESCRIPTOR",
-    "INTERP_STATUS_PATH",
     "CLASSIFICATION_SEVERITY",
     "classification_conflict_sql",
     "has_feature_sql",

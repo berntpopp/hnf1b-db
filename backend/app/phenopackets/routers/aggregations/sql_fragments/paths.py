@@ -1,30 +1,12 @@
-"""JSONB path constants and value expressions for phenopacket aggregation queries.
+"""JSONB value expressions for phenopacket aggregation queries.
 
 These sit at the bottom of the import graph and define, once, how the aggregation
 endpoints read a classification, an age and a phenotype assessment out of a
 published document.
 """
 
-# Base path to variationDescriptor within genomicInterpretation.
-VD_BASE = "diagnosis,genomicInterpretations,0,variantInterpretation,variationDescriptor"
-
-# Variation descriptor field paths (require interp alias in query).
-# Note: triple braces ``{{{`` produce literal ``{`` + f-string substitution.
-VD_ID = f"interp.value#>>'{{{VD_BASE},id}}'"
-VD_EXTENSIONS = f"interp.value#>'{{{VD_BASE},extensions}}'"
-VD_EXPRESSIONS = f"interp.value#>'{{{VD_BASE},expressions}}'"
-
 # Path from an unnested genomicInterpretation (alias ``gi``) to its descriptor.
 GI_VARIATION_DESCRIPTOR = "gi->'variantInterpretation'->'variationDescriptor'"
-
-# Interpretation status path (used for P/LP filtering).
-INTERP_STATUS_PATH = (
-    "COALESCE("
-    "interp.value->'diagnosis'->'genomicInterpretations'->0"
-    "->'variantInterpretation'->>'acmgPathogenicityClassification', "
-    "interp.value->'diagnosis'->'genomicInterpretations'->0->>'interpretationStatus'"
-    ")"
-)
 
 # ACMG classes, most severe first. When reports disagree about one variant, the
 # most severe class is shown and the disagreement is flagged separately.
