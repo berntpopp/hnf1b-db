@@ -6,6 +6,8 @@ import {
   getVariantType,
   getVariantSize,
   getCNVDetails,
+  getIntronicOffset,
+  getSpliceConsequence,
 } from '@/utils/variants';
 
 describe('variants.js [DATA-01]', () => {
@@ -58,7 +60,7 @@ describe('variants.js [DATA-01]', () => {
     });
 
     it('calculates variant size for CNVs', () => {
-      expect(getVariantSize({ hg38: '17:37686431-37745059:DEL' })).toBe(58628);
+      expect(getVariantSize({ hg38: '17:37686431-37745059:DEL' })).toBe(58629);
     });
 
     it('extracts CNV details', () => {
@@ -68,6 +70,37 @@ describe('variants.js [DATA-01]', () => {
         end: '37745059',
         type: 'DEL',
       });
+    });
+  });
+
+  describe('size of 1-based inclusive ranges', () => {
+    it('counts both ends, like the backend', () => {
+      expect(getVariantSize({ hg38: '17:36459258-37832869:DEL' })).toBe(1373612);
+      expect(isCNV({ hg38: '17:37700001-37700050:DEL' })).toBe(true); // 50 bp
+      expect(isCNV({ hg38: '17:37700001-37700049:DEL' })).toBe(false); // 49 bp
+    });
+  });
+
+  describe('splice positions', () => {
+    it.each([
+      ['NM_000458.4:c.544+1G>T', 'Splice Donor'],
+      ['c.544+6A>G', 'Splice Donor'],
+      ['c.1046-2A>G', 'Splice Acceptor'],
+      ['c.-67+1G>A', 'Splice Donor'],
+      ['c.544+120A>G', 'Intronic Variant'],
+      ['c.1046-15C>T', 'Intronic Variant'],
+      ['c.1046-45C>T', 'Intronic Variant'],
+      ['c.-150C>T', null],
+      ['c.*12G>A', null],
+      ['c.544G>T', null],
+      ['-', null],
+      [null, null],
+    ])('%s -> %s', (transcript, expected) => {
+      expect(getSpliceConsequence(transcript)).toBe(expected);
+    });
+
+    it('reads the full offset, not just its first digit', () => {
+      expect(getIntronicOffset('c.544+12G>A')).toEqual({ sign: '+', distance: 12 });
     });
   });
 });

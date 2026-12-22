@@ -42,8 +42,8 @@ describe('onsetClassToAge', () => {
       'HP:0003593', // Infantile onset
       'HP:0410280', // Pediatric onset
       'HP:0003621', // Juvenile onset
-      'HP:0011462', // Young adult onset
-      'HP:0003581', // Adult onset
+      'HP:0003581', // Adult onset: the parent class, from age 16
+      'HP:0011462', // Young adult onset: 16-40 years
       'HP:0003596', // Middle age onset
       'HP:0003584', // Late onset
     ];
@@ -52,6 +52,16 @@ describe('onsetClassToAge', () => {
     for (let i = 1; i < ages.length; i += 1) {
       expect(ages[i]).toBeGreaterThanOrEqual(ages[i - 1]);
     }
+  });
+
+  it('places young adult onset inside its HPO interval (16-40 years)', () => {
+    expect(onsetClassToAge('HP:0011462')).toBeGreaterThanOrEqual(16);
+    expect(onsetClassToAge('HP:0011462')).toBeLessThanOrEqual(40);
+  });
+
+  it('agrees with the backend for adult and juvenile onset', () => {
+    expect(onsetClassToAge('HP:0003581')).toBe(18);
+    expect(onsetClassToAge('HP:0003621')).toBe(10);
   });
 
   it('congenital and neonatal onset are both birth-adjacent (age 0)', () => {
@@ -137,7 +147,7 @@ describe('parseAge', () => {
   });
 
   it('parses compound durations including weeks', () => {
-    expect(parseAge('P1Y2M3W4D')).toBeCloseTo(1 + 2 / 12 + (3 * 7) / 365.25 + 4 / 365, 4);
+    expect(parseAge('P1Y2M3W4D')).toBeCloseTo(1 + 2 / 12 + (3 * 7 + 4) / 365.25, 4);
   });
 
   it('returns null for a falsy input', () => {
