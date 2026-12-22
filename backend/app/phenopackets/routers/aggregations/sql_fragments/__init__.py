@@ -4,7 +4,6 @@ Split from the old 748-LOC flat ``sql_fragments.py`` during Wave 4.
 The public import path is unchanged::
 
     from app.phenopackets.routers.aggregations.sql_fragments import (
-        VARIANT_TYPE_CLASSIFICATION_SQL,
         UNIQUE_VARIANTS_CTE,
         get_unique_variants_query,
         HNF1B_PROTEIN_DOMAINS,
@@ -13,88 +12,83 @@ The public import path is unchanged::
 
 Submodules:
 
-- ``paths``          — JSONB path constants (``VD_ID``, ``VD_EXTENSIONS``, ...)
-- ``classification`` — variant-type classification CASE expressions
+- ``paths``          — JSONB paths; pathogenicity, age and assessment expressions
+- ``classification`` — the CNV / Truncating / Non-truncating classifier and the
+  variant-type CASE expressions
 - ``ctes``           — common table expressions (``UNIQUE_VARIANTS_CTE``, ...)
 - ``protein_domain`` — HNF1B protein-domain classification helpers
 """
 
 from .classification import (
+    CNV_MIN_LENGTH_BP,
     STRUCTURAL_TYPE_CASE,
-    VALID_STRUCTURAL_TYPES,
     VARIANT_TYPE_CASE,
-    VARIANT_TYPE_CLASSIFICATION_SQL,
-    get_structural_type_filter,
-    get_variant_type_classification_sql,
+    is_missense_sql,
+    structural_length_sql,
+    variant_class_sql,
+    variant_facts_sql,
 )
 from .ctes import (
-    INTERNAL_CNV_PATTERN,
-    INTERNAL_CNV_VARIANTS_CTE,
-    PHENOPACKET_VARIANT_LINK_CTE,
     PUBLIC_FILTER_FRAGMENT,
     UNIQUE_VARIANTS_CTE,
     VCF_VARIANT_PATTERNS,
     VCF_VARIANTS_CTE,
     get_pending_variants_count_query,
     get_pending_variants_query,
-    get_phenopacket_variant_link_cte,
     get_unique_variants_query,
     get_variant_sync_status_query,
 )
 from .paths import (
+    CLASSIFICATION_SEVERITY,
     CURRENT_AGE_PATH,
-    INTERP_STATUS_PATH,
-    VD_BASE,
-    VD_EXPRESSIONS,
-    VD_EXTENSIONS,
-    VD_ID,
+    GI_VARIATION_DESCRIPTOR,
+    classification_conflict_sql,
+    has_feature_sql,
+    is_pathogenic_sql,
+    iso_age_sql,
+    most_severe_classification_sql,
+    pathogenicity_sql,
 )
 from .protein_domain import (
-    AMINO_ACID_POSITION_PATTERN,
+    DOMAIN_RANGES,
     HNF1B_PROTEIN_DOMAINS,
-    MISSENSE_HGVS_P_PATTERN,
     get_amino_acid_position_sql,
-    get_cnv_exclusion_filter,
-    get_missense_filter_sql,
     get_protein_domain_classification_sql,
     get_vcf_id_extraction_sql,
 )
 
 __all__ = [
     # Paths
-    "VD_BASE",
-    "VD_ID",
-    "VD_EXTENSIONS",
-    "VD_EXPRESSIONS",
     "CURRENT_AGE_PATH",
-    "INTERP_STATUS_PATH",
+    "GI_VARIATION_DESCRIPTOR",
+    "CLASSIFICATION_SEVERITY",
+    "classification_conflict_sql",
+    "has_feature_sql",
+    "is_pathogenic_sql",
+    "iso_age_sql",
+    "most_severe_classification_sql",
+    "pathogenicity_sql",
     # Classification
-    "VARIANT_TYPE_CLASSIFICATION_SQL",
     "VARIANT_TYPE_CASE",
     "STRUCTURAL_TYPE_CASE",
-    "VALID_STRUCTURAL_TYPES",
-    "get_structural_type_filter",
-    "get_variant_type_classification_sql",
+    "is_missense_sql",
+    "structural_length_sql",
+    "variant_class_sql",
+    "variant_facts_sql",
+    "CNV_MIN_LENGTH_BP",
     # CTEs
     "PUBLIC_FILTER_FRAGMENT",
-    "PHENOPACKET_VARIANT_LINK_CTE",
-    "get_phenopacket_variant_link_cte",
     "VCF_VARIANT_PATTERNS",
-    "INTERNAL_CNV_PATTERN",
     "VCF_VARIANTS_CTE",
-    "INTERNAL_CNV_VARIANTS_CTE",
     "UNIQUE_VARIANTS_CTE",
     "get_unique_variants_query",
     "get_pending_variants_query",
     "get_pending_variants_count_query",
     "get_variant_sync_status_query",
     # Protein domain
+    "DOMAIN_RANGES",
     "HNF1B_PROTEIN_DOMAINS",
-    "MISSENSE_HGVS_P_PATTERN",
-    "AMINO_ACID_POSITION_PATTERN",
-    "get_missense_filter_sql",
     "get_amino_acid_position_sql",
     "get_protein_domain_classification_sql",
-    "get_cnv_exclusion_filter",
     "get_vcf_id_extraction_sql",
 ]

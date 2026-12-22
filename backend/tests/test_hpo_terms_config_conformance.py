@@ -2,8 +2,8 @@
 
 The sixth independent hardcoded ontology map documented in
 docs/ontology-defect-report-2026-07-30.md §2 (T12, T13) -- found by running
-the same `check_label` sweep already applied to `MORPHOLOGY_TERM_LABELS`
-(test_clinical_queries_morphology.py, the fifth map) and `HPOMapper`'s
+the same `check_label` sweep already applied to `MORPHOLOGY_TERM_LABELS` (the fifth
+map, since removed together with the clinical endpoints) and `HPOMapper`'s
 fallback dict (test_ontology_conformance.py, T7-T11) against every entry in
 ``app.core.config.HPOTermsConfig``.
 

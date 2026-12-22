@@ -7,7 +7,6 @@ This module implements GA4GH Phenopackets v2 API endpoints and services for the 
 The phenopackets module provides RESTful API endpoints for:
 - Phenopacket CRUD operations
 - Variant aggregation and search
-- Clinical feature queries
 - Disease and publication aggregation
 
 ## Directory Structure
@@ -15,12 +14,10 @@ The phenopackets module provides RESTful API endpoints for:
 ```
 app/phenopackets/
 ├── endpoints.py                      # Main API endpoints
-├── clinical_endpoints.py             # Clinical feature queries
 ├── models.py                         # Pydantic models
 ├── validator.py                      # Phenopacket validation
 ├── variant_search_validation.py     # Variant search input validation
 ├── molecular_consequence.py         # Molecular consequence computation
-├── clinical_queries.py              # Clinical query helpers
 └── age_utils.py                     # Age/temporal utilities
 ```
 
@@ -52,15 +49,8 @@ app/phenopackets/
 - `GET /phenopackets/aggregate/by-feature` - HPO term frequencies
 - `GET /phenopackets/aggregate/by-disease` - Disease frequencies
 - `GET /phenopackets/aggregate/kidney-stages` - Kidney disease stages
+- `GET /phenopackets/aggregate/ckd-summary` - People with / without / not assessed for CKD
 - `GET /phenopackets/aggregate/publications` - Publication statistics
-
-### Clinical Query Endpoints
-
-See `clinical_endpoints.py`:
-- `GET /clinical/renal-insufficiency` - Kidney disease cases
-- `GET /clinical/genital-abnormalities` - Genital tract abnormalities
-- `GET /clinical/diabetes` - Diabetes cases
-- `GET /clinical/hypomagnesemia` - Hypomagnesemia cases
 
 ## Variant Search Feature
 
@@ -247,6 +237,7 @@ See [tests/README.md](../../tests/README.md) for detailed testing documentation.
         "gene_id": "HGNC:5024",
         "structural_type": "SNV",
         "pathogenicity": "PATHOGENIC",
+        "classification_conflict": False,
         "phenopacket_count": 15,
         "hg38": "chr17:36098063",
         "transcript": "NM_000458.4:c.1654-2A>T",
@@ -260,7 +251,7 @@ See [tests/README.md](../../tests/README.md) for detailed testing documentation.
 
 ### Adding New Endpoints
 
-1. Define endpoint in `endpoints.py` or `clinical_endpoints.py`
+1. Define endpoint in a router under `routers/`
 2. Add Pydantic models to `models.py`
 3. Add validation logic if needed
 4. Write tests in `tests/test_*.py`

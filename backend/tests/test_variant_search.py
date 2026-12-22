@@ -10,10 +10,7 @@ import logging
 import pytest
 from fastapi import HTTPException
 
-from app.phenopackets.molecular_consequence import (
-    compute_molecular_consequence,
-    filter_by_consequence,
-)
+from app.phenopackets.molecular_consequence import compute_molecular_consequence
 from app.phenopackets.variant_search_validation import (
     validate_classification,
     validate_gene,
@@ -270,54 +267,6 @@ class TestMolecularConsequenceComputation:
             transcript=None, protein="NP_000449.3:p.Arg177=", variant_type=None
         )
         assert result == "Synonymous"
-
-
-class TestConsequenceFiltering:
-    """Test molecular consequence filtering."""
-
-    def test_filter_by_consequence(self):
-        """Test filtering variants by molecular consequence."""
-        variants = [
-            {
-                "variant_id": "var1",
-                "transcript": "NM_000458.4:c.544+1G>T",
-                "protein": None,
-                "structural_type": "SNV",
-            },
-            {
-                "variant_id": "var2",
-                "transcript": None,
-                "protein": "NP_000449.3:p.Arg177Ter",
-                "structural_type": "SNV",
-            },
-            {
-                "variant_id": "var3",
-                "transcript": "NM_000458.4:c.1654-2A>T",
-                "protein": None,
-                "structural_type": "SNV",
-            },
-        ]
-
-        # Filter for splice donors
-        filtered = filter_by_consequence(variants, "Splice Donor")
-        assert len(filtered) == 1
-        assert filtered[0]["variant_id"] == "var1"
-
-        # Filter for nonsense
-        filtered = filter_by_consequence(variants, "Nonsense")
-        assert len(filtered) == 1
-        assert filtered[0]["variant_id"] == "var2"
-
-        # Filter for splice acceptor
-        filtered = filter_by_consequence(variants, "Splice Acceptor")
-        assert len(filtered) == 1
-        assert filtered[0]["variant_id"] == "var3"
-
-    def test_no_filter(self):
-        """Test that None filter returns all variants."""
-        variants = [{"variant_id": "var1"}, {"variant_id": "var2"}]
-        filtered = filter_by_consequence(variants, None)
-        assert len(filtered) == 2
 
 
 ALL_VARIANTS_PATH = "/api/v2/phenopackets/aggregate/all-variants"

@@ -71,7 +71,7 @@ async def get_survival_data(
     Compares survival curves using different grouping strategies:
     - variant_type: CNV vs Truncating vs Non-truncating
     - disease_subtype: CAKUT vs CAKUT+MODY vs MODY
-    - pathogenicity: P/LP vs VUS vs LB
+    - pathogenicity: P/LP vs VUS (CNV carriers excluded)
     - protein_domain: POU-S vs POU-H vs TAD vs Other (missense only)
 
     Supports multiple clinical endpoints:
@@ -79,6 +79,9 @@ async def get_survival_data(
     - stage_5_ckd: Stage 5 CKD (ESRD)
     - any_ckd: Any CKD diagnosis
     - current_age: Age at last follow-up (universal endpoint)
+
+    Each person contributes one observation, to one group, and only if at least one
+    CKD term is recorded as present or excluded.
 
     Returns:
         Survival curves with Kaplan-Meier estimates, 95% CIs, and log-rank tests

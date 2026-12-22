@@ -65,6 +65,7 @@ _RAW_SQL_TABLES = {
     "segregation_values",
     "sex_values",
     "variant_annotations",
+    "variant_public_numbers",
 }
 
 

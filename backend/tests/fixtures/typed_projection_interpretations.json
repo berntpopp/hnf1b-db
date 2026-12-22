@@ -1,0 +1,230 @@
+{
+  "large_deletion": [
+    {
+      "id": "interpretation-var:HNF1B:17:36459258-37832869:DEL",
+      "progressStatus": "COMPLETED",
+      "diagnosis": {
+        "genomicInterpretations": [
+          {
+            "subjectOrBiosampleId": "a",
+            "interpretationStatus": "UNKNOWN_STATUS",
+            "variantInterpretation": {
+              "variationDescriptor": {
+                "id": "var:HNF1B:17:36459258-37832869:DEL",
+                "label": "1.37Mb deletion",
+                "geneContext": {
+                  "valueId": "HGNC:11630",
+                  "symbol": "HNF1B"
+                },
+                "structuralType": {
+                  "id": "SO:0000159",
+                  "label": "deletion"
+                },
+                "moleculeContext": "genomic",
+                "variation": {
+                  "text": {
+                    "definition": "17:36459258-37832869:DEL"
+                  }
+                },
+                "expressions": [
+                  {
+                    "syntax": "ga4gh",
+                    "value": "17:36459258-37832869:DEL"
+                  },
+                  {
+                    "syntax": "vcf",
+                    "value": "17-36459258-37832869-T-<DEL>"
+                  }
+                ]
+              },
+              "acmgPathogenicityClassification": "NOT_PROVIDED"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "large_duplication": [
+    {
+      "id": "interpretation-var:HNF1B:17:36459258-37832869:DUP",
+      "progressStatus": "COMPLETED",
+      "diagnosis": {
+        "genomicInterpretations": [
+          {
+            "subjectOrBiosampleId": "b",
+            "interpretationStatus": "UNKNOWN_STATUS",
+            "variantInterpretation": {
+              "variationDescriptor": {
+                "id": "var:HNF1B:17:36459258-37832869:DUP",
+                "label": "1.37Mb duplication",
+                "geneContext": {
+                  "valueId": "HGNC:11630",
+                  "symbol": "HNF1B"
+                },
+                "structuralType": {
+                  "id": "SO:1000035",
+                  "label": "duplication"
+                },
+                "moleculeContext": "genomic",
+                "variation": {
+                  "text": {
+                    "definition": "17:36459258-37832869:DUP"
+                  }
+                },
+                "expressions": [
+                  {
+                    "syntax": "ga4gh",
+                    "value": "17:36459258-37832869:DUP"
+                  },
+                  {
+                    "syntax": "vcf",
+                    "value": "17-36459258-37832869-T-<DUP>"
+                  }
+                ]
+              },
+              "acmgPathogenicityClassification": "NOT_PROVIDED"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "intragenic_deletion": [
+    {
+      "id": "interpretation-var:HNF1B:17:37731000-37733000:DEL",
+      "progressStatus": "COMPLETED",
+      "diagnosis": {
+        "genomicInterpretations": [
+          {
+            "subjectOrBiosampleId": "c",
+            "interpretationStatus": "UNKNOWN_STATUS",
+            "variantInterpretation": {
+              "variationDescriptor": {
+                "id": "var:HNF1B:17:37731000-37733000:DEL",
+                "label": "2.0kb deletion",
+                "geneContext": {
+                  "valueId": "HGNC:11630",
+                  "symbol": "HNF1B"
+                },
+                "structuralType": {
+                  "id": "SO:0000159",
+                  "label": "deletion"
+                },
+                "moleculeContext": "genomic",
+                "variation": {
+                  "text": {
+                    "definition": "17:37731000-37733000:DEL"
+                  }
+                },
+                "expressions": [
+                  {
+                    "syntax": "ga4gh",
+                    "value": "17:37731000-37733000:DEL"
+                  },
+                  {
+                    "syntax": "vcf",
+                    "value": "17-37731000-37733000-T-<DEL>"
+                  }
+                ]
+              },
+              "acmgPathogenicityClassification": "NOT_PROVIDED"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "missense": [
+    {
+      "id": "interpretation-ga4gh:VA.IQzMGSEkEYG03CCxFni6Mwcs3CVA6Q5S",
+      "progressStatus": "COMPLETED",
+      "diagnosis": {
+        "genomicInterpretations": [
+          {
+            "subjectOrBiosampleId": "d",
+            "interpretationStatus": "UNKNOWN_STATUS",
+            "variantInterpretation": {
+              "variationDescriptor": {
+                "id": "ga4gh:VA.IQzMGSEkEYG03CCxFni6Mwcs3CVA6Q5S",
+                "label": "HNF1B:c.443C>T (p.Ser148Leu)",
+                "geneContext": {
+                  "valueId": "HGNC:11630",
+                  "symbol": "HNF1B"
+                },
+                "moleculeContext": "genomic",
+                "variation": {
+                  "text": {
+                    "definition": "NC_000017.11:37739454:1:A"
+                  }
+                },
+                "expressions": [
+                  {
+                    "syntax": "hgvs.g",
+                    "value": "NC_000017.11:g.37739455G>A"
+                  },
+                  {
+                    "syntax": "hgvs.c",
+                    "value": "NM_000458.4:c.443C>T"
+                  },
+                  {
+                    "syntax": "hgvs.p",
+                    "value": "p.Ser148Leu"
+                  },
+                  {
+                    "syntax": "vcf",
+                    "value": "chr17-37739455-G-A"
+                  },
+                  {
+                    "syntax": "spdi",
+                    "value": "NC_000017.11:37739454:1:A"
+                  }
+                ]
+              },
+              "acmgPathogenicityClassification": "NOT_PROVIDED"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "frameshift_without_coordinates": [
+    {
+      "id": "interpretation-var:HNF1B:c.443del",
+      "progressStatus": "COMPLETED",
+      "diagnosis": {
+        "genomicInterpretations": [
+          {
+            "subjectOrBiosampleId": "e",
+            "interpretationStatus": "UNKNOWN_STATUS",
+            "variantInterpretation": {
+              "variationDescriptor": {
+                "id": "var:HNF1B:c.443del",
+                "label": "HNF1B:c.443del (p.Ser148LeufsTer5)",
+                "geneContext": {
+                  "valueId": "HGNC:11630",
+                  "symbol": "HNF1B"
+                },
+                "variation": {
+                  "text": {
+                    "definition": "HNF1B:c.443del"
+                  }
+                },
+                "expressions": [
+                  {
+                    "syntax": "hgvs.c",
+                    "value": "NM_000458.4:c.443del"
+                  },
+                  {
+                    "syntax": "hgvs.p",
+                    "value": "p.Ser148LeufsTer5"
+                  }
+                ]
+              },
+              "acmgPathogenicityClassification": "NOT_PROVIDED"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
