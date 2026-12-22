@@ -113,7 +113,6 @@ The application uses the **GA4GH Phenopackets v2** API format:
 - `GET /phenopackets/{id}` - Get single phenopacket
 - `GET /phenopackets/search` - Advanced search
 - `GET /phenopackets/aggregate/*` - Aggregations and statistics
-- `GET /clinical/*` - Clinical feature queries
 - `POST /auth/login` - JWT authentication
 
 See `src/api/index.js` for complete API client documentation.

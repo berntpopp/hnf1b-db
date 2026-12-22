@@ -11,7 +11,7 @@ published individuals, one row per variant. It is public.
 | `variant_type` | `deletion` | `SNV`, `deletion`, `duplication`, `insertion`, `indel`, `inversion` or `CNV` |
 | `classification` | `PATHOGENIC` | ACMG class: `PATHOGENIC`, `LIKELY_PATHOGENIC`, `UNCERTAIN_SIGNIFICANCE`, `LIKELY_BENIGN` or `BENIGN` |
 | `gene` | `HNF1B` | Gene symbol |
-| `consequence` | `Frameshift` | Molecular consequence, for example `Nonsense`, `Missense`, `Splice Donor` |
+| `consequence` | `Frameshift` | Molecular consequence, for example `Nonsense`, `Missense`, `Splice Donor`, `Start Lost` or `3' UTR Variant`; the Swagger UI lists all values |
 | `domain` | `POU Homeodomain` | Protein domain that contains the variant |
 | `sort` | `-individualCount` | `simple_id`, `variant_id`, `transcript`, `protein`, `variant_type`, `hg38`, `classificationVerdict` or `individualCount`; `-` sorts descending |
 | `page[number]`, `page[size]` | `1`, `100` | Page, and rows per page (at most 500) |
@@ -32,6 +32,7 @@ Filters combine with AND. `pathogenicity` still works but is deprecated; use
       "gene_id": "HGNC:11630",
       "structural_type": "SNV",
       "pathogenicity": "PATHOGENIC",
+      "classification_conflict": false,
       "phenopacket_count": 15,
       "hg38": "chr17-37739439-C-T",
       "transcript": "NM_000458.4:c.544+1G>A",
@@ -44,7 +45,11 @@ Filters combine with AND. `pathogenicity` still works but is deprecated; use
 }
 ```
 
-`phenopacket_count` is the number of published individuals with the variant.
+- `phenopacket_count` is the number of published individuals with the variant.
+- `simple_id` is permanent. A variant keeps its number; numbers can have gaps and
+  are not a rank.
+- If reports classify a variant differently, `pathogenicity` is the most severe
+  class and `classification_conflict` is `true`.
 
 ## Examples
 

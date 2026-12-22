@@ -210,13 +210,17 @@ services:
     # Production environment. SECURITY: this container is public and must not get
     # `env_file: ../.env.docker`, which holds the JWT, database, SMTP and admin
     # secrets. Pass each variable it needs by name; one without a value here is
-    # copied from .env.docker and left unset when it is missing there.
+    # copied from .env.docker and left unset when it is missing there. The API and
+    # Redis addresses come from docker-compose.yml.
     environment:
       ENVIRONMENT: production
       HNF1B_MCP_API_KEY:
       HNF1B_MCP_REQUIRE_ORIGIN:
       HNF1B_MCP_RATE_LIMIT_GLOBAL_RPS:
       HNF1B_MCP_RATE_LIMIT_CLIENT_RPS:
+      # Address range of the NPM network. Any host in it can state a client
+      # address, so keep it narrow. The make targets fill it in from the network;
+      # when unset, everyone behind the proxy shares one client's rate limit.
       HNF1B_MCP_TRUSTED_PROXIES:
       HNF1B_MCP_REQUEST_TIMEOUT_SECONDS:
       HNF1B_MCP_ALLOWED_ORIGINS: ${HNF1B_MCP_ALLOWED_ORIGINS:-https://claude.ai,https://claude.com}

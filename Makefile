@@ -309,14 +309,23 @@ reset:  ## Recreate the backend virtual environment
 # Docker Production Targets (NPM)
 # ============================================
 
+# The MCP server believes a client address only from the proxy's own range. Take
+# that range from the NPM network unless the operator set one.
+env_value = $(shell sed -n 's/^$(1)=\([^[:space:]"#]*\).*/\1/p' $(ENV_FILE) 2>/dev/null | tail -n 1)
+NPM_NETWORK = $(or $(NPM_SHARED_NETWORK_NAME),$(call env_value,NPM_SHARED_NETWORK_NAME),npm_default)
+NPM_SUBNETS = $(shell docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' '$(NPM_NETWORK)' 2>/dev/null)
+comma := ,
+empty :=
+MCP_PROXY_ENV = $(if $(HNF1B_MCP_TRUSTED_PROXIES)$(call env_value,HNF1B_MCP_TRUSTED_PROXIES),,HNF1B_MCP_TRUSTED_PROXIES='$(subst $(empty) $(empty),$(comma),$(strip $(NPM_SUBNETS)))')
+
 docker-build:  ## Build production Docker images
 	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) build
 
 docker-npm:  ## Start NPM production mode (foreground)
-	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) up --build
+	$(MCP_PROXY_ENV) $(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) up --build
 
 docker-npm-bg:  ## Start NPM production mode (background)
-	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) up -d --build
+	$(MCP_PROXY_ENV) $(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) up -d --build
 
 docker-down:  ## Stop all containers (preserves data)
 	$(DOCKER_COMPOSE) -f $(COMPOSE_BASE) -f $(COMPOSE_NPM) --env-file $(ENV_FILE) down

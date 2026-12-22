@@ -17,6 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRETS = {"JWT_SECRET", "ADMIN_PASSWORD", "POSTGRES_PASSWORD", "SMTP_PASSWORD"}
+# Set in .env.docker by operators, and must arrive in the MCP container.
+MCP_SETTINGS = {
+    "HNF1B_MCP_API_KEY": "example-key",
+    "HNF1B_MCP_TRUSTED_PROXIES": "192.0.2.0/24",
+}
 TRUTHY = {"true", "yes", "on", "1", "t", "y"}
 
 
@@ -25,7 +30,10 @@ def render() -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         shutil.copytree(ROOT / "docker", workdir / "docker")
-        shutil.copy(ROOT / ".env.docker.example", workdir / ".env.docker")
+        settings = "".join(f"\n{k}={v}" for k, v in MCP_SETTINGS.items())
+        (workdir / ".env.docker").write_text(
+            (ROOT / ".env.docker.example").read_text() + settings
+        )
         # Only these reach Compose: exported variables would override the
         # example values, and the checks below should see the worst case.
         env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
@@ -67,6 +75,13 @@ def find_problems(config: dict) -> list[str]:
     leaked = SECRETS & set(services["hnf1b_mcp"].get("environment") or {})
     if leaked:
         problems.append(f"the public MCP container receives {sorted(leaked)}")
+    mcp_environment = services["hnf1b_mcp"].get("environment") or {}
+    for variable in ("HNF1B_MCP_API_BASE_URL", "HNF1B_MCP_REDIS_URL"):
+        if not mcp_environment.get(variable):
+            problems.append(f"the MCP container does not receive {variable}")
+    for variable, value in MCP_SETTINGS.items():
+        if mcp_environment.get(variable) != value:
+            problems.append(f"{variable} from .env.docker does not reach the MCP server")
     api_url = services["hnf1b_frontend"]["build"]["args"].get("VITE_API_URL", "")
     if not api_url.startswith("/"):
         problems.append(

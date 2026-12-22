@@ -135,16 +135,11 @@ convention = "google"
 # App files with SQL/JSONPath queries and long API parameters
 "app/phenopackets/clinical_endpoints.py" = ["E501"]  # JSONPath queries
 "app/phenopackets/clinical_queries.py" = ["E501"]  # JSONPath and SQL queries
-"app/phenopackets/endpoints.py" = ["E501", "D417"]  # SQL queries and API param descriptions
-"app/phenopackets/routers/aggregations.py" = ["E501"]  # Complex SQL queries with VEP classification
 "app/phenopackets/routers/aggregations/survival/handlers/*.py" = ["E501", "D102"]  # SQL query strings, concrete overrides of ABC methods
-"app/phenopackets/validation/variant_validator.py" = ["E501"]  # Long regex patterns
 "app/phenopackets/variant_search_validation.py" = ["E501"]  # Long comments
 "app/core/patterns.py" = ["E501"]  # Long regex patterns
 "app/core/config.py" = ["E501"]  # Long docstrings and examples
-"app/publications/endpoints.py" = ["E501", "D106"]  # Long strings and nested Config class
 "app/services/ontology_service.py" = ["D107", "D205"]  # __init__ docstrings and formatting
-"app/schemas.py" = ["D101"]  # Simple schema classes don't need docstrings
 "examples/**/*.py" = ["E501"]  # Example scripts with long print statements
 
 [tool.ruff.lint.isort]

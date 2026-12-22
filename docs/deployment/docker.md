@@ -208,9 +208,11 @@ proxy_send_timeout 300s;
 ```
 
 The server itself rejects browser origins that are not in
-`HNF1B_MCP_ALLOWED_ORIGINS`. Set `HNF1B_MCP_TRUSTED_PROXIES` to the subnet of the
-NPM network, or the per-client rate limit treats everyone behind the proxy as one
-client. The container receives only the variables that the production overlay
+`HNF1B_MCP_ALLOWED_ORIGINS`. It limits each client to 5 requests per second and takes
+the client address from the proxy only if the proxy is in
+`HNF1B_MCP_TRUSTED_PROXIES`. The `make docker-npm*` targets fill in the range of the
+NPM network. If you call `docker compose` yourself, set the variable in
+`.env.docker`, or everyone behind the proxy shares one limit. The container receives only the variables that the production overlay
 names, never the database or JWT secrets.
 
 ```bash

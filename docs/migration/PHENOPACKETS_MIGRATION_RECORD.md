@@ -158,9 +158,9 @@ Unknown Term Placeholder
 | `/phenopackets/` | CRUD operations for phenopackets |
 | `/phenopackets/search` | Advanced search with filters |
 | `/phenopackets/aggregate/*` | Statistical aggregations |
-| `/clinical/renal-insufficiency` | Kidney disease queries |
-| `/clinical/diabetes` | Diabetes cases |
-| `/clinical/genital-abnormalities` | Genital tract queries |
+| `/clinical/renal-insufficiency` (removed later) | Kidney disease queries |
+| `/clinical/diabetes` (removed later) | Diabetes cases |
+| `/clinical/genital-abnormalities` (removed later) | Genital tract queries |
 
 ---
 
@@ -249,9 +249,6 @@ FROM phenopackets LIMIT 10;
 ```bash
 # Test phenopacket retrieval
 curl http://localhost:8000/api/v2/phenopackets
-
-# Test clinical queries
-curl http://localhost:8000/api/v2/clinical/renal-insufficiency
 
 # Test aggregations
 curl http://localhost:8000/api/v2/phenopackets/aggregate/phenotypes
