@@ -98,6 +98,25 @@ describe('chart tooltips show database text as text', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
+  const RECORDED = 'with the phenotype recorded';
+  it.each([
+    ['reported_only', RECORDED, 'counts? only people for whom', 'with phenotype recorded'],
+    ['all_cases', 'all people in the group', 'count everybody in the group', 'in group'],
+  ])('variant comparison chart says whom the %s percentages count', (mode, axis, note, total) => {
+    const wrapper = mountChart(VariantComparisonChart, {
+      comparisonData: { ...comparison, metadata: { reporting_mode: mode } },
+    });
+    const texts = (selector) =>
+      [...wrapper.element.querySelectorAll(selector)].map((node) => node.textContent).join(' ');
+    expect(texts('.y-axis-label')).toContain(axis);
+    expect(texts('.denominator-note')).toMatch(new RegExp(note));
+    expect(texts('th')).toContain(`B ${total}`);
+    hover(wrapper.element.querySelector('.bar-group1-yes'));
+    expect(document.querySelector('.variant-comparison-tooltip').textContent).toContain(
+      mode === 'all_cases' ? '3 / 4 in the group' : `3 / 4 ${RECORDED}`
+    );
+  });
+
   it('box plot', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
     const wrapper = mountChart(BoxPlotChart, {
