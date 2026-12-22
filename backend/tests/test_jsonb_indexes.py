@@ -26,7 +26,9 @@ class TestJSONBIndexesExist:
         )
         row = result.fetchone()
 
-        assert row is not None, "idx_phenopacket_revisions_features_gin index should exist"
+        assert row is not None, (
+            "idx_phenopacket_revisions_features_gin index should exist"
+        )
         assert "gin" in row.indexdef.lower(), "Should be a GIN index"
         assert "phenotypicfeatures" in row.indexdef.lower(), (
             "Should index phenotypicFeatures"
@@ -44,7 +46,9 @@ class TestJSONBIndexesExist:
         )
         row = result.fetchone()
 
-        assert row is not None, "idx_phenopacket_revisions_interpretations_gin index should exist"
+        assert row is not None, (
+            "idx_phenopacket_revisions_interpretations_gin index should exist"
+        )
         assert "gin" in row.indexdef.lower(), "Should be a GIN index"
 
     async def test_diseases_index_exists(self, db_session: AsyncSession):
@@ -59,7 +63,9 @@ class TestJSONBIndexesExist:
         )
         row = result.fetchone()
 
-        assert row is not None, "idx_phenopacket_revisions_diseases_gin index should exist"
+        assert row is not None, (
+            "idx_phenopacket_revisions_diseases_gin index should exist"
+        )
         assert "gin" in row.indexdef.lower(), "Should be a GIN index"
 
 

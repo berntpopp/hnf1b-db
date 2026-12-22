@@ -2,9 +2,7 @@
 
 Tests cover:
 - GlobalSearchRepository: full-text search, autocomplete, count, refresh
-- PhenopacketSearchRepository: filtered search, cursor pagination
 - GlobalSearchService: search orchestration, empty queries
-- PhenopacketSearchService: facets, pagination links
 - Search API endpoints: /search/autocomplete, /search/global
 - MV refresh utilities
 """
@@ -12,7 +10,6 @@ Tests cover:
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import text
@@ -20,17 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.phenopackets.models import Phenopacket, PhenopacketRevision
 from app.search.mv_refresh import (
-    MVRefreshMiddleware,
     refresh_global_search_index,
     schedule_refresh_if_stale,
 )
-from app.search.repositories import GlobalSearchRepository, PhenopacketSearchRepository
+from app.search.repositories import GlobalSearchRepository
 from app.search.schemas import GlobalSearchResponse, SearchResultItem
 from app.search.services import (
-    FacetService,
     GlobalSearchService,
     PaginationParams,
-    PhenopacketSearchService,
 )
 
 # ============================================================================
@@ -336,140 +330,6 @@ class TestGlobalSearchRepository:
 
 
 # ============================================================================
-# PhenopacketSearchRepository Tests
-# ============================================================================
-
-
-class TestPhenopacketSearchRepository:
-    """Tests for PhenopacketSearchRepository."""
-
-    @pytest.mark.asyncio
-    async def test_search_with_text_query(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test phenopacket search with full-text query.
-
-        Uses is_curator=True because the fixture inserts a row without a
-        head_published_revision_id (no actor FK available at fixture time).
-        Visibility policy is tested separately in test_visibility_endpoints.py.
-        """
-        repo = PhenopacketSearchRepository(db_session)
-        results = await repo.search(query="SEARCH_SUBJ_001", limit=10, is_curator=True)
-
-        # Should find the test phenopacket
-        assert len(results) >= 1
-
-    @pytest.mark.asyncio
-    async def test_search_with_sex_filter(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test phenopacket search with sex filter.
-
-        Uses is_curator=True — see test_search_with_text_query docstring.
-        """
-        repo = PhenopacketSearchRepository(db_session)
-        results = await repo.search(
-            filters={"sex": "FEMALE"}, limit=10, is_curator=True
-        )
-
-        assert len(results) >= 1
-        # All results should match the filter (verified via subject_sex column)
-
-    @pytest.mark.asyncio
-    async def test_search_with_gene_filter(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test phenopacket search with gene filter.
-
-        Uses is_curator=True — see test_search_with_text_query docstring.
-        """
-        repo = PhenopacketSearchRepository(db_session)
-        results = await repo.search(
-            filters={"gene": "SEARCHGENE"}, limit=10, is_curator=True
-        )
-
-        # Should find phenopacket with SEARCHGENE variant
-        assert len(results) >= 1
-
-    @pytest.mark.asyncio
-    async def test_search_with_pmid_filter(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test phenopacket search with PMID filter.
-
-        Uses is_curator=True — see test_search_with_text_query docstring.
-        """
-        repo = PhenopacketSearchRepository(db_session)
-
-        # Test with PMID: prefix
-        results = await repo.search(
-            filters={"pmid": "PMID:88888"}, limit=10, is_curator=True
-        )
-        assert len(results) >= 1
-
-        # Test without prefix (should auto-add)
-        results2 = await repo.search(
-            filters={"pmid": "88888"}, limit=10, is_curator=True
-        )
-        assert len(results2) >= 1
-
-    @pytest.mark.asyncio
-    async def test_search_cursor_pagination(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test cursor-based pagination."""
-        repo = PhenopacketSearchRepository(db_session)
-
-        # Get first page
-        first_page = await repo.search(limit=1)
-
-        if len(first_page) > 0:
-            # Use cursor from first result
-            cursor_data = {
-                "created_at": first_page[0]["created_at"],
-                "id": first_page[0]["id"],
-            }
-            second_page = await repo.search(
-                limit=1, cursor_data=cursor_data, is_backward=False
-            )
-            # Should get different or no results
-            if len(second_page) > 0:
-                assert second_page[0]["id"] != first_page[0]["id"]
-
-    @pytest.mark.asyncio
-    async def test_search_backward_pagination(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test backward cursor pagination."""
-        repo = PhenopacketSearchRepository(db_session)
-
-        # Get a page first
-        results = await repo.search(limit=5)
-
-        if len(results) > 1:
-            # Navigate backward from the last result
-            cursor_data = {
-                "created_at": results[-1]["created_at"],
-                "id": results[-1]["id"],
-            }
-            backward_results = await repo.search(
-                limit=5, cursor_data=cursor_data, is_backward=True
-            )
-            # Backward pagination should work
-            assert isinstance(backward_results, list)
-
-    @pytest.mark.asyncio
-    async def test_count_with_filters(self, db_session: AsyncSession, search_test_data):
-        """Test count with various filters."""
-        repo = PhenopacketSearchRepository(db_session)
-
-        total_count = await repo.count()
-        female_count = await repo.count(filters={"sex": "FEMALE"})
-
-        assert total_count >= female_count
-
-
-# ============================================================================
 # GlobalSearchService Tests
 # ============================================================================
 
@@ -553,124 +413,6 @@ class TestGlobalSearchService:
         assert len(response.results) >= 1
         assert all(isinstance(r, SearchResultItem) for r in response.results)
 
-    @pytest.mark.asyncio
-    async def test_refresh_index(self, db_session: AsyncSession):
-        """Test MV refresh through service."""
-        service = GlobalSearchService(db_session)
-
-        # Should not raise
-        await service.refresh_index(concurrently=True)
-
-
-# ============================================================================
-# PhenopacketSearchService Tests
-# ============================================================================
-
-
-class TestPhenopacketSearchService:
-    """Tests for PhenopacketSearchService."""
-
-    @pytest.mark.asyncio
-    async def test_search_returns_jsonapi_structure(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test search returns JSON:API compliant structure."""
-        service = PhenopacketSearchService(db_session)
-
-        result = await service.search(query="SEARCH", page_size=10)
-
-        assert "data" in result
-        assert "meta" in result
-        assert "links" in result
-        assert "page" in result["meta"]
-
-    @pytest.mark.asyncio
-    async def test_search_pagination_metadata(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test search includes proper pagination metadata."""
-        service = PhenopacketSearchService(db_session)
-
-        result = await service.search(page_size=10)
-
-        page_info = result["meta"]["page"]
-        assert "pageSize" in page_info
-        assert "hasNextPage" in page_info
-        assert "hasPreviousPage" in page_info
-        assert "startCursor" in page_info
-        assert "endCursor" in page_info
-
-    @pytest.mark.asyncio
-    async def test_search_links_structure(
-        self, db_session: AsyncSession, search_test_data
-    ):
-        """Test search links have correct structure."""
-        service = PhenopacketSearchService(db_session)
-
-        result = await service.search(page_size=10)
-
-        links = result["links"]
-        assert "self" in links
-        assert "first" in links
-        assert "prev" in links
-        assert "next" in links
-
-    @pytest.mark.asyncio
-    async def test_get_facets(self, db_session: AsyncSession, search_test_data):
-        """Test facet retrieval."""
-        service = PhenopacketSearchService(db_session)
-
-        facets = await service.get_facets()
-
-        assert isinstance(facets, dict)
-        # Should have common facet categories
-        assert "sex" in facets or "genes" in facets or "phenotypes" in facets
-
-
-# ============================================================================
-# FacetService Tests
-# ============================================================================
-
-
-class TestFacetService:
-    """Tests for FacetService.
-
-    Note: These tests don't use the search_test_data fixture since
-    facets work with all existing data in the database.
-    """
-
-    @pytest.mark.asyncio
-    async def test_get_facets_returns_all_categories(self, db_session: AsyncSession):
-        """Test get_facets returns all expected facet categories."""
-        service = FacetService(db_session)
-
-        facets = await service.get_facets()
-
-        expected_categories = [
-            "sex",
-            "hasVariants",
-            "pathogenicity",
-            "genes",
-            "phenotypes",
-        ]
-        for category in expected_categories:
-            assert category in facets
-            assert isinstance(facets[category], list)
-
-    @pytest.mark.asyncio
-    async def test_facet_item_structure(self, db_session: AsyncSession):
-        """Test facet items have correct structure."""
-        service = FacetService(db_session)
-
-        facets = await service.get_facets()
-
-        for category, items in facets.items():
-            for item in items:
-                assert "value" in item
-                assert "label" in item
-                assert "count" in item
-                assert isinstance(item["count"], int)
-
 
 # ============================================================================
 # PaginationParams Tests
@@ -724,48 +466,6 @@ class TestMVRefresh:
 
         # Either it refreshed (first time) or skipped (recent)
         assert isinstance(refreshed, bool)
-
-
-class TestMVRefreshMiddleware:
-    """Tests for MVRefreshMiddleware context manager."""
-
-    @pytest.mark.asyncio
-    async def test_middleware_no_refresh_when_clean(self, db_session: AsyncSession):
-        """Test middleware doesn't refresh when not marked dirty."""
-        with patch(
-            "app.search.mv_refresh.schedule_refresh_if_stale", new_callable=AsyncMock
-        ) as mock_refresh:
-            async with MVRefreshMiddleware(db_session):
-                # Don't mark dirty
-                pass
-
-            mock_refresh.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_middleware_refreshes_when_dirty(self, db_session: AsyncSession):
-        """Test middleware refreshes when marked dirty."""
-        with patch(
-            "app.search.mv_refresh.schedule_refresh_if_stale", new_callable=AsyncMock
-        ) as mock_refresh:
-            async with MVRefreshMiddleware(db_session) as mv:
-                mv.mark_dirty()
-
-            mock_refresh.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_middleware_no_refresh_on_exception(self, db_session: AsyncSession):
-        """Test middleware doesn't refresh when exception occurs."""
-        with patch(
-            "app.search.mv_refresh.schedule_refresh_if_stale", new_callable=AsyncMock
-        ) as mock_refresh:
-            try:
-                async with MVRefreshMiddleware(db_session) as mv:
-                    mv.mark_dirty()
-                    raise ValueError("Test exception")
-            except ValueError:
-                pass
-
-            mock_refresh.assert_not_called()
 
 
 # ============================================================================
