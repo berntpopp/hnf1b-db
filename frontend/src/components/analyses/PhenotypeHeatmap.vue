@@ -348,7 +348,7 @@ export default {
         .style('position', 'absolute')
         .style('background-color', surface)
         .style('color', onSurface)
-        .style('border', `1px solid ${onSurface}33`)
+        .style('border', '1px solid rgba(var(--v-theme-on-surface), 0.2)')
         .style('padding', '8px')
         .style('border-radius', '5px')
         .style('pointer-events', 'none')
@@ -429,7 +429,8 @@ export default {
             .attr('height', cell - inset * 2)
             .attr('rx', 3)
             .attr('fill', statusFill(status, col.color))
-            .attr('stroke', `${onSurface}22`)
+            .attr('stroke', onSurface)
+            .attr('stroke-opacity', 0.13)
             .attr('stroke-width', status === 'not-reported' ? 0.5 : 1)
             .style('cursor', 'default')
             .on('mouseover', function () {
@@ -457,7 +458,8 @@ export default {
             })
             .on('mouseleave', function () {
               d3.select(this)
-                .attr('stroke', `${onSurface}22`)
+                .attr('stroke', onSurface)
+                .attr('stroke-opacity', 0.13)
                 .attr('stroke-width', status === 'not-reported' ? 0.5 : 1);
               tooltip.transition().duration(150).style('opacity', 0);
             });

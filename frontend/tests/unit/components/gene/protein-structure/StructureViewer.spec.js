@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 
-const { ngl } = vi.hoisted(() => ({ ngl: { stages: [], load: null } }));
+const { ngl } = vi.hoisted(() => ({ ngl: { stages: [], load: null, textColor: null } }));
 
 vi.mock('ngl', () => {
   class Stage {
@@ -29,7 +29,9 @@ vi.mock('ngl', () => {
   }
   class Shape {
     addCylinder() {}
-    addText() {}
+    addText(position, color) {
+      ngl.textColor = color;
+    }
   }
   return { Stage, Shape, Selection: class {} };
 });
@@ -94,6 +96,8 @@ describe('StructureViewer', () => {
     const [stage] = ngl.stages;
     await wrapper.setProps({ showDistanceLine: true });
     expect(stage.lines).toBe(1);
+    expect(ngl.textColor).toHaveLength(3);
+    expect(ngl.textColor.every(Number.isFinite)).toBe(true); // '#fff' has three digits
     await wrapper.setProps({ colorByDomain: true });
     await wrapper.setProps({ representation: 'surface' });
     await wrapper.setProps({ showDNA: false });

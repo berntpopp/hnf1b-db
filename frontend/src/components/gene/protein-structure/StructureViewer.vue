@@ -66,9 +66,13 @@ function disposeStage() {
   distanceCalculator = null;
 }
 
-/** '#rrggbb' -> [r, g, b] in 0..1, the colour form NGL.Shape expects. */
+/**
+ * '#rrggbb' or '#rgb' -> [r, g, b] in 0..1, the colour form NGL.Shape expects.
+ * Vuetify gives its automatic on-* colours in the short form.
+ */
 function hexToRgb(hex) {
-  const h = hex.replace('#', '');
+  let h = hex.replace('#', '');
+  if (h.length === 3) h = [...h].map((c) => c + c).join('');
   return [0, 2, 4].map((i) => parseInt(h.substring(i, i + 2), 16) / 255);
 }
 

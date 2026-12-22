@@ -62,6 +62,8 @@ describe('PublicationsTimelineChart', () => {
     };
     const expected = () => Array(5).fill(vuetify.theme.current.value.colors['on-surface']);
     expect(colors()).toEqual(expected());
+    const gridColor = () => FakeChart.instances.at(-1).config.options.scales.y.grid.color;
+    expect(gridColor()).toBe('rgba(0, 0, 0, 0.15)');
     const before = FakeChart.instances.length;
 
     vuetify.theme.change('dark');
@@ -69,6 +71,6 @@ describe('PublicationsTimelineChart', () => {
     expect(FakeChart.instances.length).toBe(before + 1);
     expect(FakeChart.instances[before - 1].destroyed).toBe(true);
     expect(colors()).toEqual(expected());
-    expect(new Set(colors()).size).toBe(1);
+    expect(gridColor()).toBe('rgba(255, 255, 255, 0.15)');
   });
 });

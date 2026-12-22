@@ -136,6 +136,7 @@ import {
   Title,
   Tooltip,
 } from 'chart.js';
+import { color } from 'chart.js/helpers';
 import { ref, computed, markRaw } from 'vue';
 import { useTheme } from 'vuetify';
 import { saveAs } from 'file-saver';
@@ -380,7 +381,7 @@ export default {
 
       const ctx = this.$refs.chartCanvas.getContext('2d');
       const textColor = this.themeColors['on-surface'];
-      const grid = { color: `${textColor}26` }; // 15% opacity
+      const grid = { color: color(textColor).alpha(0.15).rgbString() };
 
       const config = {
         type: 'line',
