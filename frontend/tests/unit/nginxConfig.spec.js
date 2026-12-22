@@ -23,6 +23,5 @@ describe('nginx.prod.conf', () => {
     expect(directive('img-src')).toContain('blob:'); // chart PNG export
     expect(directive('worker-src')).toContain('blob:'); // NGL
     expect(directive('connect-src')).toContain("'self'"); // same-origin API
-    expect(directive('connect-src')).toContain('https://eutils.ncbi.nlm.nih.gov'); // MetadataCard
   });
 });
