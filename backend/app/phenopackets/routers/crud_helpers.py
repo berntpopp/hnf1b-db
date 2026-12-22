@@ -16,6 +16,11 @@ from sqlalchemy import Numeric, case, cast, func
 
 from app.phenopackets.models import Phenopacket
 
+# PostgreSQL reads OFFSET as a 64-bit integer and fails the query beyond that.
+# These limits turn an absurd page into a 422 and stay far above any real one.
+MAX_PAGE_NUMBER = 1_000_000
+MAX_OFFSET = 1_000_000_000
+
 ALLOWED_SORT_FIELDS = {
     "created_at": Phenopacket.created_at,
     "subject_id": Phenopacket.subject_id,

@@ -73,7 +73,7 @@ from app.phenopackets.repositories import (
     resolve_public_contents,
 )
 from app.phenopackets.review.structural import structural_capabilities
-from app.phenopackets.routers.crud_helpers import parse_sort_parameter
+from app.phenopackets.routers.crud_helpers import MAX_PAGE_NUMBER, parse_sort_parameter
 from app.phenopackets.routers.state_errors import (
     STATE_SERVICE_ERRORS,
     state_http_exception,
@@ -141,6 +141,7 @@ async def list_phenopackets(
         1,
         alias="page[number]",
         ge=1,
+        le=MAX_PAGE_NUMBER,
         description="Page number (1-indexed)",
     ),
     page_size: int = Query(

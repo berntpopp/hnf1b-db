@@ -41,6 +41,7 @@ from app.phenopackets.models import (
 )
 from app.phenopackets.query_builders import build_phenopacket_response
 from app.phenopackets.repositories import PhenopacketRepository
+from app.phenopackets.routers.crud_helpers import MAX_PAGE_NUMBER
 from app.phenopackets.routers.state_errors import (
     STATE_SERVICE_ERRORS,
     state_http_exception,
@@ -241,7 +242,7 @@ async def post_discard_draft(
 async def list_revisions(
     phenopacket_id: str,
     page_size: int = Query(50, alias="page[size]", ge=1, le=500),
-    page_number: int = Query(1, alias="page[number]", ge=1),
+    page_number: int = Query(1, alias="page[number]", ge=1, le=MAX_PAGE_NUMBER),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:

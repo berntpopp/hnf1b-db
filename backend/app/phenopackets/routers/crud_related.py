@@ -29,7 +29,7 @@ from app.database import get_db
 from app.phenopackets.models import PhenopacketAuditResponse, PhenopacketRevision
 from app.phenopackets.privacy import redact_public_document
 from app.phenopackets.repositories import PhenopacketRepository
-from app.phenopackets.routers.crud_helpers import validate_pmid
+from app.phenopackets.routers.crud_helpers import MAX_OFFSET, validate_pmid
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ async def get_phenopacket_audit_history(
 async def get_phenopackets_by_variant(
     variant_id: str,
     limit: int = Query(500, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
     db: AsyncSession = Depends(get_db),
 ):
     """Return every phenopacket that contains a specific variant id.
@@ -204,7 +204,7 @@ async def get_phenopackets_by_variant(
 @router.get("/by-publication/{pmid}", response_model=Dict)
 async def get_by_publication(
     pmid: str,
-    skip: int = Query(0, ge=0, description="Pagination offset"),
+    skip: int = Query(0, ge=0, le=MAX_OFFSET, description="Pagination offset"),
     limit: int = Query(100, ge=1, le=500, description="Max records (max: 500)"),
     sex: Optional[str] = Query(
         None,
@@ -249,7 +249,8 @@ async def get_by_publication(
     #
     # Visibility fix (Wave A): source content from the head-published revision
     # (``r.content_jsonb``), never the working copy ``p.phenopacket``. Both the
-    # PMID match predicate and the returned payload read the head content.
+    # PMID match predicate and the returned payload read the head content. A head
+    # is always ``published``; saying so lets PostgreSQL use the partial indexes.
     query = """
         SELECT
             p.phenopacket_id,
@@ -257,6 +258,7 @@ async def get_by_publication(
         FROM phenopackets p
         JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
         WHERE r.content_jsonb->'metaData'->'externalReferences' @> :pmid_filter
+        AND r.state = 'published'
         AND p.deleted_at IS NULL
         AND p.state = 'published'
         AND p.head_published_revision_id IS NOT NULL
@@ -284,6 +286,7 @@ async def get_by_publication(
         FROM phenopackets p
         JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
         WHERE r.content_jsonb->'metaData'->'externalReferences' @> :pmid_filter
+        AND r.state = 'published'
         AND p.deleted_at IS NULL
         AND p.state = 'published'
         AND p.head_published_revision_id IS NOT NULL
