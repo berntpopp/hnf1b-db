@@ -10,6 +10,8 @@ import inspect
 import pytest
 from sqlalchemy import text
 
+from app.models.user import User
+from app.phenopackets.models import Phenopacket, PhenopacketRevision
 from app.publications.fulltext import persistence
 from app.publications.fulltext.types import PassageRow
 
@@ -49,7 +51,33 @@ async def _store_citation(db, pmid, *, title):
     )
 
 
-async def _seed(db):
+async def _publish_citation(db, pmid):
+    """Store a published record that cites *pmid*; only such papers are public."""
+    actor = User(username="actor", email="actor@example.test", hashed_password="x")
+    db.add(actor)
+    await db.flush()
+    content = {"id": "citing", "metaData": {"externalReferences": [{"id": pmid}]}}
+    record = Phenopacket(phenopacket_id="citing", phenopacket=content, state="draft")
+    db.add(record)
+    await db.flush()
+    revision = PhenopacketRevision(
+        record_id=record.id,
+        revision_number=1,
+        state="published",
+        content_jsonb=content,
+        change_reason="init",
+        actor_id=actor.id,
+        to_state="published",
+    )
+    db.add(revision)
+    await db.flush()
+    record.state = "published"
+    record.head_published_revision_id = revision.id
+    await db.commit()
+    return record
+
+
+async def _seed(db, *, cited=True):
     await _store_citation(db, PMID, title="Seed")
     await db.execute(
         text("UPDATE publication_metadata SET coverage='full_text' WHERE pmid=:p"),
@@ -57,6 +85,8 @@ async def _seed(db):
     )
     await persistence.replace_passages(db, PMID, _PASSAGES)
     await db.commit()
+    if cited:
+        await _publish_citation(db, PMID)
 
 
 @pytest.mark.asyncio
@@ -211,7 +241,7 @@ async def test_suggest_phenotypes_with_negation(async_client, db_session):
         )
     ]
     await persistence.replace_passages(db_session, negated_pmid, passages)
-    await db_session.commit()
+    await _publish_citation(db_session, negated_pmid)
 
     resp = await async_client.get(
         "/api/v2/publications/passages/suggest-phenotypes",
@@ -245,7 +275,7 @@ async def test_suggest_phenotypes_fallback_to_metadata(async_client, db_session)
         ),
         {"p": meta_pmid},
     )
-    await db_session.commit()
+    await _publish_citation(db_session, meta_pmid)
 
     resp = await async_client.get(
         "/api/v2/publications/passages/suggest-phenotypes",
@@ -260,3 +290,66 @@ async def test_suggest_phenotypes_fallback_to_metadata(async_client, db_session)
     assert "HP:0002900" in hpo_map  # Hypokalemia
     assert hpo_map["HP:0002900"]["excluded"] is True
     assert hpo_map["HP:0002900"]["section"] == "title"
+
+
+PASSAGES_URL = "/api/v2/publications/passages"
+SUGGEST_URL = f"{PASSAGES_URL}/suggest-phenotypes"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cited_by", ["nothing", "deleted", "archived"])
+async def test_papers_without_a_published_citation_are_for_curators_only(
+    async_client, db_session, curator_headers, auth_headers, cited_by
+):
+    """Their passages would reveal which paper an unpublished record is about."""
+    await _seed(db_session, cited=False)
+    if cited_by != "nothing":
+        record = await _publish_citation(db_session, PMID)
+        change = "deleted_at = now()" if cited_by == "deleted" else "state = 'archived'"
+        await db_session.execute(
+            text(f"UPDATE phenopackets SET {change} WHERE id = :id"),
+            {"id": record.id},
+        )
+        await db_session.commit()
+
+    for headers in (None, auth_headers):
+        for params in ({"q": "kidney"}, {"q": "kidney", "pmids": "5"}):
+            body = (
+                await async_client.get(PASSAGES_URL, params=params, headers=headers)
+            ).json()
+            assert body["passages"] == []
+            assert body["meta"]["lexical_candidate_count"] == 0
+        response = await async_client.get(
+            SUGGEST_URL, params={"pmid": "5"}, headers=headers
+        )
+        assert response.status_code == 200
+        assert response.json()["suggestions"] == []
+
+    body = await async_client.get(
+        PASSAGES_URL, params={"q": "kidney"}, headers=curator_headers
+    )
+    assert body.json()["passages"]
+    body = await async_client.get(
+        SUGGEST_URL, params={"pmid": "5"}, headers=curator_headers
+    )
+    assert body.json()["suggestions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "params"),
+    [
+        (PASSAGES_URL, {"q": "\x00"}),
+        (PASSAGES_URL, {"q": "kidney", "pmids": "\x00"}),
+        (PASSAGES_URL, {"q": "kidney", "sections": "\x00"}),
+        (SUGGEST_URL, {"pmid": "\x00"}),
+        ("/api/v2/publications/", {"q": "\x00"}),
+        ("/api/v2/publications/", {"filter[year]": 10**12}),
+        ("/api/v2/publications/", {"filter[year_gte]": 10**12}),
+        ("/api/v2/publications/", {"filter[year_lte]": -(10**12)}),
+        ("/api/v2/phenopackets/", {"filter[sex]": "\x00"}),
+    ],
+)
+async def test_values_postgres_cannot_hold_are_422(async_client, url, params):
+    response = await async_client.get(url, params=params)
+    assert response.status_code == 422, response.text

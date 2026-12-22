@@ -357,6 +357,13 @@ def _encode(value):
                 "rank": float("nan"),
             }
         ),
+        _encode(
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "created_at": "2024-01-01T00:00:00+00:00",
+                "rank": 10**400,
+            }
+        ),
     ],
 )
 async def test_malformed_cursor_is_400(async_client, cursor):
@@ -369,10 +376,15 @@ async def test_malformed_cursor_is_400(async_client, cursor):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "json_key", ["subject", "phenotypicFeatures", "excluded", "metaData", "FEMALE"]
+    "json_key",
+    ["subject", "phenotypicFeatures", "excluded", "metaData", "NOT_PROVIDED", "false"],
 )
 async def test_text_search_ignores_json_structure(async_client, publish, json_key):
-    await publish("rec", features=[{**CYST, "excluded": False}])
+    await publish(
+        "rec",
+        features=[{**CYST, "excluded": False}],
+        interpretations=[_variant("NOT_PROVIDED", "UNKNOWN_STATUS")],
+    )
     assert await _ids(async_client, q=json_key) == []
 
 
@@ -397,6 +409,174 @@ async def test_text_search_finds_curated_text(async_client, publish):
         "proband-rec",
     ):
         assert await _ids(async_client, q=query) == ["rec"], query
+
+
+def _term(label):
+    return {"id": f"HP:{sum(map(ord, label)):07d}", "label": label}
+
+
+_FULL_FEATURE = {
+    "type": _term("Renal cyst"),
+    "description": "Seen on ultrasound",
+    "modifiers": [_term("Bilateral")],
+    "severity": _term("Moderate"),
+    "onset": {"ontologyClass": _term("Antenatal onset")},
+    "evidence": [{"reference": {"id": "PMID:777"}}],
+}
+_FULL_RECORD = {
+    "metaData": {
+        "externalReferences": [{"id": "PMID:888", "reference": "case_series"}]
+    },
+    "subject": {"id": "42", "sex": "FEMALE", "alternateIds": ["Patient12", "II-12"]},
+    "diseases": [
+        {
+            "term": _term("RCAD syndrome"),
+            "onset": {"ontologyClass": _term("Neonatal onset")},
+            "diseaseStage": [_term("Advanced stage")],
+        }
+    ],
+    "measurements": [
+        {
+            "assay": _term("Serum magnesium"),
+            "value": {"ontologyClass": _term("Decreased")},
+        }
+    ],
+    "interpretations": [
+        {
+            "diagnosis": {
+                "genomicInterpretations": [
+                    {
+                        "interpretationStatus": "CAUSATIVE",
+                        "variantInterpretation": {
+                            "acmgPathogenicityClassification": "LIKELY_PATHOGENIC",
+                            "extensions": [
+                                {
+                                    "name": "classification_criteria",
+                                    "value": {"criteria": "PVS1, PM2"},
+                                }
+                            ],
+                            "variationDescriptor": {
+                                "id": "var:HNF1B:17:1-2:DEL",
+                                "label": "1.4Mb del",
+                                "description": "17q12 microdeletion, splice site",
+                                "structuralType": {
+                                    "id": "SO:0000159",
+                                    "label": "deletion",
+                                },
+                                "molecularConsequences": [_term("SNV")],
+                                "allelicState": _term("heterozygous"),
+                                "extensions": [
+                                    {
+                                        "name": "vep_annotation",
+                                        "value": {
+                                            "most_severe_consequence": (
+                                                "splice_donor_variant"
+                                            )
+                                        },
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                ]
+            }
+        }
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_text_search_covers_what_the_record_page_shows(
+    async_client, publish, curator_headers
+):
+    await publish("full", features=[_FULL_FEATURE], **_FULL_RECORD)
+    await publish("other", features=[DIABETES], sex="MALE")
+
+    for query in (
+        "Patient12",
+        "II-12",
+        "female",
+        "ultrasound",
+        "bilateral renal cyst",
+        "moderate",
+        "antenatal",
+        "neonatal",
+        "PMID:777",
+        "PMID:888",
+        "case series",
+        "advanced stage",
+        "serum magnesium decreased",
+        "deletion",
+        "17q12 microdeletion",
+        "splice site",
+        "splice donor",
+        "SNV",
+        "SO:0000159",
+        "heterozygous",
+        "likely pathogenic",
+        "causative",
+        "PVS1",
+        "var:HNF1B",
+    ):
+        assert await _ids(async_client, q=query) == ["full"], query
+        assert await _ids(async_client, curator_headers, q=query) == ["full"], query
+
+
+@pytest.mark.asyncio
+async def test_details_of_an_excluded_feature_are_not_searched(async_client, publish):
+    await publish("absent", features=[{**_FULL_FEATURE, "excluded": True}])
+    for query in ("bilateral", "moderate", "antenatal", "ultrasound", "PMID:777"):
+        assert await _ids(async_client, q=query) == [], query
+
+
+@pytest.mark.asyncio
+async def test_text_that_responses_redact_is_neither_found_nor_listed(
+    async_client, publish
+):
+    mail = "alice@clinic.test"
+    interpretation = _variant("PATHOGENIC", gene=mail)
+    descriptor = interpretation["diagnosis"]["genomicInterpretations"][0][
+        "variantInterpretation"
+    ]["variationDescriptor"]
+    descriptor["description"] = f"asked {mail}"
+    await publish(
+        "rec",
+        features=[
+            {"type": {"id": "HP:1", "label": f"told {mail}"}},
+            {"type": {"id": mail, "label": "x"}, "modifiers": [{"label": mail}]},
+        ],
+        subject={"id": "s", "sex": mail, "alternateIds": [mail]},
+        interpretations=[interpretation],
+    )
+
+    for query in ("alice", mail, "clinic.test", "asked", "told"):
+        assert await _ids(async_client, q=query) == [], query
+    facets = await async_client.get(f"{URL}/facets")
+    assert mail not in facets.text
+    facets = facets.json()["facets"]
+    assert facets["genes"] == []
+    # The term itself is public; its id stands in for the hidden label.
+    assert facets["phenotypes"] == [{"value": "HP:1", "label": "HP:1", "count": 1}]
+
+
+@pytest.mark.asyncio
+async def test_only_minus_before_a_word_or_phrase_excludes(async_client, publish):
+    def reported(text):
+        interpretation = _variant(status="VUS")
+        interpretation["diagnosis"]["genomicInterpretations"][0][
+            "variantInterpretation"
+        ]["variationDescriptor"]["description"] = text
+        return [interpretation]
+
+    await publish("intron", interpretations=reported("IVS4 -2A>G"))
+    await publish("both", features=[CYST, DIABETES])
+    await publish("cyst", features=[CYST])
+
+    assert await _ids(async_client, q="IVS4 -2A>G") == ["intron"]
+    assert await _ids(async_client, q="cyst - diabetes") == ["both"]
+    assert await _ids(async_client, q="diabetes cyst -") == ["both"]
+    assert await _ids(async_client, q="cyst -diabetes") == ["cyst"]
+    assert await _ids(async_client, q='cyst -"diabetes mellitus"') == ["cyst"]
 
 
 @pytest.mark.asyncio

@@ -5,13 +5,18 @@ lexical FTS leg, the dense pgvector leg fused via RRF (using the deterministic
 FakeEmbeddingProvider), filters, response modes, and budget truncation.
 """
 
+from functools import partial
+
 import pytest
 from sqlalchemy import text
 
 from app.publications.fulltext import persistence, retrieval
 from app.publications.fulltext.embeddings import FakeEmbeddingProvider, hash_text
-from app.publications.fulltext.retrieval import search_passages
 from app.publications.fulltext.types import PassageRow
+
+# These tests store papers without records; see the tests of the endpoint for
+# who may search papers that no published record cites.
+search_passages = partial(retrieval.search_passages, include_uncited=True)
 
 PMID = "PMID:1"
 
@@ -461,6 +466,7 @@ async def test_dense_leg_returns_as_many_rows_as_configured(db_session):
         model_name=provider.model_name,
         pmids=None,
         sections=None,
+        include_uncited=True,
         limit=50,
     )
     assert len(found) == 50
@@ -477,3 +483,15 @@ async def test_equal_lexical_matches_prefer_the_abstract(db_session):
     await persistence.replace_passages(db_session, PMID, rows)
     result = await search_passages(db_session, "renal cysts")
     assert [p.section for p in result.passages] == ["abstract", "methods"]
+
+
+@pytest.mark.asyncio
+async def test_both_legs_leave_out_uncited_papers_by_default(db_session):
+    """No published record cites the seeded paper."""
+    await _seed(db_session, with_embeddings=True)
+    result = await retrieval.search_passages(
+        db_session, "cystic kidney", provider=FakeEmbeddingProvider(dim=384)
+    )
+    assert result.passages == []
+    assert result.lexical_candidate_count == 0
+    assert result.dense_candidate_count == 0

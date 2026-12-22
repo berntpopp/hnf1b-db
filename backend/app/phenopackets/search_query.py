@@ -15,6 +15,7 @@ from sqlalchemy import (
     Double,
     Select,
     Text,
+    case,
     cast,
     column,
     distinct,
@@ -33,6 +34,7 @@ from app.phenopackets.classification_sql import pathogenicity_sql
 from app.phenopackets.models import Phenopacket, PhenopacketRevision
 from app.phenopackets.query_builders import add_has_variants_filter, add_sex_filter
 from app.phenopackets.repositories.visibility import curator_filter, public_head_query
+from app.utils.search_text import websearch_text
 
 _REVISION_VECTOR = PhenopacketRevision.__table__.c.search_vector
 
@@ -92,6 +94,16 @@ def _text_at(document: Any, path: str) -> ColumnElement[Optional[str]]:
     return document.op("#>>", return_type=Text())(literal_column(f"'{{{path}}}'"))
 
 
+def _facet_text(document: Any, path: str) -> ColumnElement[Optional[str]]:
+    """Return the text at ``path``, or NULL if it contains "@".
+
+    Public documents are served without strings that hold an email address, so
+    a facet must not list them either.
+    """
+    value = _text_at(document, path)
+    return case((value.not_like("%@%"), value))
+
+
 def _json_values(document: Any, path: str, name: str) -> Any:
     """Return the JSON values ``path`` selects as a set ``name`` with one column."""
     return (
@@ -130,7 +142,7 @@ class PhenopacketSearch:
         self.rank: Optional[ColumnElement[float]] = None
         if filters.query:
             tsquery = func.websearch_to_tsquery(
-                literal_column("'english'"), filters.query
+                literal_column("'english'"), websearch_text(filters.query)
             )
             self._matches_text = vector.op("@@")(tsquery)
             # Double precision survives the round trip through a cursor exactly.
@@ -230,6 +242,8 @@ class PhenopacketSearch:
                 if not isinstance(rank, (int, float)) or not math.isfinite(rank):
                     raise ValueError("rank must be a finite number")
                 values.insert(0, float(rank))
+        except OverflowError as exc:
+            raise ValueError("rank must be a finite number") from exc
         except KeyError as exc:
             raise ValueError(f"missing {exc.args[0]}") from exc
         position = tuple_(*self.position)
@@ -257,7 +271,7 @@ class PhenopacketSearch:
                 select(
                     Phenopacket.id,
                     self.content.label("content"),
-                    _text_at(self.content, "subject,sex").label("sex"),
+                    _facet_text(self.content, "subject,sex").label("sex"),
                     cast(func.coalesce(variant_count, 0) > 0, Text).label(
                         "has_variants"
                     ),
@@ -277,7 +291,7 @@ class PhenopacketSearch:
                 literal_column(pathogenicity_sql("interpretation.value"), Text).label(
                     "pathogenicity"
                 ),
-                _text_at(
+                _facet_text(
                     interpretation.c.value,
                     "variantInterpretation,variationDescriptor,geneContext,symbol",
                 ).label("gene"),
@@ -294,8 +308,8 @@ class PhenopacketSearch:
         phenotypes = (
             select(
                 matched.c.id,
-                _text_at(feature.c.value, "type,id").label("term"),
-                _text_at(feature.c.value, "type,label").label("term_label"),
+                _facet_text(feature.c.value, "type,id").label("term"),
+                _facet_text(feature.c.value, "type,label").label("term_label"),
             )
             .select_from(matched.join(feature, true()))
             .where(in_sex)
@@ -307,7 +321,11 @@ class PhenopacketSearch:
                 select(
                     literal_column(f"'{name}'").label("facet"),
                     value.label("value"),
-                    (value if label is None else func.min(label)).label("label"),
+                    (
+                        value
+                        if label is None
+                        else func.coalesce(func.min(label), value)
+                    ).label("label"),
                     func.count(distinct(source.c.id)).label("count"),
                 )
                 .select_from(source)

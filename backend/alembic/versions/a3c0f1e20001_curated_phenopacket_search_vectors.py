@@ -6,7 +6,10 @@ seconds. Curators searched ``phenopackets.search_vector``, built from a
 different (and also exclusion-blind) set of fields.
 
 ``phenopacket_search_vector(jsonb)`` is now the only definition of the
-searchable text. A stored generated column applies it to every revision, which
+searchable text: the curated values that a record's page shows, for features and
+diseases that are present. Not searchable, because they are the same on nearly
+every record or are no statement about it: JSON keys, evidence-code labels,
+taxonomy, ontology versions, and placeholders such as ``NOT_PROVIDED``. A stored generated column applies it to every revision, which
 suits the append-only table: adding the column fires no row trigger and changes
 no recorded value. The existing trigger applies it to the working copy.
 
@@ -24,76 +27,104 @@ down_revision = "a2c0d1e2f301"
 branch_labels = None
 depends_on = None
 
+_FEATURE = "$.phenotypicFeatures[*] ? (!(@.excluded == true))"
+_DISEASE = "$.diseases[*] ? (!(@.excluded == true))"
+_GENOMIC = "$.interpretations[*].diagnosis.genomicInterpretations[*]"
+_VARIANT = f"{_GENOMIC}.variantInterpretation"
+_DESCRIPTOR = f"{_VARIANT}.variationDescriptor"
+_NO_CLASS = '? (!(@ like_regex "^(NOT_PROVIDED|UNKNOWN|UNKNOWN_STATUS)$"))'
+
+# Searchable values as jsonpath, by tsvector weight. ``.*`` selects the id and
+# label of an ontology term.
+_SEARCHABLE_PATHS = {
+    "A": (
+        "$.id",
+        "$.subject.id",
+        "$.subject.alternateIds[*]",
+        f"{_FEATURE}.type.id",
+        f"{_DESCRIPTOR}.id",
+        f"{_DESCRIPTOR}.label",
+        f"{_DESCRIPTOR}.alternateLabels[*]",
+        f"{_DESCRIPTOR}.geneContext.*",
+        f"{_DESCRIPTOR}.expressions[*].value",
+    ),
+    "B": (
+        f"{_FEATURE}.type.label",
+        f"{_DISEASE}.term.*",
+        # Variants as reported ("exon 5 deletion") and their kind and effect.
+        f"{_DESCRIPTOR}.description",
+        f"{_DESCRIPTOR}.structuralType.*",
+        f"{_DESCRIPTOR}.molecularConsequences[*].*",
+        f"{_DESCRIPTOR}.molecularAttributes.ontologyClass.*",
+        f'{_DESCRIPTOR}.extensions[*] ? (@.name == "vep_annotation")'
+        ".value.most_severe_consequence",
+        f"{_VARIANT}.acmgPathogenicityClassification {_NO_CLASS}",
+        f"{_GENOMIC}.interpretationStatus {_NO_CLASS}",
+    ),
+    "C": (
+        '$.subject.sex ? (!(@ like_regex "^UNKNOWN"))',
+        '$.subject.karyotypicSex ? (!(@ like_regex "^UNKNOWN"))',
+        f"{_FEATURE}.description",
+        f"{_FEATURE}.modifiers[*].*",
+        f"{_FEATURE}.severity.*",
+        f"{_FEATURE}.onset.ontologyClass.*",
+        f"{_FEATURE}.onset.age.ontologyClass.*",
+        f"{_FEATURE}.evidence[*].reference.id",
+        f"{_DISEASE}.onset.ontologyClass.*",
+        f"{_DISEASE}.diseaseStage[*].*",
+        f"{_DISEASE}.clinicalTnmFinding[*].*",
+        "$.interpretations[*].diagnosis.disease.*",
+        f"{_DESCRIPTOR}.allelicState.*",
+        f'{_DESCRIPTOR}.extensions[*] ? (@.name == "zygosity").value',
+        f'{_VARIANT}.extensions[*] ? (@.name == "classification_criteria")'
+        ".value.criteria",
+        "$.measurements[*].assay.*",
+        "$.measurements[*].procedure.*",
+        "$.measurements[*].value.ontologyClass.*",
+        "$.metaData.externalReferences[*].id",
+        "$.metaData.externalReferences[*].reference",
+        "$.metaData.externalReferences[*].description",
+    ),
+}
+_SOURCES = ",\n            ".join(
+    f"('{weight}', {position}, '{path}'::jsonpath)"
+    for weight, paths in _SEARCHABLE_PATHS.items()
+    for position, path in enumerate(paths, start=1)
+)
+
 # A generated column is evaluated on every insert, so this must never raise:
 # lax jsonpath yields nothing for missing or oddly typed members, and left()
 # keeps the result under the 1 MB tsvector limit. Text containing "@" is skipped
 # because public responses redact strings that hold an email address; a match on
 # such text would confirm what the response hides. One configuration is used
 # throughout so that queries parsed with 'english' see the same lexemes.
-_SEARCH_VECTOR_FUNCTION = r"""
+_SEARCH_VECTOR_FUNCTION = f"""
 CREATE FUNCTION phenopacket_search_vector(doc jsonb)
 RETURNS tsvector
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog
 AS $$
+    WITH texts AS (
+        SELECT
+            weight,
+            left(string_agg(value #>> '{{}}', ' ' ORDER BY position, nth), 50000)
+                AS content
+        FROM (VALUES
+            {_SOURCES}
+        ) AS source (weight, position, path)
+        CROSS JOIN LATERAL jsonb_path_query(doc, path)
+            WITH ORDINALITY AS found (value, nth)
+        WHERE jsonb_typeof(value) IN ('string', 'number')
+          AND value #>> '{{}}' NOT LIKE '%@%'
+        GROUP BY weight
+    )
     SELECT
-        setweight(to_tsvector('english', left(concat_ws(' ',
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc, '$.id') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc, '$.subject.id') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.id') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%')
-        ), 50000)), 'A') ||
-        setweight(to_tsvector('english', left(concat_ws(' ',
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.interpretations[*].diagnosis.genomicInterpretations[*]'
-                '.variantInterpretation.variationDescriptor'
-                '.geneContext.symbol') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.interpretations[*].diagnosis.genomicInterpretations[*]'
-                '.variantInterpretation.variationDescriptor.label') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.interpretations[*].diagnosis.genomicInterpretations[*]'
-                '.variantInterpretation.variationDescriptor'
-                '.expressions[*].value') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%')
-        ), 50000)), 'A') ||
-        setweight(to_tsvector('english', left(concat_ws(' ',
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label'
-             ) AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.diseases[*] ? (!(@.excluded == true)).term.*') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%')
-        ), 50000)), 'B') ||
-        setweight(to_tsvector('english', left(concat_ws(' ',
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.phenotypicFeatures[*] ? (!(@.excluded == true)).description'
-             ) AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.metaData.externalReferences[*].id') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%'),
-            (SELECT string_agg(v #>> '{}', ' ')
-             FROM jsonb_path_query(doc,
-                '$.metaData.externalReferences[*].description') AS v
-             WHERE v #>> '{}' NOT LIKE '%@%')
-        ), 50000)), 'C')
+        setweight(to_tsvector('english', COALESCE(
+            (SELECT content FROM texts WHERE weight = 'A'), '')), 'A') ||
+        setweight(to_tsvector('english', COALESCE(
+            (SELECT content FROM texts WHERE weight = 'B'), '')), 'B') ||
+        setweight(to_tsvector('english', COALESCE(
+            (SELECT content FROM texts WHERE weight = 'C'), '')), 'C')
 $$
 """
 
