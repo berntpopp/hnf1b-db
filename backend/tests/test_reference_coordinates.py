@@ -247,6 +247,62 @@ async def test_gene_sync_reports_an_outage(db_session, monkeypatch, answer):
     assert await get_gene_by_symbol(db_session, "HNF1B", genome.id) is not None
 
 
+def _gene(number, **changes):
+    return {
+        "id": f"ENSG{number:011}",
+        "external_name": f"GENE{number}",
+        "description": f"Gene {number}",
+        "biotype": "protein_coding",
+        "start": 37000000 + number,
+        "end": 37000100 + number,
+        "strand": 1,
+        "version": 1,
+    } | changes
+
+
+async def _sync_genes(db, monkeypatch, features):
+    async def fetch(region):
+        return features
+
+    monkeypatch.setattr(ensembl_sync, "fetch_genes_from_ensembl", fetch)
+    return await sync_chr17q12_genes(db)
+
+
+@pytest.mark.asyncio
+async def test_bad_gene_fails_only_itself(db_session, monkeypatch):
+    """Null coordinates or a rejected value once undid the whole sync."""
+    await _sync_genes(db_session, monkeypatch, [_gene(1), _gene(2), _gene(3)])
+    result = await _sync_genes(
+        db_session,
+        monkeypatch,
+        [
+            _gene(1, start=None),
+            "not an object",
+            _gene(2, external_name="X" * 60),
+            _gene(3, description=None, version=2),
+        ],
+    )
+    assert (result.updated, result.skipped, result.errors) == (1, 1, 2)
+    rows = await db_session.execute(select(Gene.symbol, Gene.start, Gene.name))
+    assert sorted(tuple(row) for row in rows) == [
+        ("GENE1", 37000001, "Gene 1"),
+        ("GENE2", 37000002, "Gene 2"),
+        ("GENE3", 37000003, "Gene 3"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_much_shorter_gene_list_is_refused(db_session, monkeypatch):
+    """A truncated answer is reported instead of counted as a complete sync."""
+    await _sync_genes(db_session, monkeypatch, [_gene(n) for n in range(10)])
+    result = await _sync_genes(
+        db_session, monkeypatch, [_gene(n, description="New") for n in range(4)]
+    )
+    assert (result.updated, result.errors) == (0, 1)
+    names = (await db_session.scalars(select(Gene.name))).all()
+    assert len(names) == 10 and "New" not in names
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "region",

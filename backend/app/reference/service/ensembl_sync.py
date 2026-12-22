@@ -12,6 +12,7 @@ import uuid
 from typing import Optional
 
 import httpx
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +28,8 @@ from .hnf1b_importer import get_gene_by_symbol, get_or_create_grch38_genome
 from .types import SyncResult
 
 logger = logging.getLogger(__name__)
+
+_SOURCE = "Ensembl REST API"
 
 
 async def fetch_genes_from_ensembl(
@@ -47,6 +50,8 @@ async def fetch_genes_from_ensembl(
         response.raise_for_status()
 
         data = response.json()
+        if not isinstance(data, list):
+            raise ValueError("Ensembl did not return a list of genes")
         logger.info("Received %s features from Ensembl", len(data))
         return data
 
@@ -73,6 +78,102 @@ def parse_gene_from_ensembl(feature: dict) -> dict | None:
     }
 
 
+def _add_error(result: SyncResult, message: str) -> None:
+    """Count one error and keep its message."""
+    result.errors += 1
+    result.error_messages = [*(result.error_messages or []), message]
+
+
+def _parse_features(features: list[dict], result: SyncResult) -> list[dict]:
+    """Return the wanted genes; count those without usable data in *result*."""
+    genes: list[dict] = []
+    for feature in features:
+        try:
+            gene = parse_gene_from_ensembl(feature)
+        except AttributeError:
+            _add_error(result, "Ensembl sent a malformed gene")
+            continue
+        if gene is None:
+            continue
+        if not (
+            gene["ensembl_id"]
+            and gene["start"]
+            and gene["end"]
+            and feature.get("strand") in (1, -1)
+        ):
+            result.skipped += 1
+            logger.warning("Skipped %s: incomplete record", gene["symbol"])
+            continue
+        genes.append(gene)
+    return genes
+
+
+async def _check_completeness(
+    db: AsyncSession, genome_id: uuid.UUID, region: str, received: int
+) -> None:
+    """Refuse an answer that has far fewer genes than are stored.
+
+    Raises:
+        ValueError: When the answer cannot be the complete list of the region.
+    """
+    chromosome, _, span = region.partition(":")
+    start, _, end = span.partition("-")
+    stored = await db.scalar(
+        select(func.count())
+        .select_from(Gene)
+        .where(
+            Gene.genome_id == genome_id,
+            Gene.source == _SOURCE,
+            Gene.chromosome == chromosome,
+            Gene.start <= int(end),
+            Gene.end >= int(start),
+        )
+    )
+    if not received or received < (stored or 0) / 2:
+        raise ValueError(
+            f"Ensembl returned {received} genes for region {region}, "
+            f"{stored} are stored; nothing was changed"
+        )
+
+
+async def _upsert_gene(db: AsyncSession, genome_id: uuid.UUID, gene_data: dict) -> bool:
+    """Write one gene and return whether it was stored before."""
+    extra_data = {
+        "ensembl_id": gene_data["ensembl_id"],
+        "biotype": gene_data["biotype"],
+        "version": gene_data["version"],
+    }
+    existing = await get_gene_by_symbol(db, gene_data["symbol"], genome_id)
+    if existing is None:
+        db.add(
+            Gene(
+                id=uuid.uuid4(),
+                symbol=gene_data["symbol"],
+                name=gene_data["name"],
+                chromosome="17",
+                start=gene_data["start"],
+                end=gene_data["end"],
+                strand=gene_data["strand"],
+                genome_id=genome_id,
+                ensembl_id=gene_data["ensembl_id"],
+                source=_SOURCE,
+                source_version="GRCh38",
+                extra_data=extra_data,
+            )
+        )
+        return False
+    existing.name = gene_data["name"] or existing.name
+    existing.start = gene_data["start"]
+    existing.end = gene_data["end"]
+    existing.strand = gene_data["strand"]
+    existing.ensembl_id = gene_data["ensembl_id"]
+    existing.source = _SOURCE
+    existing.source_version = "GRCh38"
+    # Keep curated entries such as the HNF1B aliases.
+    existing.extra_data = {**(existing.extra_data or {}), **extra_data}
+    return True
+
+
 async def sync_chr17q12_genes(
     db: AsyncSession,
     region: str = CHR17Q12_REGION,
@@ -81,7 +182,9 @@ async def sync_chr17q12_genes(
 ) -> SyncResult:
     """Sync chr17q12 region genes from the Ensembl REST API.
 
-    Creates or updates genes in the local ``genes`` table.
+    Creates or updates genes in the local ``genes`` table and never deletes
+    one. A gene that cannot be stored is counted as an error and does not affect
+    the others; an answer with far fewer genes than stored is refused.
     ``dry_run=True`` rolls back at the end instead of committing.
     ``limit`` caps the number of genes processed for testing.
     """
@@ -92,14 +195,10 @@ async def sync_chr17q12_genes(
         features = await fetch_genes_from_ensembl(region)
         genome, _ = await get_or_create_grch38_genome(db)
 
-        genes_data: list[dict] = []
-        for feature in features:
-            gene_data = parse_gene_from_ensembl(feature)
-            if gene_data:
-                genes_data.append(gene_data)
+        genome_id = genome.id
 
-        if not genes_data:
-            raise ValueError(f"Ensembl returned no genes for region {region}")
+        genes_data = _parse_features(features, result)
+        await _check_completeness(db, genome_id, region, len(genes_data))
 
         if limit:
             genes_data = genes_data[:limit]
@@ -107,54 +206,18 @@ async def sync_chr17q12_genes(
         logger.info("Processing %s valid genes", len(genes_data))
 
         for gene_data in genes_data:
-            symbol = gene_data["symbol"]
-            existing = await get_gene_by_symbol(db, symbol, genome.id)
-
-            if existing:
-                if not dry_run:
-                    existing.name = gene_data["name"]
-                    existing.start = gene_data["start"]
-                    existing.end = gene_data["end"]
-                    existing.strand = gene_data["strand"]
-                    existing.ensembl_id = gene_data.get("ensembl_id")
-                    existing.source = "Ensembl REST API"
-                    existing.source_version = "GRCh38"
-                    # Keep curated entries such as the HNF1B aliases.
-                    existing.extra_data = {
-                        **(existing.extra_data or {}),
-                        "ensembl_id": gene_data.get("ensembl_id"),
-                        "biotype": gene_data.get("biotype"),
-                        "version": gene_data.get("version"),
-                    }
+            try:
+                # A savepoint, so that one bad gene does not undo the others.
+                async with db.begin_nested():
+                    updated = await _upsert_gene(db, genome_id, gene_data)
+            except (SQLAlchemyError, TypeError, ValueError) as exc:
+                _add_error(result, f"{gene_data['symbol']}: {type(exc).__name__}")
+                logger.error("Could not store gene %s: %s", gene_data["symbol"], exc)
+                continue
+            if updated:
                 result.updated += 1
-                logger.debug("Updated: %s", symbol)
             else:
-                if not gene_data.get("start") or not gene_data.get("end"):
-                    result.skipped += 1
-                    logger.warning("Skipped %s: missing coordinates", symbol)
-                    continue
-
-                if not dry_run:
-                    gene = Gene(
-                        id=uuid.uuid4(),
-                        symbol=symbol,
-                        name=gene_data["name"],
-                        chromosome="17",
-                        start=gene_data["start"],
-                        end=gene_data["end"],
-                        strand=gene_data["strand"],
-                        genome_id=genome.id,
-                        ensembl_id=gene_data.get("ensembl_id"),
-                        source="Ensembl REST API",
-                        source_version="GRCh38",
-                        extra_data={
-                            "biotype": gene_data.get("biotype"),
-                            "version": gene_data.get("version"),
-                        },
-                    )
-                    db.add(gene)
                 result.imported += 1
-                logger.debug("Imported: %s", symbol)
 
         if not dry_run:
             await db.commit()
@@ -170,15 +233,11 @@ async def sync_chr17q12_genes(
 
     except httpx.HTTPError as exc:
         await db.rollback()
-        result.errors += 1
-        if result.error_messages is not None:
-            result.error_messages.append(f"HTTP error: {exc}")
+        _add_error(result, f"HTTP error: {exc}")
         logger.error("Failed to fetch from Ensembl: %s", exc)
     except (SQLAlchemyError, ValueError, KeyError) as exc:
         await db.rollback()
-        result.errors += 1
-        if result.error_messages is not None:
-            result.error_messages.append(str(exc))
+        _add_error(result, str(exc))
         logger.error("Failed to sync chr17q12 genes: %s", exc)
 
     return result
