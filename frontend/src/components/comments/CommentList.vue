@@ -1,8 +1,5 @@
 <template>
   <div>
-    <v-alert v-if="error" type="error" density="compact">
-      {{ error.message || 'Failed to load comments.' }}
-    </v-alert>
     <v-progress-circular v-if="loading && comments.length === 0" indeterminate />
     <CommentItem
       v-for="c in comments"
@@ -23,7 +20,6 @@ import CommentItem from './CommentItem.vue';
 defineProps({
   comments: { type: Array, required: true },
   loading: { type: Boolean, default: false },
-  error: { type: Object, default: null },
   currentUserId: { type: Number, required: true },
   currentUserRole: { type: String, required: true },
 });
