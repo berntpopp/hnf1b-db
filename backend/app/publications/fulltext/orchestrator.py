@@ -77,8 +77,9 @@ class PubOutcome:
         full_text_fetched: Whether license-permitted body passages were stored.
         license_skipped: Whether body text existed but was dropped by the gate.
         passages_written: Number of passage rows written.
-        error: What could not be fetched, else ``None``. Content that is
-            stored for a failed leg is still there.
+        error: What could not be fetched or was missing in an answer, else
+            ``None``. Content that is stored for that leg is still there.
+        upstream_failed: Whether an upstream gave no answer at all.
     """
 
     pmid: str
@@ -88,6 +89,11 @@ class PubOutcome:
     license_skipped: bool = False
     passages_written: int = 0
     error: Optional[str] = None
+    upstream_failed: bool = False
+
+
+#: A new body below this share of the stored one is taken for a truncated answer.
+_MIN_BODY_SHARE = 0.5
 
 
 @dataclass
@@ -185,7 +191,7 @@ def build_fetchers(
                 timeout=apis.pubtator3.timeout_seconds,
             ),
         )
-        is_oa, raw_license = await _call_upstream(
+        rights = await _call_upstream(
             get_europepmc_limiter(),
             lambda: fetch_europepmc_core(
                 pmid,
@@ -194,7 +200,9 @@ def build_fetchers(
                 timeout=apis.europepmc.timeout_seconds,
             ),
         )
-        sections = bioc.sections if bioc is not None else ()
+        is_oa, raw_license = rights or (False, None)
+        # PubTator has title and abstract of every paper. They are no full text.
+        sections = bioc.sections if bioc is not None and bioc.body else ()
         pmcid = bioc.pmcid if bioc is not None else None
         source = "pubtator_full_bioc"
         if not sections:
@@ -221,6 +229,7 @@ def build_fetchers(
             is_open_access=is_oa,
             sections=sections,
             source=source,
+            rights_known=rights is not None,
         )
 
     return PublicationFetchers(
@@ -298,7 +307,10 @@ async def process_publication(
     A fetcher that raises has learned nothing about the publication. What is
     stored for that leg then stays as it is, ``outcome.error`` names the failed
     leg, and ``fulltext_fetched_at`` does not advance, so the next sync tries
-    again. Only an actual "there is none" answer clears stored content.
+    again. An answer that lacks something which is stored (no record, no
+    abstract, no body, or a much shorter body) counts as incomplete and is
+    treated the same way. Only a record that no longer permits the body clears
+    it.
 
     Database errors propagate so the caller can isolate them per PMID.
 
@@ -326,13 +338,18 @@ async def process_publication(
     outcome.coverage = stored.coverage or "title_only"
 
     failures: list[str] = []
+    gaps: list[str] = []
     abstract_text = stored.abstract
     try:
         abstract_result = await fetchers.fetch_abstract(pmid)
         # efetch leaves out PMIDs it cannot serve; that is not "no abstract".
-        if abstract_result is not None:
+        if abstract_result is None:
+            gaps.append("abstract: PubMed left out the record")
+        elif abstract_result.text:
             abstract_text = abstract_result.text
-            outcome.abstract_fetched = bool(abstract_text)
+            outcome.abstract_fetched = True
+        elif stored.abstract:
+            gaps.append("abstract: missing in the answer, stored one kept")
     except Exception as exc:  # noqa: BLE001 - any failure means "nothing learned"
         failures.append(f"abstract: {_describe(exc)}")
 
@@ -344,20 +361,37 @@ async def process_publication(
         fulltext_failed = True
         failures.append(f"full text: {_describe(exc)}")
 
-    if failures:
-        outcome.error = "; ".join(failures)
+    has_stored_body = stored.coverage == "full_text" and stored.body_chars > 0
+    had_body = False
+    body_gap: Optional[str] = None
+    if fulltext is not None:
+        had_body = bool(fulltext.body)
+        if fulltext.is_open_access and not fulltext.license:
+            fulltext = replace(fulltext, license=stored.license)
+        if not had_body:
+            fulltext = replace(fulltext, sections=())
+        body_gap = _find_body_gap(
+            fulltext,
+            stored_chars=stored.body_chars if has_stored_body else 0,
+            allowed_licenses=allowed_licenses,
+        )
+    if body_gap:
+        gaps.append(f"full text: {body_gap}")
+
+    if failures or gaps:
+        outcome.error = "; ".join(failures + gaps)
+        outcome.upstream_failed = bool(failures)
         logger.warning("fetch incomplete for %s: %s", normalized, outcome.error)
     if len(failures) == 2:
         return outcome
 
-    had_body = bool(fulltext and fulltext.sections)
-    keep_body = stored.coverage == "full_text" and (
-        fulltext_failed or (not had_body and _permits_body(fulltext, allowed_licenses))
+    keep_body = (fulltext_failed and stored.coverage == "full_text") or (
+        body_gap is not None and has_stored_body
     )
     decision = classify_coverage(
         abstract=abstract_text, fulltext=fulltext, allowed_licenses=allowed_licenses
     )
-    if fulltext_failed or keep_body:
+    if fulltext_failed or body_gap:
         decision = CoverageDecision(
             coverage="full_text" if keep_body else decision.coverage,
             license=decision.license or stored.license,
@@ -366,8 +400,10 @@ async def process_publication(
         )
 
     outcome.coverage = decision.coverage
-    outcome.full_text_fetched = had_body and decision.coverage == "full_text"
-    outcome.license_skipped = had_body and decision.coverage != "full_text"
+    outcome.full_text_fetched = bool(decision.sections)
+    outcome.license_skipped = (
+        had_body and body_gap is None and decision.coverage != "full_text"
+    )
 
     await persistence.update_metadata_coverage(
         db,
@@ -377,7 +413,7 @@ async def process_publication(
         license=decision.license,
         # A PMCID is permanent, so a missing one is a lookup gap.
         pmcid=decision.pmcid or stored.pmcid,
-        fulltext_fetched_at=None if failures else datetime.now(timezone.utc),
+        fulltext_fetched_at=None if outcome.error else datetime.now(timezone.utc),
     )
     if not keep_body:
         passages = _build_passages(
@@ -405,15 +441,38 @@ def _describe(exc: Exception) -> str:
     return type(exc).__name__
 
 
-def _permits_body(
-    fulltext: Optional[FullTextResult], allowed_licenses: Sequence[str]
-) -> bool:
-    """Return whether the current license still permits a stored body."""
-    return fulltext is not None and is_license_allowed(
+def _find_body_gap(
+    fulltext: FullTextResult,
+    *,
+    stored_chars: int,
+    allowed_licenses: Sequence[str],
+) -> Optional[str]:
+    """Return why a full-text answer is incomplete, or ``None``.
+
+    Args:
+        fulltext: The answer.
+        stored_chars: Size of the stored body, 0 when there is none.
+        allowed_licenses: License allow-set for the gate.
+
+    Returns:
+        The reason, or ``None`` when the answer can be stored. An answer that
+        no longer permits the stored body is complete.
+    """
+    if not fulltext.rights_known:
+        # Without any body there is nothing that the rights could change.
+        return "Europe PMC has no record" if stored_chars or fulltext.body else None
+    if not stored_chars or not is_license_allowed(
         normalize_license(fulltext.license),
         is_open_access=fulltext.is_open_access,
         allowed=allowed_licenses,
-    )
+    ):
+        return None
+    chars = sum(len(section.text) for section in fulltext.body)
+    if not chars:
+        return "no body in the answer, stored one kept"
+    if chars < stored_chars * _MIN_BODY_SHARE:
+        return "body much shorter than the stored one, stored one kept"
+    return None
 
 
 def _build_passages(

@@ -282,6 +282,178 @@ async def test_outage_in_the_middle_of_a_batch_keeps_both_halves(
     assert (await plan_publication_sync(db_session)).pmids == ["PMID:2", "PMID:3"]
 
 
+def _bioc(*sections):
+    passages = [
+        {"infons": {"section_type": kind}, "text": content}
+        for kind, content in sections
+    ]
+    document = {"pmid": 1, "pmcid": "PMC1", "passages": passages}
+    return lambda pmid: _Response(json.dumps({"PubTator3": [document]}))
+
+
+def _json(body):
+    return lambda pmid: _Response(json.dumps(body))
+
+
+INCOMPLETE = {
+    "PubTator with title and abstract only": (
+        "_pubtator",
+        _bioc(("TITLE", "Title 1"), ("ABSTRACT", "Abstract 1")),
+    ),
+    "PubTator with an empty document list": ("_pubtator", _json({"PubTator3": []})),
+    "PubTator with a truncated body": ("_pubtator", _bioc(("RESULTS", "R"))),
+    "Europe PMC without a record": (
+        "_europepmc",
+        _json({"hitCount": 0, "resultList": {"result": []}}),
+    ),
+    "Europe PMC record without rights": (
+        "_europepmc",
+        _json({"resultList": {"result": [{"id": "1"}]}}),
+    ),
+    "efetch without the record": (
+        "_efetch",
+        lambda pmid: _Response("<PubmedArticleSet></PubmedArticleSet>"),
+    ),
+    "efetch without the abstract": (
+        "_efetch",
+        lambda pmid: _Response(
+            "<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID>"
+            "</MedlineCitation></PubmedArticle></PubmedArticleSet>"
+        ),
+    ),
+    "esummary without the record": ("_esummary", _json({"result": {"uids": []}})),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", INCOMPLETE)
+async def test_incomplete_answer_loses_nothing(db_session, upstreams, name):
+    """HTTP 200 with a part missing is no statement about the publication."""
+    await _cite(db_session, 1, 2)
+    await _sync(db_session)
+    await db_session.execute(
+        text(
+            "UPDATE publication_metadata SET "
+            "fulltext_fetched_at = now() - interval '1 year'"
+        )
+    )
+    await db_session.commit()
+    before = await _row(db_session, 1)
+    stale_time = "SELECT fulltext_fetched_at FROM publication_metadata WHERE pmid = :p"
+    fetched_at = await db_session.scalar(text(stale_time), {"p": "PMID:1"})
+
+    method, answer = INCOMPLETE[name]
+    complete = getattr(upstreams, method)
+    setattr(upstreams, method, lambda pmid: (answer if pmid == "1" else complete)(pmid))
+    counts = await _sync(db_session, force=True)
+
+    assert (counts.processed, counts.errors) == (1, 1)
+    assert await _row(db_session, 1) == before
+    if method != "_esummary":  # the full text itself was complete there
+        after = await db_session.scalar(text(stale_time), {"p": "PMID:1"})
+        assert after == fetched_at
+        assert "PMID:1" in (await plan_publication_sync(db_session)).fulltexts
+
+
+@pytest.mark.asyncio
+async def test_title_and_abstract_are_no_full_text(db_session, upstreams):
+    """PubTator has them for every paper, so the JATS fallback must still run."""
+    await _cite(db_session, 1)
+    upstreams._pubtator = _bioc(("TITLE", "Title 1"), ("ABSTRACT", "Abstract 1"))
+    answer = upstreams._answer
+    jats = (
+        "<article><body><sec sec-type='results'><p>From JATS.</p></sec></body>"
+        "</article>"
+    )
+    upstreams._answer = lambda url, pmid: (
+        _Response(jats) if url.endswith("fullTextXML") else answer(url, pmid)
+    )
+    upstreams.get = lambda url, *, params=None, timeout=None: upstreams._answer(
+        url, "1"
+    )
+    counts = await _sync(db_session)
+    assert (counts.processed, counts.full_text_fetched) == (1, 1)
+    texts = await db_session.scalars(
+        text("SELECT text FROM publication_fulltext ORDER BY seq")
+    )
+    assert list(texts) == ["Abstract 1", "From JATS."]
+
+
+@pytest.mark.asyncio
+async def test_new_publication_without_body_is_abstract_only(db_session, upstreams):
+    """The usual closed-access paper is complete and not fetched again."""
+    await _cite(db_session, 1)
+    upstreams._pubtator = _bioc(("TITLE", "Title 1"), ("ABSTRACT", "Abstract 1"))
+    upstreams._europepmc = _json({"resultList": {"result": [{"isOpenAccess": "N"}]}})
+    counts = await _sync(db_session)
+    assert (counts.processed, counts.errors, counts.license_skipped) == (1, 0, 0)
+    assert (await _row(db_session, 1)).coverage == "abstract_only"
+    assert (await plan_publication_sync(db_session)).pmids == []
+
+
+@pytest.mark.asyncio
+async def test_incomplete_answers_do_not_stop_the_sync(db_session, upstreams):
+    """Only silence means an outage; gaps must not starve later publications."""
+    gaps = sync._MAX_CONSECUTIVE_FAILURES + 1
+    await _cite(db_session, *range(1, gaps + 2))
+    complete = upstreams._efetch
+    upstreams._efetch = lambda pmid: (
+        complete(pmid)
+        if int(pmid) > gaps
+        else _Response("<PubmedArticleSet></PubmedArticleSet>")
+    )
+    counts = await _sync(db_session)
+    assert (counts.processed, counts.errors) == (1, gaps)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "record",
+    [
+        ["not", "an", "object"],
+        {"title": "T", "authors": ["A B"]},
+        {"title": 5},
+        {"title": "T", "pubdate": 2020},
+        {"title": "NUL \x00 byte"},
+    ],
+)
+async def test_malformed_record_fails_only_itself(db_session, upstreams, record):
+    """The exception used to end the whole run, in the scripts too."""
+    upstreams.records["1"] = record
+    await _cite(db_session, 1, 2)
+    counts = await _sync(db_session)
+    assert (counts.processed, counts.errors) == (1, 1)
+    assert await _row(db_session, 1) is None
+    assert (await _row(db_session, 2)).title == "Title 2"
+
+
+@pytest.mark.asyncio
+async def test_undecodable_answer_fails_only_itself(db_session, upstreams):
+    """A body that is not UTF-8 raises UnicodeDecodeError, not a JSON error."""
+    real = upstreams._esummary
+
+    class Undecodable(_Response):
+        async def json(self):
+            return json.loads(b'"\xff"')
+
+    upstreams._esummary = lambda pmid: Undecodable("") if pmid == "1" else real(pmid)
+    await _cite(db_session, 1, 2)
+    counts = await _sync(db_session)
+    assert (counts.processed, counts.errors) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_sparse_citation_keeps_the_stored_fields(db_session, upstreams):
+    """A record with only a title does not blank authors, year and DOI."""
+    await _cite(db_session, 1)
+    before = await get_publication_metadata("1", db_session)
+    upstreams.records["1"] = {"title": "Corrected title", "articleids": None}
+    after = await get_publication_metadata("1", db_session, force=True)
+    assert after["title"] == "Corrected title"
+    for field in ("authors", "journal", "year", "doi"):
+        assert before[field] and after[field] == before[field]
+
+
 @pytest.mark.asyncio
 async def test_sync_stops_calling_an_upstream_that_is_down(db_session, upstreams):
     """A dead upstream is not asked for every single publication."""
@@ -446,6 +618,24 @@ async def test_metadata_misses_are_rate_limited(async_client, upstreams):
     ]
     assert codes[:5] == [404] * 5
     assert 429 in codes[5:]
+
+
+@pytest.mark.asyncio
+async def test_stored_citation_of_a_draft_is_not_public(
+    async_client, curator_headers, db_session, upstreams
+):
+    """The stored row used to be served before the check, revealing the draft."""
+    await _cite(db_session, 5)
+    await _sync(db_session)
+    url = "/api/v2/publications/{}/metadata"
+    stored = await async_client.get(url.format(5))
+    unknown = await async_client.get(url.format(6))
+    assert (stored.status_code, unknown.status_code) == (404, 404)
+    assert stored.text.replace("PMID:5", "PMID:6") == unknown.text or (
+        stored.json()["detail"].replace("5", "6") == unknown.json()["detail"]
+    )
+    response = await async_client.get(url.format(5), headers=curator_headers)
+    assert response.json()["title"] == "Title 5"
 
 
 @pytest.mark.asyncio

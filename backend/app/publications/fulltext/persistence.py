@@ -20,7 +20,7 @@ from typing import Callable, Optional, Sequence
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.publications.fulltext.types import PassageRow
+from app.publications.fulltext.types import NON_BODY_SECTIONS, PassageRow
 
 
 def _normalize_pmid(pmid: str) -> str:
@@ -49,12 +49,15 @@ class StoredCoverage:
         coverage: Stored coverage tier, or ``None`` before the first fetch.
         license: Stored normalized license token, or ``None``.
         pmcid: Stored PMC accession, or ``None``.
+        body_chars: Characters in the stored passages beyond title and
+            abstract; 0 when no body is stored.
     """
 
     abstract: Optional[str]
     coverage: Optional[str]
     license: Optional[str]
     pmcid: Optional[str]
+    body_chars: int = 0
 
 
 async def fetch_stored_coverage(
@@ -72,10 +75,13 @@ async def fetch_stored_coverage(
     row = (
         await db.execute(
             text(
-                "SELECT abstract, coverage, license, pmcid "
-                "FROM publication_metadata WHERE pmid = :pmid"
+                "SELECT abstract, coverage, license, pmcid, "
+                "  (SELECT COALESCE(SUM(char_count), 0) "
+                "   FROM publication_fulltext f WHERE f.pmid = m.pmid "
+                "   AND f.section <> ALL(:non_body)) AS body_chars "
+                "FROM publication_metadata m WHERE pmid = :pmid"
             ),
-            {"pmid": _normalize_pmid(pmid)},
+            {"pmid": _normalize_pmid(pmid), "non_body": list(NON_BODY_SECTIONS)},
         )
     ).first()
     if row is None:
@@ -85,6 +91,7 @@ async def fetch_stored_coverage(
         coverage=row.coverage,
         license=row.license,
         pmcid=row.pmcid,
+        body_chars=int(row.body_chars),
     )
 
 

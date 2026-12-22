@@ -108,7 +108,7 @@ def parse_efetch_xml(xml: Union[bytes, str]) -> dict[str, AbstractResult]:
     Returns:
         A mapping from normalized PMID (``"PMID:<digits>"``) to its
         :class:`~app.publications.fulltext.types.AbstractResult`. Articles
-        without a parseable ``MedlineCitation/PMID`` are skipped.
+        without a parseable PMID are skipped.
     """
     payload = xml.encode("utf-8") if isinstance(xml, str) else xml
     # NLM efetch documents reference named entities (e.g. ``&alpha;``, ``&deg;``)
@@ -125,8 +125,11 @@ def parse_efetch_xml(xml: Union[bytes, str]) -> dict[str, AbstractResult]:
         return {}
 
     results: dict[str, AbstractResult] = {}
-    for article in root.iterfind(".//PubmedArticle"):
-        pmid_text = article.findtext(".//MedlineCitation/PMID")
+    # Book chapters (GeneReviews) come as PubmedBookArticle.
+    for article in root.iter("PubmedArticle", "PubmedBookArticle"):
+        pmid_text = article.findtext("MedlineCitation/PMID") or article.findtext(
+            "BookDocument/PMID"
+        )
         if pmid_text is None or not pmid_text.strip():
             continue
         pmid = _normalize_pmid(pmid_text)

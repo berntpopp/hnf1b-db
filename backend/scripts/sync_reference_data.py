@@ -153,9 +153,10 @@ async def run_genes_sync(
 
     if dry_run:
         print("DRY RUN complete - no changes were made")
-    elif result.errors == 0:
+    elif result.imported or result.updated:
         # Genes are part of the global search index.
         await schedule_refresh_if_stale(max_age_seconds=0)
+    if not dry_run and result.errors == 0:
         print("Gene sync completed successfully!")
 
     return result.errors == 0

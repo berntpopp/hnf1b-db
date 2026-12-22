@@ -12,6 +12,19 @@ from .validators import _format_variant_for_vep, is_cnv_variant
 
 logger = logging.getLogger(__name__)
 
+#: Consequences that VEP reports without any transcript consequence.
+_WITHOUT_TRANSCRIPT = frozenset(
+    {
+        "intergenic_variant",
+        "regulatory_region_variant",
+        "regulatory_region_ablation",
+        "regulatory_region_amplification",
+        "TF_binding_site_variant",
+        "TFBS_ablation",
+        "TFBS_amplification",
+    }
+)
+
 
 async def _fetch_from_vep(variant_ids: List[str]) -> Dict[str, dict]:
     """Fetch annotations with ``POST /vep/homo_sapiens/region``.
@@ -21,8 +34,8 @@ async def _fetch_from_vep(variant_ids: List[str]) -> Dict[str, dict]:
     variants (``CHROM START END TYPE``) therefore go into separate requests.
 
     Returns:
-        The annotations by variant id. Variants that VEP does not know are
-        missing.
+        The annotations by variant id. Variants that VEP does not know, or for
+        which it sent an unusable result, are missing.
 
     Raises:
         VEPError: When Ensembl gives no answer or rejects the whole request.
@@ -81,40 +94,61 @@ def _parse_vep_response(
     parsed: Dict[str, dict] = {}
 
     for result in results:
-        variant_id = _match_variant_id(result, ids_by_upper)
-        if variant_id is None:
-            logger.warning(
-                "Could not match VEP result to a requested variant: %s",
-                result.get("input", "unknown"),
-            )
+        try:
+            row = _parse_vep_result(result, ids_by_upper)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            # One malformed item must not cost the rest of the batch.
+            logger.exception("Skipping malformed VEP result")
             continue
-
-        primary = _extract_primary_transcript(result) or {}
-        gnomad_af, gnomad_af_nfe = _extract_gnomad_frequencies(result)
-        parsed[variant_id] = {
-            "variant_id": variant_id,
-            "annotation": result,  # Full VEP response
-            "most_severe_consequence": result.get("most_severe_consequence"),
-            "impact": primary.get("impact"),
-            "gene_symbol": primary.get("gene_symbol"),
-            "gene_id": primary.get("gene_id"),
-            "transcript_id": primary.get("transcript_id"),
-            "cadd_score": primary.get("cadd_phred"),
-            "gnomad_af": gnomad_af,
-            "gnomad_af_nfe": gnomad_af_nfe,
-            "polyphen_prediction": primary.get("polyphen_prediction"),
-            "polyphen_score": primary.get("polyphen_score"),
-            "sift_prediction": primary.get("sift_prediction"),
-            "sift_score": primary.get("sift_score"),
-            "hgvsc": primary.get("hgvsc"),
-            "hgvsp": primary.get("hgvsp"),
-            "assembly": result.get("assembly_name", "GRCh38"),
-            "data_source": "Ensembl VEP",
-            "vep_version": "114",  # Current Ensembl release
-            "fetched_at": datetime.now(timezone.utc),
-        }
+        if row is not None:
+            parsed[row["variant_id"]] = row
 
     return parsed
+
+
+def _parse_vep_result(
+    result: Dict[str, Any], ids_by_upper: Dict[str, str]
+) -> Optional[dict]:
+    """Convert one VEP result, or return ``None`` when it cannot be used."""
+    variant_id = _match_variant_id(result, ids_by_upper)
+    if variant_id is None:
+        logger.warning(
+            "Could not match VEP result to a requested variant: %s",
+            result.get("input", "unknown"),
+        )
+        return None
+
+    primary = _extract_primary_transcript(result) or {}
+    consequence = result.get("most_severe_consequence")
+    if not consequence or (not primary and consequence not in _WITHOUT_TRANSCRIPT):
+        # VEP names a consequence for every variant that it knows. Storing the
+        # item would replace a good annotation, or hide the gap from later syncs.
+        logger.warning("VEP result for %s is incomplete, not stored", variant_id)
+        return None
+
+    gnomad_af, gnomad_af_nfe = _extract_gnomad_frequencies(result)
+    return {
+        "variant_id": variant_id,
+        "annotation": result,  # Full VEP response
+        "most_severe_consequence": consequence,
+        "impact": primary.get("impact"),
+        "gene_symbol": primary.get("gene_symbol"),
+        "gene_id": primary.get("gene_id"),
+        "transcript_id": primary.get("transcript_id"),
+        "cadd_score": primary.get("cadd_phred"),
+        "gnomad_af": gnomad_af,
+        "gnomad_af_nfe": gnomad_af_nfe,
+        "polyphen_prediction": primary.get("polyphen_prediction"),
+        "polyphen_score": primary.get("polyphen_score"),
+        "sift_prediction": primary.get("sift_prediction"),
+        "sift_score": primary.get("sift_score"),
+        "hgvsc": primary.get("hgvsc"),
+        "hgvsp": primary.get("hgvsp"),
+        "assembly": result.get("assembly_name", "GRCh38"),
+        "data_source": "Ensembl VEP",
+        "vep_version": "114",  # Current Ensembl release
+        "fetched_at": datetime.now(timezone.utc),
+    }
 
 
 def _extract_primary_transcript(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:

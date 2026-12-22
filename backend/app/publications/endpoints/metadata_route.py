@@ -114,16 +114,16 @@ async def get_publication_metadata_endpoint(
             detail=f"Invalid PMID format: {exc}",
         ) from exc
 
-    stored = await get_stored_metadata(pmid, db)
+    # A stored row can belong to a draft, so it needs the same check as a miss.
+    # Both give the same answer, or the difference would reveal the draft.
+    visible = is_curator_or_admin(user) or await _is_cited_by_published_record(pmid, db)
+    stored = await get_stored_metadata(pmid, db) if visible else None
     if stored is not None and stored["title"] not in PLACEHOLDER_TITLES:
         return _to_response(stored)
 
-    # Everything below can call PubMed and add a row, so it is limited to
-    # publications that belong to this database.
+    # Everything below can call PubMed and add a row.
     await check_rate_limit(request)
-    if not is_curator_or_admin(user) and not await _is_cited_by_published_record(
-        pmid, db
-    ):
+    if not visible:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Publication {pmid} is not part of this database",

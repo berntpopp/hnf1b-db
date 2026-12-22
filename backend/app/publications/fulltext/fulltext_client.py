@@ -12,7 +12,6 @@ caller (``coverage.py``) maps them onto the canonical taxonomy.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Iterator
 
 import aiohttp
@@ -139,7 +138,7 @@ def _bioc_ids(doc: dict) -> tuple[str, str | None]:
     return bare, (pmcid or None)
 
 
-def parse_europepmc_core(data: dict) -> tuple[bool, str | None]:
+def parse_europepmc_core(data: dict) -> tuple[bool, str | None] | None:
     """Parse an EuropePMC search ``core`` result into OA + raw license.
 
     Args:
@@ -150,11 +149,13 @@ def parse_europepmc_core(data: dict) -> tuple[bool, str | None]:
         A ``(is_open_access, raw_license)`` tuple. ``is_open_access`` is
         ``True`` only when the record's ``isOpenAccess`` equals ``"Y"``.
         ``raw_license`` is the upstream string verbatim (e.g. ``"cc by"``) or
-        ``None``. An empty result list yields ``(False, None)``.
+        ``None``. The whole result is ``None`` when there is no record or the
+        record does not say whether it is open access: that is a gap in the
+        answer, not a statement about the rights.
     """
     results = data.get("resultList", {}).get("result", [])
-    if not results:
-        return (False, None)
+    if not results or results[0].get("isOpenAccess") not in ("Y", "N"):
+        return None
     result = results[0]
     is_open_access = result.get("isOpenAccess") == "Y"
     raw_license = result.get("license")
@@ -326,7 +327,7 @@ async def _read_json(resp, service: str) -> dict:
     """
     try:
         data = await resp.json()
-    except (aiohttp.ContentTypeError, json.JSONDecodeError) as exc:
+    except (aiohttp.ContentTypeError, ValueError) as exc:
         raise UpstreamFetchError(f"{service} did not return JSON") from exc
     if not isinstance(data, dict):
         raise UpstreamFetchError(f"{service} returned an unexpected JSON shape")
@@ -365,7 +366,8 @@ async def resolve_pmcids(
         A merged mapping from bare PMID to PMCID (or ``None`` when unresolved).
 
     Raises:
-        UpstreamFetchError: When the converter does not answer the request.
+        UpstreamFetchError: When the converter does not answer the request or
+            leaves out an id.
     """
     ids = [str(pmid) for pmid in pmids]
     out: dict[str, str | None] = {}
@@ -381,7 +383,15 @@ async def resolve_pmcids(
             if resp.status != 200:
                 raise UpstreamFetchError(f"idconv returned HTTP {resp.status}")
             data = await _read_json(resp, "idconv")
-        out.update(parse_idconv(data))
+        try:
+            resolved = parse_idconv(data)
+        except (TypeError, AttributeError) as exc:
+            raise UpstreamFetchError("idconv returned unreadable records") from exc
+        # The converter answers every id, with an error record if it is not in
+        # PMC. A missing record is therefore not a "no PMCID" answer.
+        if missing := set(batch) - resolved.keys():
+            raise UpstreamFetchError(f"idconv left out {len(missing)} ids")
+        out.update(resolved)
     return out
 
 
@@ -419,7 +429,7 @@ async def fetch_bioc(
         raise UpstreamFetchError("PubTator3 returned no document list")
     try:
         result = parse_bioc(data)
-    except (KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError, AttributeError):
         return None
     if not result.sections:
         return None
@@ -432,7 +442,7 @@ async def fetch_europepmc_core(
     session,
     base_url: str,
     timeout: float = 30.0,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, str | None] | None:
     """Fetch the EuropePMC ``core`` record for a PMID and parse OA + license.
 
     Args:
@@ -442,8 +452,8 @@ async def fetch_europepmc_core(
         timeout: Request timeout in seconds.
 
     Returns:
-        A ``(is_open_access, raw_license)`` tuple; ``(False, None)`` when
-        EuropePMC has no record for the PMID.
+        A ``(is_open_access, raw_license)`` tuple; ``None`` when EuropePMC has
+        no usable record for the PMID.
 
     Raises:
         UpstreamFetchError: When EuropePMC does not answer the search.
@@ -459,9 +469,10 @@ async def fetch_europepmc_core(
         if resp.status != 200:
             raise UpstreamFetchError(f"EuropePMC search returned HTTP {resp.status}")
         data = await _read_json(resp, "EuropePMC search")
-    if "resultList" not in data:
-        raise UpstreamFetchError("EuropePMC search returned no result list")
-    return parse_europepmc_core(data)
+    try:
+        return parse_europepmc_core({"resultList": data["resultList"]})
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise UpstreamFetchError("EuropePMC search returned no result list") from exc
 
 
 async def fetch_jats(

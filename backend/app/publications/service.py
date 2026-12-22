@@ -280,7 +280,7 @@ async def _fetch_from_pubmed(
             data = await response.json()
     except asyncio.TimeoutError as exc:
         raise PubMedTimeoutError(f"Timeout fetching {pmid}") from exc
-    except (aiohttp.ClientError, json.JSONDecodeError) as exc:
+    except (aiohttp.ClientError, ValueError) as exc:
         # The exception text can contain the request URL with the API key.
         raise PubMedAPIError(f"PubMed request failed: {type(exc).__name__}") from exc
     finally:
@@ -310,12 +310,21 @@ def _parse_esummary(pmid: str, data: Any) -> dict:
         raise PubMedAPIError("PubMed returned no result block")
 
     record = result.get(pmid.replace("PMID:", ""))
+    if not isinstance(record, dict):
+        raise PubMedAPIError(f"PubMed left {pmid} out of its answer")
     # Unknown PMIDs come back as a record that only holds an error message.
-    if not record or record.get("error"):
+    if record.get("error"):
         raise PubMedNotFoundError(f"PMID {pmid} not found in PubMed")
+    try:
+        return _parse_record(pmid, record)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise PubMedAPIError(f"PubMed sent an unreadable record for {pmid}") from exc
 
+
+def _parse_record(pmid: str, record: dict) -> dict:
+    """Turn one ``esummary`` record into citation metadata."""
     title = record.get("title") or record.get("booktitle")
-    if not title:
+    if not isinstance(title, str) or not title:
         raise PubMedAPIError(f"PubMed returned no title for {pmid}")
 
     doi = _extract_doi(record)
@@ -346,7 +355,7 @@ def _parse_esummary(pmid: str, data: Any) -> dict:
 
 def _extract_doi(pub_data: dict) -> Optional[str]:
     """Extract DOI from PubMed article IDs."""
-    for article_id in pub_data.get("articleids", []):
+    for article_id in pub_data.get("articleids") or []:
         if article_id.get("idtype") == "doi":
             return article_id.get("value")
     return None
@@ -358,7 +367,8 @@ async def _store_in_cache(
     """Insert or refresh the citation columns of one publication.
 
     An existing row keeps its abstract, coverage, licence, passages and curated
-    specialty, because esummary does not deliver any of them.
+    specialty, because esummary does not deliver any of them. It also keeps
+    each citation field that the new record leaves empty.
 
     Args:
         metadata: Publication metadata dict
@@ -366,7 +376,7 @@ async def _store_in_cache(
         fetched_by: User or system identifier
     """
     query = text("""
-        INSERT INTO publication_metadata (
+        INSERT INTO publication_metadata AS m (
             pmid, title, authors, journal, year, doi,
             data_source, fetched_by, fetched_at, api_version
         )
@@ -376,10 +386,10 @@ async def _store_in_cache(
         )
         ON CONFLICT (pmid) DO UPDATE SET
             title = EXCLUDED.title,
-            authors = EXCLUDED.authors,
-            journal = EXCLUDED.journal,
-            year = EXCLUDED.year,
-            doi = EXCLUDED.doi,
+            authors = COALESCE(NULLIF(EXCLUDED.authors, '[]'), m.authors),
+            journal = COALESCE(NULLIF(EXCLUDED.journal, ''), m.journal),
+            year = COALESCE(EXCLUDED.year, m.year),
+            doi = COALESCE(EXCLUDED.doi, m.doi),
             fetched_at = EXCLUDED.fetched_at,
             fetched_by = EXCLUDED.fetched_by,
             api_version = EXCLUDED.api_version
