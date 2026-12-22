@@ -15,8 +15,8 @@ read_env_value() {
     value="$(sed -n "s/^[[:space:]]*\\(export[[:space:]]\\{1,\\}\\)\\{0,1\\}${key}=//p" "$file" | tail -n 1)"
     value="${value%$'\r'}"
     case "$value" in
-        \"*\") value="${value#\"}"; value="${value%\"}" ;;
-        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+        \"*\"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*\'*) value="${value#\'}"; value="${value%%\'*}" ;;
         *)
             value="${value%%[[:space:]]#*}"
             value="${value%"${value##*[![:space:]]}"}"

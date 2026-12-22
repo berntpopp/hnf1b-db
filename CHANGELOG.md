@@ -60,7 +60,7 @@ Fixes from a full audit of the backend, frontend, MCP server and deployment file
 
 - Rate limits use the real client address and accept forwarded headers from trusted proxies only.
 - Account lockout no longer reveals a correct password or ends the owner's sessions. A password change ends all other sessions.
-- Audit events, failed logins included, reach the log. Emails are masked; tokens and row contents of database errors are hidden.
+- Audit events, failed logins included, reach the log. Emails are masked; tokens and row contents of database errors are hidden, also in the logs of the production web server.
 - Variant searches are logged; the client address is included for signed-in users only.
 - Password reset, invite and verification tokens are returned by the API in `development` only, no longer in `staging`.
 - Security headers on every response of the web server; frontend dependencies without known production vulnerabilities.

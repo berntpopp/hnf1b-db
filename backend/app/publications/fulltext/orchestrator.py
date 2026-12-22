@@ -208,7 +208,14 @@ def build_fetchers(
         if not sections:
             # Fallback: JATS via EuropePMC when PubTator had no body but the
             # record is open access and we can resolve a PMCID.
-            pmcid = pmcid or await _resolve_one_pmcid(pmid)
+            try:
+                pmcid = pmcid or await _resolve_one_pmcid(pmid)
+            except Exception as exc:  # noqa: BLE001 - see below
+                # Without open access the id is only metadata, and its absence
+                # must not hide that a stored body is no longer permitted.
+                if is_oa or rights is None:
+                    raise
+                logger.warning("no PMCID for PMID:%s: %s", pmid, _describe(exc))
             if pmcid and is_oa:
                 jats_id = pmcid
                 sections = await _call_upstream(

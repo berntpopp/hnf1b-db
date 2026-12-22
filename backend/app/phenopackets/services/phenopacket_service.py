@@ -225,19 +225,24 @@ class PhenopacketService:
             ServiceValidationError: The document cannot be persisted.
         """
         try:
-            return await self._prepare(document, expected_id)
+            sanitized = self._check_document(document, expected_id)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             # The checks assume the general shape of a phenopacket, so a string
             # where they expect a list raises. That is the client's error.
-            logger.warning("Document could not be checked: %r", exc)
+            logger.warning("Document could not be checked", exc_info=True)
             raise ServiceValidationError(
                 ["Validation error: the document structure is not supported"]
             ) from exc
+        # Reference-data checks that need the database (spec §4.5).
+        domain_errors = await DomainValidator(self._repo.session).validate(sanitized)
+        if domain_errors:
+            raise ServiceValidationError(domain_errors)
+        return sanitized
 
-    async def _prepare(
+    def _check_document(
         self, document: Dict[str, Any], expected_id: Optional[str]
     ) -> Dict[str, Any]:
-        """Run the checks of :meth:`prepare`."""
+        """Run the checks of :meth:`prepare` that need no database."""
         sanitized = self._sanitizer.sanitize_phenopacket(document)
         errors = storage_errors(sanitized)
         if errors:
@@ -259,10 +264,6 @@ class PhenopacketService:
             raise ServiceValidationError(
                 [f"id: must match the record being updated ({expected_id})"]
             )
-        # Reference-data checks that need the database (spec §4.5).
-        domain_errors = await DomainValidator(self._repo.session).validate(sanitized)
-        if domain_errors:
-            raise ServiceValidationError(domain_errors)
         return sanitized
 
     async def create(

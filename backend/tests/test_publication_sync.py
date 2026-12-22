@@ -380,6 +380,43 @@ async def test_title_and_abstract_are_no_full_text(db_session, upstreams):
 
 
 @pytest.mark.asyncio
+async def test_withdrawn_rights_apply_although_the_pmcid_lookup_fails(
+    db_session, upstreams
+):
+    """The stored body has to go as soon as Europe PMC no longer permits it."""
+    await _cite(db_session, 1)
+    await _sync(db_session)
+    assert (await _row(db_session, 1)).coverage == "full_text"
+    await db_session.execute(
+        text(
+            "UPDATE publication_metadata SET "
+            "fulltext_fetched_at = now() - interval '1 year'"
+        )
+    )
+    await db_session.commit()
+
+    upstreams._pubtator = _json(
+        {
+            "PubTator3": [
+                {
+                    "pmid": 1,
+                    "passages": [
+                        {"infons": {"section_type": "ABSTRACT"}, "text": "Abstract 1"}
+                    ],
+                }
+            ]
+        }
+    )
+    upstreams._europepmc = _json({"resultList": {"result": [{"isOpenAccess": "N"}]}})
+    upstreams.down = {"idconv"}
+    await _sync(db_session, force=True)
+
+    assert (await _row(db_session, 1)).coverage == "abstract_only"
+    texts = await db_session.scalars(text("SELECT text FROM publication_fulltext"))
+    assert list(texts) == ["Abstract 1"]
+
+
+@pytest.mark.asyncio
 async def test_new_publication_without_body_is_abstract_only(db_session, upstreams):
     """The usual closed-access paper is complete and not fetched again."""
     await _cite(db_session, 1)

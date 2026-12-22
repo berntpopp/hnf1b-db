@@ -8,13 +8,23 @@ const config = readFileSync(path.resolve(process.cwd(), 'nginx/nginx.prod.conf')
 );
 
 describe('nginx.prod.conf', () => {
+  it('keeps credentials in links out of its logs', () => {
+    expect(config).toMatch(/log_format main[^;]*\$logged_request/);
+    expect(config).not.toMatch(/log_format main[^;]*"\$request"/);
+    expect(config).toContain('Referrer-Policy "strict-origin"');
+    expect(config).toMatch(/location ~ \^\/api\/v2\/auth\/[^{]*\{\s*error_log \/dev\/null/);
+  });
+
   // One add_header in a location silently drops all security headers there.
   it('adds response headers in the server block only', () => {
     const locations = [...config.matchAll(/location\s+([^{]+?)\s*\{([^}]*)\}/g)];
     expect(locations.length).toBeGreaterThan(3);
     const withHeaders = locations.filter(([, , body]) => body.includes('add_header'));
     // The proxied API opts out on purpose: the backend sends its own headers.
-    expect(withHeaders.map(([, name]) => name)).toEqual(['/api/']);
+    expect(withHeaders.map(([, name]) => name)).toEqual([
+      '/api/',
+      expect.stringContaining('/api/v2/auth/'),
+    ]);
   });
 
   it('allows what the app needs under the CSP', () => {

@@ -276,3 +276,31 @@ async def test_hgvs_patterns_agree_between_python_and_postgres(regex_match):
             assert await regex_match(value, pattern) == bool(
                 re.search(pattern, value)
             ), (name, value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["expression", "text only"])
+@pytest.mark.parametrize(
+    ("notation", "expected"),
+    [
+        ("c.1_1674del", "CNV"),
+        ("c.-22_*40del", "CNV"),
+        ("c.1_1674dup", "CNV"),
+        ("c.(?_-1)_(*1_?)del", "CNV"),
+        ("c.99999999999999999999del", "Non-truncating"),
+    ],
+)
+async def test_whole_gene_events_do_not_depend_on_the_document_shape(
+    db_session, notation, expected, shape
+):
+    """The typed ledger can state the notation as VRS text only."""
+    full = f"NM_000458.4:{notation}"
+    document = typed_variant(full) if shape == "text only" else variant(f"{notation}|")
+    assert (await _classify(db_session, document))[0] == expected
+
+
+def test_whole_gene_consequence_is_a_copy_number_change():
+    """A lost gene also lacks its start codon, but that is not the finding."""
+    for notation in ("c.1_1674del", "c.(?_-1)_(*1_?)del"):
+        consequence = compute_molecular_consequence(notation, None)
+        assert consequence == "Copy Number Loss"

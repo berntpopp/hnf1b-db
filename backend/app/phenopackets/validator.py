@@ -114,13 +114,14 @@ class PhenopacketValidator:
 
         # Validate schema
         errors = self.schema_validator.validate(phenopacket)
-
-        # Add variant format validation
-        variant_errors = self.variant_validator.validate_variants_in_phenopacket(
-            phenopacket
-        )
-        errors.extend(variant_errors)
-
+        try:
+            errors.extend(
+                self.variant_validator.validate_variants_in_phenopacket(phenopacket)
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # The variant check relies on the shape that the schema describes.
+            if not errors:
+                raise
         return errors
 
     def is_valid(self, phenopacket: Dict[str, Any]) -> bool:

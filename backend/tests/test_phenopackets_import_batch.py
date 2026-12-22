@@ -11,6 +11,7 @@ import app.database as app_database
 from app.models.user import User
 from app.phenopackets.models import Phenopacket
 from app.phenopackets.services import batch_import_service
+from app.phenopackets.services.phenopacket_service import DomainValidator
 from tests.test_curation_observation_api import _curation_document
 
 
@@ -388,3 +389,23 @@ async def test_malformed_document_is_a_client_error(
         headers=curator_headers,
     )
     assert response.status_code == 400, response.text
+    assert "interpretations" in response.text
+
+
+@pytest.mark.asyncio
+async def test_fault_in_the_reference_checks_is_not_blamed_on_the_client(
+    async_client, curator_headers, monkeypatch
+):
+    """Broken reference data must surface as a server error."""
+
+    async def broken(self, document):
+        raise KeyError("snapshot")
+
+    monkeypatch.setattr(DomainValidator, "validate", broken)
+    # The test client re-raises what the server turns into a 500.
+    with pytest.raises(KeyError):
+        await async_client.post(
+            "/api/v2/phenopackets/",
+            json={"phenopacket": _valid_phenopacket("FAULT-1", "S-1")},
+            headers=curator_headers,
+        )

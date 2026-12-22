@@ -28,7 +28,7 @@ HGVS_C_CROSSES_EXON_BOUNDARY = (
 )
 # Both ends intronic: (exonic base, sign, exonic base, sign). Whether an exon lies in
 # between needs arithmetic, see spans_exon().
-HGVS_C_INTRONIC_RANGE = r"^c\.(\d+)([+-])[\d?]+_(\d+)([+-])[\d?]+"
+HGVS_C_INTRONIC_RANGE = r"^c\.(\d{1,9})([+-])[\d?]+_(\d{1,9})([+-])[\d?]+"
 HGVS_C_INTRONIC = r"\d[+-]\d"
 HGVS_C_5_PRIME_UTR = r"^c\.-\d"
 HGVS_C_3_PRIME_UTR = r"^c\.\*"
@@ -37,6 +37,13 @@ HGVS_C_3_PRIME_UTR = r"^c\.\*"
 HGVS_C_START_LOST = (
     r"^c\.([123][ACGT]>"
     r"|([123](_\*?\d+([+-][\d?]+)?)?|-\d+([+-][\d?]+)?_\*?\d+([+-][\d?]+)?)(del|inv))"
+)
+# Coding sequence of NM_000458.4: 557 codons and the stop codon.
+CDS_LENGTH_BP = 1674
+# The whole coding sequence is lost or doubled, also in the form used for unknown
+# breakpoints, ``c.(?_-1)_(*1_?)del``. The event is the sixth group.
+HGVS_C_WHOLE_CDS = (
+    r"^c\.(\?_)?(1|-\d+([+-][\d?]+)?)_" + rf"({CDS_LENGTH_BP}|\*\d+)(_\?)?(del|dup)$"
 )
 HGVS_C_STOP_LOST = r"^c\.\d+_\*\d+(del|inv)"
 
@@ -211,6 +218,10 @@ def compute_molecular_consequence(
             return "In-frame Insertion"
 
     if c_notation:
+        whole_gene = re.search(HGVS_C_WHOLE_CDS, c_notation)
+        if whole_gene:
+            is_loss = whole_gene[6] == "del"
+            return "Copy Number Loss" if is_loss else "Copy Number Gain"
         splice = _splice_consequence(c_notation)
         if splice:
             return splice

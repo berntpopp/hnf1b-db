@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from app.phenopackets.molecular_consequence import (
+    CDS_LENGTH_BP,
     HGVS_C_3_PRIME_UTR,
     HGVS_C_5_PRIME_UTR,
     HGVS_C_CROSSES_EXON_BOUNDARY,
@@ -22,6 +23,7 @@ from app.phenopackets.molecular_consequence import (
     HGVS_C_SPLICE_DONOR,
     HGVS_C_START_LOST,
     HGVS_C_STOP_LOST,
+    HGVS_C_WHOLE_CDS,
     HGVS_P_FRAMESHIFT,
     HGVS_P_IN_FRAME_INDEL,
     HGVS_P_MISSENSE,
@@ -38,8 +40,6 @@ from .protein_domain import get_vcf_id_extraction_sql
 # are intragenic. HNF1B spans ~59 kb.
 CNV_MIN_LENGTH_BP = 50_000
 
-# Coding sequence of NM_000458.4: 557 codons and the stop codon.
-CDS_LENGTH_BP = 1674
 # An in-frame deletion of more than 10% of the 557 residues counts as truncating. This
 # is the size at which the ClinGen SVI rules (Abou Tayoun et al. 2018, PMID 30192042)
 # still give an in-frame exon loss PVS1_Strong. It covers every in-frame loss of whole
@@ -81,8 +81,17 @@ _BARE_P = "p\\.\\S*"
 _BREAKPOINT_NOTATION = "[0-9XY]+:[0-9]{4,}-[0-9]{4,}[:]D[EU][LP]$"
 
 
-# Deletion or duplication of the whole coding sequence, in c. notation.
-_WHOLE_CDS = f"^c\\.(1|-\\d+([+-][\\d?]+)?)_({CDS_LENGTH_BP}|\\*\\d+)(del|dup)$"
+def _reported_c_sql(vd: str) -> str:
+    """Return the bare c. notation of a descriptor, without parentheses.
+
+    A descriptor from the typed curation ledger can lack expressions; its reported
+    notation is the VRS text definition.
+    """
+    definition = f"{vd}#>>'{{variation,text,definition}}'"
+    return (
+        f"translate(COALESCE({_expression_sql(vd, 'hgvs.c', _BARE_C)}, "
+        f"substring({definition} FROM '{_BARE_C}')), '()', '')"
+    )
 
 
 def _whole_cds_sql(hgvs_c: str) -> str:
@@ -91,7 +100,7 @@ def _whole_cds_sql(hgvs_c: str) -> str:
     Such a range runs from exon 1 to exon 9, so it is the whole-gene copy-number
     variant that breakpoints would describe as at least 57 kb.
     """
-    return f"upper((regexp_match({hgvs_c}, '{_WHOLE_CDS}'))[4])"
+    return f"upper((regexp_match({hgvs_c}, '{HGVS_C_WHOLE_CDS}'))[6])"
 
 
 def structural_length_sql(vd: str) -> str:
@@ -126,7 +135,7 @@ def structural_length_sql(vd: str) -> str:
                 ) breakpoints
             ),
             (substring({vd}->>'label' FROM '^([0-9]+[.]?[0-9]*) ?Mb')::numeric * 1000000)::bigint,
-            CASE WHEN {_whole_cds_sql(_expression_sql(vd, "hgvs.c", _BARE_C))} IS NOT NULL
+            CASE WHEN {_whole_cds_sql(_reported_c_sql(vd))} IS NOT NULL
                 THEN {HNF1B_CDS_END - HNF1B_CDS_START + 1} END
         )"""
 
@@ -152,12 +161,11 @@ def variant_facts_sql(vd: str) -> str:
         SQL to place in a FROM list; the caller supplies the alias.
     """
     symbolic = "[:-]<?(DEL|DUP)>?$"
-    c_indel = "^c\\.(\\d+)(_(\\d+))?(delins|del|dup|ins)([ACGT]*)$"
+    # Nine digits at most: a mistyped position must not overflow the arithmetic.
+    c_indel = "^c\\.(\\d{1,9})(_(\\d{1,9}))?(delins|del|dup|ins)([ACGT]*)$"
     # The end may lie in the 3'UTR (``c.1207_*50del``): the CDS is lost to its end.
-    c_deleted = "^c\\.(\\d+)_(\\*\\d+|(\\d+))del"
-    p_deleted = "^p\\.[A-Za-z]{1,3}(\\d+)_[A-Za-z*]{1,3}(\\d+)del"
-    # A descriptor from the typed curation ledger has no expressions; its reported
-    # notation is the VRS text definition.
+    c_deleted = "^c\\.(\\d{1,9})_(\\*\\d+|(\\d{1,9}))del"
+    p_deleted = "^p\\.[A-Za-z]{1,3}(\\d{1,9})_[A-Za-z*]{1,3}(\\d{1,9})del"
     text_definition = f"{vd}#>>'{{variation,text,definition}}'"
     return f"""LATERAL (
         SELECT
@@ -212,7 +220,7 @@ def variant_facts_sql(vd: str) -> str:
                 FROM (
                     SELECT
                         {vd}->>'id' AS descriptor_id,
-                        translate(COALESCE({_expression_sql(vd, "hgvs.c", _BARE_C)}, substring({text_definition} FROM '{_BARE_C}')), '()', '') AS hgvs_c,
+                        {_reported_c_sql(vd)} AS hgvs_c,
                         translate(COALESCE({_expression_sql(vd, "hgvs.p", _BARE_P)}, substring({text_definition} FROM '{_BARE_P}')), '()', '') AS hgvs_p,
                         {get_vcf_id_extraction_sql(vd)} AS vcf_id,
                         {_expression_sql(vd, "ga4gh", _BREAKPOINT_NOTATION)} AS breakpoint_notation,
@@ -319,9 +327,9 @@ VARIANT_TYPE_CASE = f"""
                     THEN 'Deletion'
                 ELSE 'Duplication'
             END
-        WHEN {_whole_cds_sql(_expression_sql("vd", "hgvs.c", _BARE_C))} = 'DEL'
+        WHEN {_whole_cds_sql(_reported_c_sql("vd"))} = 'DEL'
             THEN 'Copy Number Loss'
-        WHEN {_whole_cds_sql(_expression_sql("vd", "hgvs.c", _BARE_C))} = 'DUP'
+        WHEN {_whole_cds_sql(_reported_c_sql("vd"))} = 'DUP'
             THEN 'Copy Number Gain'
         -- Small variants: detect type from c. notation
         WHEN vd->'structuralType'->>'label' IS NULL THEN
