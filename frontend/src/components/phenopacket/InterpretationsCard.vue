@@ -204,6 +204,7 @@ import {
   TYPOGRAPHY,
   COLORS,
   CHIP_SIZES,
+  getAcmgClass,
   getInterpretationStatusColor,
   getInterpretationStatusLabel,
 } from '@/utils/cardStyles';
@@ -264,7 +265,7 @@ export default {
 
     getInterpretationStatus(interpretation) {
       const gi = interpretation.diagnosis?.genomicInterpretations?.[0];
-      return gi?.interpretationStatus || 'UNKNOWN';
+      return getAcmgClass(gi);
     },
 
     getVariantId(interpretation) {

@@ -17,3 +17,28 @@ describe('InterpretationsCard consequence from a c. notation', () => {
     expect(methods.getMolecularConsequenceFromDescriptor.call(methods, descriptor)).toBe(expected);
   });
 });
+
+describe('InterpretationsCard classification', () => {
+  it.each([
+    // [acmgPathogenicityClassification, interpretationStatus, shown]
+    ['LIKELY_PATHOGENIC', 'CAUSATIVE', 'Likely Path.'],
+    ['BENIGN', 'PATHOGENIC', 'Benign'],
+    ['NOT_PROVIDED', 'PATHOGENIC', 'Pathogenic'],
+    [undefined, 'UNCERTAIN_SIGNIFICANCE', 'VUS'],
+    ['NOT_PROVIDED', 'CAUSATIVE', 'Not provided'],
+    [undefined, 'UNKNOWN_STATUS', 'Not provided'],
+    [undefined, undefined, 'Not provided'],
+  ])('%s with status %s is shown as %s', (acmg, status, expected) => {
+    const interpretation = {
+      diagnosis: {
+        genomicInterpretations: [
+          {
+            interpretationStatus: status,
+            variantInterpretation: { acmgPathogenicityClassification: acmg },
+          },
+        ],
+      },
+    };
+    expect(methods.getStatusLabel(methods.getInterpretationStatus(interpretation))).toBe(expected);
+  });
+});
