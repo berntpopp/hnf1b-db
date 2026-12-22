@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { reactive } from 'vue';
+import * as components from 'vuetify/components';
 
 const mockRoute = reactive({ query: {}, path: '/aggregations' });
 const mockRouter = {
@@ -52,7 +53,7 @@ let mounted = [];
 async function mountDashboard(query = {}) {
   mockRoute.query = query;
   const wrapper = mount(AggregationsDashboard, {
-    global: { stubs },
+    global: { components, stubs },
   });
   mounted.push(wrapper);
   await flushPromises();
