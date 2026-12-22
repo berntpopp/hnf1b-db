@@ -9,12 +9,14 @@ router = APIRouter(tags=["variant-validation"])
 # Common HNF1B variants used to seed the autocomplete suggestion list.
 _COMMON_VARIANTS = [
     "NM_000458.4:c.544+1G>A",
-    "NM_000458.4:c.544G>T",
-    "NM_000458.4:c.1234A>T",
-    "NM_000458.4:c.721C>T",
+    "NM_000458.4:c.443C>T",
+    "NM_000458.4:c.494G>A",
+    "NM_000458.4:c.541C>T",
+    "NM_000458.4:c.544C>T",
+    "NM_000458.4:c.826C>T",
     "17:36459258-37832869:DEL",
     "17:36459258-37832869:DUP",
-    "chr17:g.36459258A>G",
+    "NC_000017.11:g.37739439C>T",
 ]
 
 
@@ -51,8 +53,8 @@ This endpoint provides:
                                 "query": "NM_000458",
                                 "suggestions": [
                                     "NM_000458.4:c.544+1G>A",
-                                    "NM_000458.4:c.544G>T",
-                                    "NM_000458.4:c.1234A>T",
+                                    "NM_000458.4:c.443C>T",
+                                    "NM_000458.4:c.494G>A",
                                 ],
                             },
                         },
@@ -79,7 +81,7 @@ async def suggest_notation(partial_notation: str):
         if "c." in partial_lower:
             suggestions.append("Format: NM_000458.4:c.123A>G")
         elif "p." in partial_lower:
-            suggestions.append("Format: NP_000449.3:p.Arg181*")
+            suggestions.append("Format: NP_000449.1:p.Arg181Ter")
         elif "del" in partial_lower:
             suggestions.append("Format: 17:start-end:DEL")
         elif "dup" in partial_lower:

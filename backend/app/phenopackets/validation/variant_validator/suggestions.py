@@ -23,7 +23,7 @@ COMMON_PATTERNS = [
     "NM_000458.4:c.1234A>T",
     "NM_000458.4:c.123del",
     "NM_000458.4:c.123_456dup",
-    "chr17:g.36459258A>G",
+    "NC_000017.11:g.37739439C>T",
     "17:36459258-37832869:DEL",
 ]
 
@@ -78,7 +78,8 @@ def get_notation_suggestions(invalid_notation: str) -> List[str]:
 
     if not suggestions:
         suggestions.append(
-            "Valid formats: NM_000458.4:c.123A>G, chr17:g.36459258A>G, 17:start-end:DEL"
+            "Valid formats: NM_000458.4:c.123A>G, NC_000017.11:g.37739439C>T, "
+            "17:start-end:DEL"
         )
 
     return suggestions

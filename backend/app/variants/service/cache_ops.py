@@ -10,47 +10,14 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Dict, List, Optional
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
-
-
-async def _get_cached_annotation(variant_id: str, db: AsyncSession) -> Optional[dict]:
-    """Check the database cache for a single variant annotation."""
-    query = text("""
-        SELECT
-            variant_id,
-            annotation,
-            most_severe_consequence,
-            impact,
-            gene_symbol,
-            gene_id,
-            transcript_id,
-            cadd_score,
-            gnomad_af,
-            gnomad_af_nfe,
-            polyphen_prediction,
-            polyphen_score,
-            sift_prediction,
-            sift_score,
-            hgvsc,
-            hgvsp,
-            assembly,
-            data_source,
-            vep_version,
-            fetched_at,
-            fetched_by
-        FROM variant_annotations
-        WHERE variant_id = :variant_id
-    """)
-    result = await db.execute(query, {"variant_id": variant_id})
-    row = result.fetchone()
-    if row:
-        return _row_to_dict(row)
-    return None
 
 
 async def _get_cached_annotations_batch(
@@ -90,6 +57,11 @@ async def _get_cached_annotations_batch(
     return {row.variant_id: _row_to_dict(row) for row in rows}
 
 
+def _to_float(value: Optional[Decimal]) -> Optional[float]:
+    """Convert a numeric column; 0 is a valid score and frequency."""
+    return None if value is None else float(value)
+
+
 def _row_to_dict(row) -> dict:
     """Convert a ``variant_annotations`` row to an annotation dict."""
     return {
@@ -100,13 +72,13 @@ def _row_to_dict(row) -> dict:
         "gene_symbol": row.gene_symbol,
         "gene_id": row.gene_id,
         "transcript_id": row.transcript_id,
-        "cadd_score": float(row.cadd_score) if row.cadd_score else None,
-        "gnomad_af": float(row.gnomad_af) if row.gnomad_af else None,
-        "gnomad_af_nfe": float(row.gnomad_af_nfe) if row.gnomad_af_nfe else None,
+        "cadd_score": _to_float(row.cadd_score),
+        "gnomad_af": _to_float(row.gnomad_af),
+        "gnomad_af_nfe": _to_float(row.gnomad_af_nfe),
         "polyphen_prediction": row.polyphen_prediction,
-        "polyphen_score": float(row.polyphen_score) if row.polyphen_score else None,
+        "polyphen_score": _to_float(row.polyphen_score),
         "sift_prediction": row.sift_prediction,
-        "sift_score": float(row.sift_score) if row.sift_score else None,
+        "sift_score": _to_float(row.sift_score),
         "hgvsc": row.hgvsc,
         "hgvsp": row.hgvsp,
         "assembly": row.assembly,
@@ -121,15 +93,15 @@ async def _store_annotations_batch(
     annotations: List[dict],
     db: AsyncSession,
     fetched_by: Optional[str] = "system",
-) -> None:
-    """Upsert variant annotations into the database cache.
+) -> List[str]:
+    """Upsert variant annotations and commit.
 
-    Uses ``INSERT ... ON CONFLICT (variant_id) DO UPDATE`` so repeated
-    fetches for the same variant refresh the cached row.
+    Each row is written in its own savepoint, so a row that the database
+    rejects does not affect the others.
+
+    Returns:
+        The ids of the stored variants.
     """
-    if not annotations:
-        return
-
     query = text("""
         INSERT INTO variant_annotations (
             variant_id, annotation, most_severe_consequence, impact,
@@ -166,36 +138,46 @@ async def _store_annotations_batch(
             fetched_at = EXCLUDED.fetched_at
     """)
 
+    stored: List[str] = []
     for ann in annotations:
         # DB column is TIMESTAMPTZ (migration a7f1c2d9e5b3) — tz-aware
         # UTC datetimes round-trip cleanly through asyncpg.
         fetched_at = ann.get("fetched_at", datetime.now(timezone.utc))
 
-        await db.execute(
-            query,
-            {
-                "variant_id": ann["variant_id"],
-                "annotation": json.dumps(ann["annotation"]),
-                "most_severe_consequence": ann.get("most_severe_consequence"),
-                "impact": ann.get("impact"),
-                "gene_symbol": ann.get("gene_symbol"),
-                "gene_id": ann.get("gene_id"),
-                "transcript_id": ann.get("transcript_id"),
-                "cadd_score": ann.get("cadd_score"),
-                "gnomad_af": ann.get("gnomad_af"),
-                "gnomad_af_nfe": ann.get("gnomad_af_nfe"),
-                "polyphen_prediction": ann.get("polyphen_prediction"),
-                "polyphen_score": ann.get("polyphen_score"),
-                "sift_prediction": ann.get("sift_prediction"),
-                "sift_score": ann.get("sift_score"),
-                "hgvsc": ann.get("hgvsc"),
-                "hgvsp": ann.get("hgvsp"),
-                "assembly": ann.get("assembly", "GRCh38"),
-                "data_source": ann.get("data_source", "Ensembl VEP"),
-                "vep_version": ann.get("vep_version", "114"),
-                "fetched_by": fetched_by,
-                "fetched_at": fetched_at,
-            },
-        )
+        try:
+            async with db.begin_nested():
+                await db.execute(
+                    query,
+                    {
+                        "variant_id": ann["variant_id"],
+                        "annotation": json.dumps(ann["annotation"]),
+                        "most_severe_consequence": ann.get("most_severe_consequence"),
+                        "impact": ann.get("impact"),
+                        "gene_symbol": ann.get("gene_symbol"),
+                        "gene_id": ann.get("gene_id"),
+                        "transcript_id": ann.get("transcript_id"),
+                        "cadd_score": ann.get("cadd_score"),
+                        "gnomad_af": ann.get("gnomad_af"),
+                        "gnomad_af_nfe": ann.get("gnomad_af_nfe"),
+                        "polyphen_prediction": ann.get("polyphen_prediction"),
+                        "polyphen_score": ann.get("polyphen_score"),
+                        "sift_prediction": ann.get("sift_prediction"),
+                        "sift_score": ann.get("sift_score"),
+                        "hgvsc": ann.get("hgvsc"),
+                        "hgvsp": ann.get("hgvsp"),
+                        "assembly": ann.get("assembly", "GRCh38"),
+                        "data_source": ann.get("data_source", "Ensembl VEP"),
+                        "vep_version": ann.get("vep_version", "114"),
+                        "fetched_by": fetched_by,
+                        "fetched_at": fetched_at,
+                    },
+                )
+        except DBAPIError as exc:
+            logger.error(
+                "Could not store annotation of %s: %s", ann["variant_id"], exc.orig
+            )
+        else:
+            stored.append(ann["variant_id"])
 
     await db.commit()
+    return stored

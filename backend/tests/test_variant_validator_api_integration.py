@@ -2,60 +2,26 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import status
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
+from app.variants.service import VEPAPIError
+from tests.ensembl_responses import recoder_response, vep_result
 
 
 @pytest.fixture
 def mock_vep_annotation_response():
-    """Mock VEP annotation API response."""
-    return {
-        "assembly_name": "GRCh38",
-        "seq_region_name": "17",
-        "start": 36459258,
-        "end": 36459258,
-        "allele_string": "A/G",
-        "strand": 1,
-        "id": "rs56116432",
-        "most_severe_consequence": "missense_variant",
-        "transcript_consequences": [
-            {
-                "gene_id": "ENSG00000108753",
-                "gene_symbol": "HNF1B",
-                "transcript_id": "ENST00000269305",
-                "consequence_terms": ["missense_variant"],
-                "impact": "MODERATE",
-                "hgvsc": "ENST00000269305:c.544G>A",
-                "hgvsp": "ENSP00000269305:p.Gly182Ser",
-                "cadd_phred": 25.3,
-            }
-        ],
-        "colocated_variants": [
-            {
-                "id": "rs56116432",
-                "gnomad_af": 0.0001,
-            }
-        ],
-    }
+    """Recorded VEP result of NM_000458.4:c.544+1G>A."""
+    return vep_result("splice_donor")
 
 
 @pytest.fixture
 def mock_vep_recoder_response():
-    """Mock VEP variant_recoder API response."""
-    return [
-        {
-            "input": "rs56116432",
-            "id": ["rs56116432"],
-            "hgvsg": ["NC_000017.11:g.36459258A>G"],
-            "hgvsc": ["ENST00000269305:c.544G>A", "NM_000458.4:c.544G>A"],
-            "hgvsp": ["ENSP00000269305:p.Gly182Ser"],
-            "spdi": {"NC_000017.11": {"36459257": {"A": {"G": {}}}}},
-            "vcf_string": "17:36459258-36459258:A:G",
-        }
-    ]
+    """Recorded Variant Recoder result of the same variant."""
+    return recoder_response("rs1568670479")
 
 
 class TestValidateEndpoint:
@@ -86,7 +52,14 @@ class TestValidateEndpoint:
             data = response.json()
             assert data["is_valid"] is True
             assert data["vep_annotation"] is not None
-            assert data["vep_annotation"]["id"] == "rs56116432"
+            assert data["vep_annotation"]["id"] == "17-37739439-C-T"
+            assert data["standardized_formats"] == {
+                "hgvs_c": "ENST00000617811.5:c.544+1G>A",
+                "hgvs_p": None,
+                "consequence": "splice_donor_variant",
+                "gene": "HNF1B",
+                "transcript": "ENST00000617811",
+            }
 
     @pytest.mark.asyncio
     async def test_validate_invalid_notation(self):
@@ -154,6 +127,35 @@ class TestValidateEndpoint:
             assert data["is_valid"] is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("notation", "is_valid"),
+    [
+        ("NM_000458.4:c.544+1G>A", True),
+        ("NM_000458.4:c.1149delinsTGGCC", True),
+        ("ENST00000617811.5:c.541C>T", True),
+        ("NC_000017.11:g.37739439C>T", True),
+        ("NP_000449.1:p.Arg181Ter", True),
+        ("NM_000458.4:c.G>A", False),
+        ("chr17:g.37739439C>T", False),
+    ],
+)
+async def test_format_check_accepts_what_the_docs_promise(
+    async_client, notation, is_valid
+):
+    """Intronic, indel and ``NC_`` notations failed while VEP was down."""
+    with patch(
+        "app.phenopackets.validation.variant_validator.vep_annotate.request_ensembl",
+        side_effect=VEPAPIError("down"),
+    ):
+        response = await async_client.post(
+            "/api/v2/variants/validate", json={"notation": notation}
+        )
+    data = response.json()
+    assert data["is_valid"] is is_valid
+    assert bool(data["errors"]) is not is_valid
+
+
 class TestAnnotateEndpoint:
     """Test POST /api/v2/variants/annotate endpoint."""
 
@@ -183,7 +185,9 @@ class TestAnnotateEndpoint:
             assert data["input"] == "NM_000458.4:c.544G>A"
             assert "most_severe_consequence" in data
             assert "full_annotation" in data
-            assert data["full_annotation"]["id"] == "rs56116432"
+            assert data["full_annotation"]["id"] == "17-37739439-C-T"
+            assert data["gene_symbol"] == "HNF1B"
+            assert data["cadd_score"] == 34
 
     @pytest.mark.asyncio
     async def test_annotate_vcf_format(self, mock_vep_annotation_response):
@@ -262,9 +266,10 @@ class TestRecodeEndpoint:
             data = response.json()
             assert "input" in data
             assert data["input"] == "rs56116432"
-            assert "hgvsg" in data
-            assert "hgvsc" in data
-            assert "vcf_string" in data
+            assert data["hgvsg"] == ["NC_000017.11:g.37739439C>T"]
+            assert "NM_000458.4:c.544+1G>A" in data["hgvsc"]
+            assert data["spdi"] == ["NC_000017.11:37739438:C:T"]
+            assert data["vcf_string"] == "17-37739439-C-T"
 
     @pytest.mark.asyncio
     async def test_recode_hgvs_notation(self, mock_vep_recoder_response):
@@ -289,34 +294,17 @@ class TestRecodeEndpoint:
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             assert "input" in data
-            assert "hgvsg" in data or "hgvsc" in data
+            assert data["hgvsg"] == ["NC_000017.11:g.37739439C>T"]
 
     @pytest.mark.asyncio
-    async def test_recode_vcf_format(
-        self, mock_vep_annotation_response, mock_vep_recoder_response
-    ):
-        """Test recoding VCF format variant (requires annotation first)."""
+    async def test_recode_vcf_format(self, mock_vep_recoder_response):
+        """Test recoding a VCF format variant."""
         with patch("httpx.AsyncClient") as mock_client:
-            # Mock annotation response
-            mock_annotation_response = MagicMock()
-            mock_annotation_response.status_code = 200
-            mock_annotation_response.json = MagicMock(
-                return_value=[mock_vep_annotation_response]
-            )
-            mock_annotation_response.headers = {}
-
-            # Mock recoder response
-            mock_recoder_response_obj = MagicMock()
-            mock_recoder_response_obj.status_code = 200
-            mock_recoder_response_obj.json = MagicMock(
-                return_value=mock_vep_recoder_response
-            )
-            mock_recoder_response_obj.headers = {}
-
-            # First call is POST (annotation), second is GET (recoder)
-            mock_post = AsyncMock(return_value=mock_annotation_response)
-            mock_get = AsyncMock(return_value=mock_recoder_response_obj)
-            mock_client.return_value.__aenter__.return_value.post = mock_post
+            mock_response = MagicMock()
+            mock_response.status_code = 200
+            mock_response.json = MagicMock(return_value=mock_vep_recoder_response)
+            mock_response.headers = {}
+            mock_get = AsyncMock(return_value=mock_response)
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
             async with AsyncClient(
@@ -329,7 +317,7 @@ class TestRecodeEndpoint:
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             assert "input" in data
-            assert "hgvsg" in data or "hgvsc" in data
+            assert data["hgvsg"] == ["NC_000017.11:g.37739439C>T"]
 
     @pytest.mark.asyncio
     async def test_recode_invalid_variant(self):
@@ -417,77 +405,98 @@ class TestSuggestEndpoint:
 
 
 class TestEndpointErrorHandling:
-    """Test error handling across all endpoints."""
+    """An Ensembl outage must not read like an invalid variant."""
+
+    @pytest.fixture
+    def ensembl(self):
+        """Return the mocked HTTP client; retries do not wait."""
+        with patch("httpx.AsyncClient") as mock_client, patch("asyncio.sleep"):
+            yield mock_client.return_value.__aenter__.return_value
+
+    @staticmethod
+    def _answer(status_code, headers=None):
+        response = MagicMock(status_code=status_code, headers=headers or {})
+        return AsyncMock(return_value=response)
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="Error handling behavior may vary with fallback validation"
-    )
-    async def test_validate_vep_service_unavailable(self):
-        """Test handling when VEP service is unavailable."""
-        with patch("httpx.AsyncClient") as mock_client:
-            # Mock VEP API 503 response
-            mock_response = MagicMock()
-            mock_response.status_code = 503
-            mock_response.headers = {}
-
-            mock_get = AsyncMock(return_value=mock_response)
-            mock_client.return_value.__aenter__.return_value.get = mock_get
-
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/api/v2/variants/validate",
-                    json={"notation": "NM_000458.4:c.544G>A"},
-                )
-
-            assert response.status_code == status.HTTP_200_OK
-            data = response.json()
-            assert data["is_valid"] is False
-            # Service unavailable may or may not generate specific suggestions
-            assert "suggestions" in data
+    async def test_validate_vep_service_unavailable(self, async_client, ensembl):
+        """Only the format is checked, and the response says so."""
+        ensembl.get = self._answer(503)
+        response = await async_client.post(
+            "/api/v2/variants/validate", json={"notation": "NM_000458.4:c.544+1G>A"}
+        )
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["is_valid"] is True
+        assert data["vep_annotation"] is None
+        assert "only the format was checked" in data["suggestions"][-1]
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="Error handling behavior may vary with fallback validation"
+    @pytest.mark.parametrize("path", ["annotate", "recode"])
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            httpx.TimeoutException("Request timeout"),
+            httpx.NetworkError("Connection failed"),
+            httpx.RemoteProtocolError("Server disconnected"),
+            500,
+            503,
+            429,
+        ],
     )
-    async def test_annotate_vep_timeout(self):
-        """Test handling VEP API timeout."""
-        with patch("httpx.AsyncClient") as mock_client:
-            import httpx
-
-            # Mock timeout exception
-            mock_get = AsyncMock(side_effect=httpx.TimeoutException("Request timeout"))
-            mock_client.return_value.__aenter__.return_value.get = mock_get
-
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/api/v2/variants/annotate?variant=NM_000458.4:c.544G>A",
-                )
-
-            assert response.status_code == status.HTTP_400_BAD_REQUEST
+    async def test_outage_is_503(self, async_client, ensembl, path, failure):
+        """Curators were told "Check format" for a valid variant."""
+        if isinstance(failure, int):
+            ensembl.get = self._answer(failure, {"Retry-After": "40.0"})
+        else:
+            ensembl.get = AsyncMock(side_effect=failure)
+        response = await async_client.post(
+            f"/api/v2/variants/{path}", params={"variant": "NM_000458.4:c.544+1G>A"}
+        )
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert "Ensembl" in response.json()["detail"]
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="Error handling behavior may vary with fallback validation"
+    async def test_batch_outage_is_503(self, async_client, ensembl):
+        """A batch without answer is not a batch of unknown variants."""
+        ensembl.post = self._answer(502)
+        response = await async_client.post(
+            "/api/v2/variants/recode/batch", json={"variants": ["rs56116432"]}
+        )
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["annotate", "recode"])
+    @pytest.mark.parametrize(
+        "variant",
+        ["../../../lookup/id/ENSG00000275410", "rs1?x=1", "rs1#a", "a%2Fb", "a b"],
     )
-    async def test_recode_network_error(self):
-        """Test handling network errors during recoding."""
-        with patch("httpx.AsyncClient") as mock_client:
-            import httpx
+    async def test_other_ensembl_paths_are_unreachable(
+        self, async_client, ensembl, path, variant
+    ):
+        """The variant used to be pasted into the upstream path."""
+        ensembl.get = self._answer(200)
+        response = await async_client.post(
+            f"/api/v2/variants/{path}", params={"variant": variant}
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        ensembl.get.assert_not_called()
 
-            # Mock network exception
-            mock_get = AsyncMock(side_effect=httpx.NetworkError("Connection failed"))
-            mock_client.return_value.__aenter__.return_value.get = mock_get
-
-            async with AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/api/v2/variants/recode?variant=rs56116432",
-                )
-
-            assert response.status_code == status.HTTP_400_BAD_REQUEST
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "options"),
+        [
+            ("annotate", {"params": {"variant": "a b"}}),
+            ("recode", {"params": {"variant": "a b"}}),
+            ("recode/batch", {"json": {"variants": ["a b"]}}),
+            ("validate", {"json": {"notation": "a b"}}),
+        ],
+    )
+    async def test_routes_are_rate_limited(self, async_client, path, options):
+        """Anonymous callers share the server's Ensembl quota."""
+        codes = [
+            (await async_client.post(f"/api/v2/variants/{path}", **options)).status_code
+            for _ in range(8)
+        ]
+        assert codes[0] != 429
+        assert codes[-1] == 429

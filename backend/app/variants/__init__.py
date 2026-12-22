@@ -11,12 +11,10 @@ from app.variants.service import (
     VEPNotFoundError,
     VEPRateLimitError,
     VEPTimeoutError,
-    get_variant_annotation,
     get_variant_annotations_batch,
 )
 
 __all__ = [
-    "get_variant_annotation",
     "get_variant_annotations_batch",
     "VEPAPIError",
     "VEPNotFoundError",

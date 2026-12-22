@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from .helpers import MAX_NOTATION_LENGTH
 
 
 class VariantValidationRequest(BaseModel):
     """Request body for ``POST /api/v2/variants/validate``."""
 
-    notation: str
+    notation: str = Field(max_length=MAX_NOTATION_LENGTH)
     notation_type: Optional[str] = None  # hgvs.c, hgvs.p, vcf, cnv, and others
 
 
