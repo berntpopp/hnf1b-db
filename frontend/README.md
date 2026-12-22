@@ -13,7 +13,7 @@ Vue 3 application for the HNF1B clinical genetics database. Part of the HNF1B Da
 
 ## Prerequisites
 
-- Node.js (v20 or higher)
+- Node.js 22
 - npm or yarn
 - Backend API running (see root README.md)
 
@@ -69,8 +69,8 @@ src/
 ## Technology Stack
 
 - **Vue 3** - Progressive JavaScript framework with Composition API
-- **Vite 7** - Next generation frontend tooling
-- **Vitest 4** - Unit/component test runner (with @vue/test-utils)
+- **Vite 8** - Next generation frontend tooling
+- **Vitest 5** - Unit/component test runner (with @vue/test-utils)
 - **Playwright** - End-to-end test runner (`tests/e2e/`)
 - **Vuetify 4** - Material Design component framework
 - **Vue Router 5** - Official router for Vue.js
@@ -94,8 +94,8 @@ Configure the backend API URL (v2 Phenopackets API):
 # Development
 VITE_API_URL=http://localhost:8000/api/v2
 
-# Production
-# VITE_API_URL=https://api.hnf1b.example.com/api/v2
+# Production: same origin; nginx forwards /api/ to the API
+# VITE_API_URL=/api/v2
 ```
 
 ### API Structure
@@ -111,7 +111,7 @@ The application uses the **GA4GH Phenopackets v2** API format:
 
 - `GET /phenopackets/` - List phenopackets with filters
 - `GET /phenopackets/{id}` - Get single phenopacket
-- `POST /phenopackets/search` - Advanced search
+- `GET /phenopackets/search` - Advanced search
 - `GET /phenopackets/aggregate/*` - Aggregations and statistics
 - `GET /clinical/*` - Clinical feature queries
 - `POST /auth/login` - JWT authentication

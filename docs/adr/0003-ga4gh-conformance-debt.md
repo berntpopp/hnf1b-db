@@ -53,8 +53,8 @@ ParseDict({"extensions":[{"name":"coordinates","value":{"assembly":"GRCh38"}}]},
 Every extension in the corpus carries an object: `coordinates` (440),
 `external_reference` (440), `classification_criteria` (864), `copy_number` (13),
 `zygosity` (13). `vep_annotation` — written by
-`scripts/enrich_phenopackets_with_vep.py:167`, asserted by
-`tests/test_classification_validation.py`, present in 0 records today — is the same
+`scripts/enrich_phenopackets_with_vep.py:167`, read by
+`app/phenopackets/routers/comparisons/variant_sql.py`, present in 0 records today — is the same
 shape.
 
 ### D4 — `timeAtLastEncounter` omits the `age` wrapper

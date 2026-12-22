@@ -46,8 +46,7 @@ All genomic reference data in the HNF1B Database is sourced from authoritative p
 **Primary Source:** NCBI Gene
 - **Gene ID:** 6928
 - **URL:** https://www.ncbi.nlm.nih.gov/gene/6928
-- **Coordinates (GRCh38):** chr17:36,098,063-36,112,306
-- **Coordinates (GRCh37):** chr17:37,686,430-37,745,059
+- **Coordinates (GRCh38):** chr17:37,686,431-37,745,059, minus strand
 - **Last Verified:** 2025-01-17
 
 **Alternative IDs:**
@@ -58,18 +57,15 @@ All genomic reference data in the HNF1B Database is sourced from authoritative p
 
 **Cross-References:**
 - **Ensembl:** https://www.ensembl.org/Homo_sapiens/Gene/Summary?g=ENSG00000275410
-- **UCSC Genome Browser:** https://genome.ucsc.edu/cgi-bin/hgTracks?db=hg38&position=chr17:36098063-36112306
+- **UCSC Genome Browser:** https://genome.ucsc.edu/cgi-bin/hgTracks?db=hg38&position=chr17:37686431-37745059
 - **GeneCards:** https://www.genecards.org/cgi-bin/carddisp.pl?gene=HNF1B
 
 #### chr17q12 Region Genes
 
-**Data Source:** Manual curation from multiple sources
-- **Genes:** 29 genes in 17q12 deletion syndrome region
+**Data Source:** Ensembl REST API (`make genes-sync`)
 - **Region (GRCh38):** chr17:36,000,000-39,900,000 (3.9 Mb)
-- **File:** `frontend/src/data/chr17q12_genes.json`
-- **Last Updated:** 2025-01
 
-**Sources for Each Gene:**
+**Further information on each gene:**
 - NCBI Gene: https://www.ncbi.nlm.nih.gov/gene/
 - OMIM: https://www.omim.org/
 - DECIPHER: https://www.deciphergenomics.org/syndrome/80
@@ -97,7 +93,7 @@ All genomic reference data in the HNF1B Database is sourced from authoritative p
 | Domain | Start | End | Length | Source Database |
 |--------|-------|-----|--------|-----------------|
 | Dimerization Domain | 1 | 31 | 31 aa | UniProt |
-| POU-Specific Domain | 8 | 173 | 166 aa | Pfam PF00157, InterPro IPR000327 |
+| POU-Specific Domain | 90 | 173 | 84 aa | Pfam PF00157, InterPro IPR000327 |
 | POU Homeodomain | 232 | 305 | 74 aa | InterPro IPR001356 |
 | Transactivation Domain | 314 | 557 | 244 aa | UniProt |
 
@@ -131,22 +127,23 @@ All genomic reference data in the HNF1B Database is sourced from authoritative p
 **Exon Structure:**
 - **Exon Count:** 9 exons
 - **CDS:** 1,674 bp (558 codons)
-- **5' UTR:** Exon 1
-- **3' UTR:** Exon 9
+- **CDS position (GRCh38):** chr17:37,687,372-37,744,884
 
-**Exon Coordinates (GRCh38, chr17, minus strand):**
+**Exon Coordinates (GRCh38, chr17, minus strand, 1-based inclusive):**
 
-| Exon | Start | End | Size | Domain |
-|------|-------|-----|------|--------|
-| 1 | 36,098,063 | 36,098,372 | 309 bp | 5' UTR |
-| 2 | 36,099,035 | 36,099,371 | 336 bp | Dimerization |
-| 3 | 36,102,283 | 36,102,437 | 154 bp | POU-S |
-| 4 | 36,103,407 | 36,103,619 | 212 bp | POU-S |
-| 5 | 36,104,458 | 36,104,588 | 130 bp | POU-H |
-| 6 | 36,105,361 | 36,105,505 | 144 bp | POU-H |
-| 7 | 36,106,626 | 36,106,784 | 158 bp | Transactivation |
-| 8 | 36,108,060 | 36,108,311 | 251 bp | Transactivation |
-| 9 | 36,111,731 | 36,112,306 | 575 bp | 3' UTR |
+The gene is on the minus strand, so exon 1 has the highest coordinates.
+
+| Exon | Start | End | Size |
+|------|-------|-----|------|
+| 1 (5' UTR, start codon) | 37,744,541 | 37,745,059 | 519 bp |
+| 2 | 37,739,440 | 37,739,639 | 200 bp |
+| 3 | 37,733,557 | 37,733,821 | 265 bp |
+| 4 | 37,731,595 | 37,731,830 | 236 bp |
+| 5 | 37,710,503 | 37,710,663 | 161 bp |
+| 6 | 37,704,917 | 37,705,049 | 133 bp |
+| 7 | 37,700,983 | 37,701,177 | 195 bp |
+| 8 | 37,699,076 | 37,699,194 | 119 bp |
+| 9 (stop codon, 3' UTR) | 37,686,431 | 37,687,392 | 962 bp |
 
 **Cross-References:**
 - **Ensembl:** ENST00000617300.4

@@ -157,7 +157,7 @@ dev-up:  ## Start full stack in Docker (with ports exposed). Needs .env.docker (
 	@echo "✅ Full stack started!"
 	@echo "  Frontend: http://localhost:3000"
 	@echo "  Backend API: http://localhost:8000"
-	@echo "  API Docs: http://localhost:8000/docs"
+	@echo "  API Docs: http://localhost:8000/api/v2/docs"
 	@echo "  MCP: http://localhost:8788/health"
 	@echo ""
 

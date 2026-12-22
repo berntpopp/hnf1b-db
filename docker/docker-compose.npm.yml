@@ -22,7 +22,8 @@
 #
 # Prerequisites:
 # 1. Create .env.docker from .env.docker.example with production values
-# 2. NPM network must exist: docker network create npm_default
+# 2. Both networks must exist: docker network create npm_default
+#                              docker network create hnf1b_internal
 #
 # Note: This overlay uses the same project name as the base compose file (hnf1b-db)
 # to properly merge configurations. Container names are explicitly set to *_npm
@@ -215,6 +216,8 @@ services:
       HNF1B_MCP_API_KEY:
       HNF1B_MCP_REQUIRE_ORIGIN:
       HNF1B_MCP_RATE_LIMIT_GLOBAL_RPS:
+      HNF1B_MCP_RATE_LIMIT_CLIENT_RPS:
+      HNF1B_MCP_TRUSTED_PROXIES:
       HNF1B_MCP_REQUEST_TIMEOUT_SECONDS:
       HNF1B_MCP_ALLOWED_ORIGINS: ${HNF1B_MCP_ALLOWED_ORIGINS:-https://claude.ai,https://claude.com}
 

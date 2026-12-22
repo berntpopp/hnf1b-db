@@ -235,7 +235,7 @@ CREATE INDEX idx_genes_extra_data ON genes USING GIN (extra_data);
 **Sample Data:**
 ```sql
 INSERT INTO genes (symbol, name, chromosome, start, end, strand, genome_id, source)
-VALUES ('HNF1B', 'HNF1 homeobox B', '17', 36098063, 36112306, '-',
+VALUES ('HNF1B', 'HNF1 homeobox B', '17', 37686431, 37745059, '-',
         (SELECT id FROM reference_genomes WHERE name = 'GRCh38'), 'NCBI Gene');
 ```
 
@@ -309,7 +309,7 @@ CREATE INDEX idx_exons_coordinates ON exons(chromosome, start, end);
 **Sample Data:**
 ```sql
 INSERT INTO exons (exon_number, chromosome, start, end, strand, transcript_id, source)
-VALUES (1, '17', 36098063, 36098372, '-',
+VALUES (1, '17', 37744541, 37745059, '-',
         (SELECT id FROM transcripts WHERE transcript_id = 'NM_000458.4'), 'NCBI RefSeq');
 ```
 
@@ -351,7 +351,7 @@ CREATE INDEX idx_protein_domains_uniprot_id ON protein_domains(uniprot_id) WHERE
 **Sample Data:**
 ```sql
 INSERT INTO protein_domains (name, short_name, start, end, pfam_id, interpro_id, transcript_id, source)
-VALUES ('POU-Specific Domain', 'POU-S', 8, 173, 'PF00157', 'IPR000327',
+VALUES ('POU-Specific Domain', 'POU-S', 90, 173, 'PF00157', 'IPR000327',
         (SELECT id FROM transcripts WHERE transcript_id = 'NM_000458.4'), 'UniProt');
 ```
 

@@ -111,8 +111,8 @@ GET /api/v2/reference/genes?symbol=HNF1B&genome_build=GRCh37
       "symbol": "HNF1B",
       "name": "HNF1 homeobox B",
       "chromosome": "17",
-      "start": 36098063,
-      "end": 36112306,
+      "start": 37686431,
+      "end": 37745059,
       "strand": "-",
       "ensembl_id": "ENSG00000275410",
       "ncbi_gene_id": "6928",
@@ -153,8 +153,8 @@ GET /api/v2/reference/genes/HNF1B?genome_build=GRCh38
     "symbol": "HNF1B",
     "name": "HNF1 homeobox B",
     "chromosome": "17",
-    "start": 36098063,
-    "end": 36112306,
+    "start": 37686431,
+    "end": 37745059,
     "strand": "-",
     "ensembl_id": "ENSG00000275410",
     "ncbi_gene_id": "6928",
@@ -202,15 +202,15 @@ GET /api/v2/reference/genes/HNF1B/transcripts
       "transcript_id": "NM_000458.4",
       "protein_id": "NP_000449.3",
       "is_canonical": true,
-      "cds_start": 36098301,
-      "cds_end": 36111805,
+      "cds_start": 37687372,
+      "cds_end": 37744884,
       "exon_count": 9,
       "exons": [
         {
           "exon_number": 1,
           "chromosome": "17",
-          "start": 36098063,
-          "end": 36098372,
+          "start": 37744541,
+          "end": 37745059,
           "strand": "-"
         }
       ]
@@ -259,9 +259,9 @@ GET /api/v2/reference/genes/HNF1B/domains
     {
       "name": "POU-Specific Domain",
       "short_name": "POU-S",
-      "start": 8,
+      "start": 90,
       "end": 173,
-      "length": 166,
+      "length": 84,
       "function": "DNA binding (part 1)",
       "pfam_id": "PF00157",
       "interpro_id": "IPR000327",
@@ -317,36 +317,25 @@ Get all genes within a specified genomic region.
 GET /api/v2/reference/regions/17:36000000-39900000
 ```
 
-**Response:**
+**Response** (shortened to one gene):
 ```json
 {
   "region": "17:36000000-39900000",
   "genome_build": "GRCh38",
-  "gene_count": 29,
+  "gene_count": 70,
   "genes": [
     {
       "symbol": "HNF1B",
       "name": "HNF1 homeobox B",
       "chromosome": "17",
-      "start": 36098063,
-      "end": 36112306,
+      "start": 37686431,
+      "end": 37745059,
       "strand": "-",
       "extra_data": {
         "transcript_id": "NM_000458.4",
         "mim": "189907",
         "clinical_significance": "critical",
         "function": "Transcription factor for kidney and pancreas development"
-      }
-    },
-    {
-      "symbol": "LHX1",
-      "name": "LIM homeobox 1",
-      "chromosome": "17",
-      "start": 36114574,
-      "end": 36148741,
-      "strand": "-",
-      "extra_data": {
-        "clinical_significance": "high"
       }
     }
   ]
@@ -365,7 +354,7 @@ GET /api/v2/reference/regions/17:36000000-39900000
   symbol: string;           // HGNC gene symbol
   name: string;             // Full gene name
   chromosome: string;       // Chromosome (1-22, X, Y, MT)
-  start: number;            // Genomic start position (0-based)
+  start: number;            // Genomic start position (1-based, inclusive)
   end: number;              // Genomic end position
   strand: string;           // Strand (+ or -)
   ensembl_id?: string;      // Ensembl gene ID

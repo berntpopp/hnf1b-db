@@ -171,10 +171,7 @@ Unknown Term Placeholder
 # Full migration - all 864 individuals
 make phenopackets-migrate
 
-# Test migration - 20 individuals
-make phenopackets-migrate-test
-
-# Dry run - JSON output only
+# Dry run - 20 individuals, JSON output only
 make phenopackets-migrate-dry
 ```
 

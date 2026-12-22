@@ -11,9 +11,7 @@ backend/
 │   └── services/      # Shared services
 ├── migration/          # Data migration scripts
 │   ├── phenopackets/  # Phenopacket builders
-│   ├── vrs/           # VRS variant representation
-│   ├── data_sources/  # Data source loaders
-│   └── database/      # Database storage
+│   └── data_sources/  # Data source loaders
 ├── tests/             # Test suite
 ├── alembic/           # Database migrations
 ├── examples/          # Example scripts
