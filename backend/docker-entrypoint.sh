@@ -59,7 +59,9 @@ run_migrations() {
     fi
 }
 
-# Create admin user if not exists
+# Create the admin user if it does not exist. An existing account is never
+# changed; to recover a lost login run, inside the container:
+#   python scripts/create_admin_user.py --reset
 create_admin_user() {
     if [ -n "$ADMIN_USERNAME" ] && [ -n "$ADMIN_PASSWORD" ]; then
         log_info "Checking/creating admin user..."
