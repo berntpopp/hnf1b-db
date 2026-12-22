@@ -8,8 +8,12 @@ describe('useResponsiveChartWidth', () => {
     const observe = vi.fn();
     const disconnect = vi.fn();
     globalThis.ResizeObserver = class {
-      observe = observe;
-      disconnect = disconnect;
+      observe(el) {
+        observe(el);
+      }
+      disconnect() {
+        disconnect();
+      }
     };
     const visible = ref(false);
     let size;

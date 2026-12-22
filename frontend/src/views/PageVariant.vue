@@ -46,6 +46,16 @@
                     {{ formatClassification(variant.classificationVerdict) }}
                   </v-chip>
                   <v-chip
+                    v-if="variant.classification_conflict"
+                    color="warning"
+                    size="small"
+                    variant="tonal"
+                    prepend-icon="mdi-alert-outline"
+                    title="Reports classify this variant differently. The most severe classification is shown."
+                  >
+                    Conflicting classifications
+                  </v-chip>
+                  <v-chip
                     v-if="getVariantType(variant)"
                     color="purple-lighten-4"
                     size="small"
@@ -54,12 +64,12 @@
                     {{ getVariantType(variant) }}
                   </v-chip>
                 </div>
-                <v-skeleton-loader v-else type="chip" width="200" />
+                <v-skeleton-loader v-else-if="loading" type="chip" width="200" />
               </div>
             </div>
 
             <!-- Quick Stats Row -->
-            <v-row v-if="!loading">
+            <v-row v-if="!loading && !loadError">
               <!-- Individuals Count -->
               <v-col cols="6" sm="3">
                 <v-card
@@ -136,7 +146,7 @@
             </v-row>
 
             <!-- Loading skeleton for stats -->
-            <v-row v-else>
+            <v-row v-else-if="loading">
               <v-col v-for="i in 4" :key="i" cols="6" sm="3">
                 <v-skeleton-loader type="image" height="110" class="rounded-lg" />
               </v-col>
@@ -153,6 +163,15 @@
           <v-skeleton-loader type="image" height="300" class="rounded-lg" />
         </v-col>
       </v-row>
+    </v-container>
+    <v-container v-else-if="loadError" class="pb-12">
+      <v-alert type="error" variant="tonal" data-testid="variant-load-error">
+        <v-alert-title>Unable to load this variant</v-alert-title>
+        {{ loadError }}
+        <template #append>
+          <v-btn size="small" variant="outlined" @click="loadVariantData">Retry</v-btn>
+        </template>
+      </v-alert>
     </v-container>
     <v-container v-else class="pb-12">
       <v-row justify="center">
@@ -649,7 +668,7 @@
 <script>
 import { ref, computed, defineAsyncComponent } from 'vue';
 import { useRoute } from 'vue-router';
-import { getVariants, getPhenopacketsByVariant } from '@/api';
+import { getPhenopacketsByVariant } from '@/api';
 import HNF1BGeneVisualization from '@/components/gene/HNF1BGeneVisualization.vue';
 import HNF1BProteinVisualization from '@/components/gene/HNF1BProteinVisualization.vue';
 import AppDataTable from '@/components/common/AppDataTable.vue';
@@ -670,7 +689,15 @@ import {
   extractProteinId,
 } from '@/utils/hgvs';
 import { getPathogenicityColor } from '@/utils/colors';
-import { getVariantType, isCNV, getCNVDetails, getVariantSize } from '@/utils/variants';
+import { formatApiError } from '@/utils/apiError';
+import { getAllVariants } from '@/utils/variantPages';
+import {
+  getVariantType,
+  isCNV,
+  getCNVDetails,
+  getSpliceConsequence,
+  getVariantSize,
+} from '@/utils/variants';
 import { getSexIcon, getSexChipColor, formatSex } from '@/utils/sex';
 import { summarizePhenotypes } from '@/utils/phenotypeMatrix';
 import {
@@ -749,6 +776,7 @@ export default {
       phenopacketsWithVariant: [],
       allVariants: [],
       loading: true,
+      loadError: null,
       snackbar: false,
       snackbarMessage: '',
       visualizationTab: 'gene',
@@ -810,7 +838,10 @@ export default {
   },
   created() {
     this.loadVariantData();
-    this.loadAllVariants();
+  },
+  beforeUnmount() {
+    // A late response must not redirect a user who has moved on.
+    this.loadToken = null;
   },
   methods: {
     handleTabChange() {
@@ -843,21 +874,6 @@ export default {
       };
       return icons[classification] || 'mdi-help-circle';
     },
-    async loadAllVariants() {
-      try {
-        const response = await getVariants({
-          page: 1,
-          pageSize: 500,
-        });
-        this.allVariants = response.data || [];
-      } catch (error) {
-        window.logService.error('Failed to load variants for visualization', {
-          error: error.message,
-          status: error.response?.status,
-        });
-        this.allVariants = [];
-      }
-    },
     navigateToVariant(variant) {
       if (variant && variant.variant_id) {
         window.logService.info('Navigating to variant from visualization', {
@@ -879,9 +895,26 @@ export default {
     formatPosition(pos) {
       return parseInt(pos).toLocaleString();
     },
+    /** The variant with this id; loads the full list unless it is already known. */
+    async findVariant(variantId) {
+      const byId = (v) => v.variant_id === variantId;
+      const known = this.allVariants.find(byId);
+      if (known) return known;
+      const variants = await getAllVariants();
+      this.allVariants = variants;
+      return variants.find(byId);
+    },
     async loadVariantData() {
+      const variantId = this.$route.params.variant_id;
+      if (!variantId) return;
+
+      // Only the latest call may update the page (non-reactive on purpose).
+      const token = {};
+      this.loadToken = token;
+      const isCurrent = () => this.loadToken === token;
+
       this.loading = true;
-      const variantId = decodeURIComponent(this.$route.params.variant_id);
+      this.loadError = null;
 
       window.logService.debug('Loading variant detail page', {
         variantId: variantId,
@@ -889,28 +922,22 @@ export default {
       });
 
       try {
-        const variantResponse = await getVariants({
-          page: 1,
-          pageSize: 500,
-        });
+        const variant = await this.findVariant(variantId);
+        if (!isCurrent()) return;
 
-        if (!variantResponse.data || variantResponse.data.length === 0) {
-          this.$router.replace({ name: 'NotFound' });
-          return;
-        }
-
-        this.variant = variantResponse.data.find((v) => v.variant_id === variantId);
-
-        if (!this.variant) {
+        if (!variant) {
           window.logService.warn('Variant not found', {
             variantId: variantId,
-            availableVariants: variantResponse.data.length,
+            availableVariants: this.allVariants.length,
           });
           this.$router.replace({ name: 'NotFound' });
           return;
         }
 
         const phenopacketsResponse = await getPhenopacketsByVariant(variantId);
+        if (!isCurrent()) return;
+
+        this.variant = variant;
         this.phenopacketsWithVariant = phenopacketsResponse.data.map((pp) => {
           const features = pp.phenopacket?.phenotypicFeatures ?? [];
           const summary = summarizePhenotypes(features);
@@ -947,6 +974,10 @@ export default {
           variantId: this.$route.params.variant_id,
           status: error.response?.status,
         });
+        if (!isCurrent()) return;
+        this.variant = {};
+        this.phenopacketsWithVariant = [];
+        this.loadError = formatApiError(error, 'Please try again.');
         this.loading = false;
       }
     },
@@ -977,20 +1008,7 @@ export default {
       }
 
       if (variant.transcript) {
-        const cNotation = this.extractCNotation(variant.transcript);
-        if (!cNotation) return null;
-
-        const spliceMatch = cNotation.match(/([+-])(\d+)/);
-        if (spliceMatch) {
-          const sign = spliceMatch[1];
-          const position = parseInt(spliceMatch[2], 10);
-
-          if (sign === '+' && position >= 1 && position <= 6) return 'Splice Donor';
-          if (sign === '-' && position >= 1 && position <= 3) return 'Splice Acceptor';
-          return 'Intronic Variant';
-        }
-
-        return 'Coding Sequence Variant';
+        return getSpliceConsequence(variant.transcript) ?? 'Coding Sequence Variant';
       }
 
       if (variant.variant_type === 'deletion') return 'Copy Number Loss';

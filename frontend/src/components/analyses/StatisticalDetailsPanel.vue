@@ -26,8 +26,8 @@
                   <td class="text-right">{{ pathogenicStats.median.toFixed(2) }} &Aring;</td>
                 </tr>
                 <tr>
-                  <td>Std. Deviation</td>
-                  <td class="text-right">{{ pathogenicStats.stdDev.toFixed(2) }} &Aring;</td>
+                  <td>Std. Deviation (sample)</td>
+                  <td class="text-right">{{ formatStdDev(pathogenicStats.stdDev) }}</td>
                 </tr>
                 <tr>
                   <td>Min - Max</td>
@@ -67,8 +67,8 @@
                   <td class="text-right">{{ vusStats.median.toFixed(2) }} &Aring;</td>
                 </tr>
                 <tr>
-                  <td>Std. Deviation</td>
-                  <td class="text-right">{{ vusStats.stdDev.toFixed(2) }} &Aring;</td>
+                  <td>Std. Deviation (sample)</td>
+                  <td class="text-right">{{ formatStdDev(vusStats.stdDev) }}</td>
                 </tr>
                 <tr>
                   <td>Min - Max</td>
@@ -98,6 +98,7 @@
                   <td class="text-right">
                     {{ medianDifference.toFixed(2) }} &Aring;
                     <v-chip
+                      v-if="medianDifference !== 0"
                       size="x-small"
                       :color="medianDifference > 0 ? 'success' : 'warning'"
                       class="ml-2"
@@ -107,7 +108,12 @@
                   </td>
                 </tr>
                 <tr>
-                  <td>Rank-Biserial Correlation (r)</td>
+                  <td>
+                    Rank-Biserial Correlation (r)
+                    <div class="text-caption text-medium-emphasis">
+                      {{ rankBiserialMeaning }}. Negative r: P/LP distances tend to be shorter.
+                    </div>
+                  </td>
                   <td class="text-right">
                     {{ mannWhitneyResult.rankBiserial.toFixed(3) }}
                     <v-chip
@@ -196,7 +202,7 @@
 </template>
 
 <script>
-import { formatPValue, getRankBiserialColor } from '@/utils/statistics';
+import { describeRankBiserial, formatPValue, getRankBiserialColor } from '@/utils/statistics';
 
 export default {
   name: 'StatisticalDetailsPanel',
@@ -223,8 +229,16 @@ export default {
       if (!this.pathogenicStats || !this.vusStats) return 0;
       return this.vusStats.median - this.pathogenicStats.median;
     },
+    rankBiserialMeaning() {
+      // The test is run as mannWhitneyU(P/LP distances, VUS distances).
+      return describeRankBiserial(this.mannWhitneyResult.rankBiserial, 'P/LP', 'VUS');
+    },
   },
   methods: {
+    /** A single value has no standard deviation. */
+    formatStdDev(stdDev) {
+      return stdDev === null ? 'n/a' : `${stdDev.toFixed(2)} Å`;
+    },
     formatPValueDisplay(pValue) {
       return formatPValue(pValue);
     },

@@ -81,8 +81,10 @@
 </template>
 
 <script>
-import { getVariants, getReferenceGeneDnaDistances } from '@/api';
-import { extractPNotation, extractCNotation } from '@/utils/hgvs';
+import { getReferenceGeneDnaDistances } from '@/api';
+import { extractPNotation } from '@/utils/hgvs';
+import { getAllVariants } from '@/utils/variantPages';
+import { getIntronicOffset } from '@/utils/variants';
 import {
   categorizeDistance,
   isPositionInStructure,
@@ -144,13 +146,13 @@ export default {
         this.loading = true;
         this.error = null;
 
-        // 1. Load variants (max page size is 500) and the per-residue DNA
-        //    distances of the HNF1B structure from the API, in parallel.
-        const [variantsResponse, distancesResponse] = await Promise.all([
-          getVariants({ page: 1, pageSize: 500 }),
+        // 1. Load all variants and the per-residue DNA distances of the HNF1B
+        //    structure from the API, in parallel.
+        const [variants, distancesResponse] = await Promise.all([
+          getAllVariants(),
           getReferenceGeneDnaDistances('HNF1B'),
         ]);
-        this.variants = variantsResponse.data || [];
+        this.variants = variants;
 
         // 2. Calculate distances
         this.calculateDistances(
@@ -280,9 +282,10 @@ export default {
       this.vusStats = calculateDescriptiveStats(vusDistanceValues);
 
       // Perform Mann-Whitney U test using utility function
-      if (this.pathogenicDistances.length >= 3 && this.vusDistances.length >= 3) {
-        this.mannWhitneyResult = mannWhitneyUTest(pathogenicDistanceValues, vusDistanceValues);
-      }
+      const testable = this.pathogenicDistances.length >= 3 && this.vusDistances.length >= 3;
+      this.mannWhitneyResult = testable
+        ? mannWhitneyUTest(pathogenicDistanceValues, vusDistanceValues)
+        : null;
     },
 
     extractAAPosition(variant) {
@@ -333,10 +336,7 @@ export default {
       if (/p\.([A-Z][a-z]{2})(\d+)\1/.test(pNotation) || /=/.test(pNotation)) return false;
 
       // Check for splice variants in c. notation
-      if (variant.transcript) {
-        const cNotation = extractCNotation(variant.transcript);
-        if (cNotation && /[+-]\d/.test(cNotation)) return false;
-      }
+      if (getIntronicOffset(variant.transcript)) return false;
 
       // Match missense pattern: p.Arg177Gln (3-letter to different 3-letter)
       // Must have two different amino acid codes
