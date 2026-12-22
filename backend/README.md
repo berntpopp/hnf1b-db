@@ -85,7 +85,7 @@ Comprehensive API for phenopacket operations, variant search, and clinical queri
 
 Comprehensive VEP-powered variant annotation, validation, and recoding system.
 
-**Module Documentation:** [app/phenopackets/validation/variant_validator.py](app/phenopackets/validation/variant_validator.py)
+**Module Documentation:** [app/phenopackets/validation/variant_validator/](app/phenopackets/validation/variant_validator/)
 
 **Key Features:**
 - **Variant Validation** - Validate HGVS, VCF, and rsID notations

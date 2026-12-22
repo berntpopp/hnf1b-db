@@ -1,6 +1,6 @@
 /**
  * Unit tests for utils/ageParser, focused on the onset-id-to-age map fixed
- * in Task 6 of docs/superpowers/plans/2026-07-30-ontology-data-quality.md.
+ * in Task 6 of .planning/archive/plans/2026-07-30-ontology-data-quality.md.
  *
  * `'HP:0034199': 0.08, // Neonatal onset (approx 1 month)` was wrong three
  * ways at once: HP:0034199 is "Late first trimester onset" (not neonatal),
@@ -67,7 +67,7 @@ describe('onsetClassToAge', () => {
 
 describe('getOrganSystem', () => {
   /**
-   * C2 (docs/superpowers/plans/2026-07-30-ontology-data-quality.md): migration
+   * C2 (.planning/archive/plans/2026-07-30-ontology-data-quality.md): migration
    * ca9950e rewrote all 460 stored occurrences of HP:0033133 to HP:0033132
    * ("Renal cortical hypoechogeneity" -> "Renal cortical hyperechogenicity",
    * the correct, characteristic HNF1B ultrasound finding), but this

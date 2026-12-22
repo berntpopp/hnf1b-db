@@ -5,7 +5,7 @@
 **Depends on:** the Phase 2 storage contract (landed: four vocabularies, laterality policy,
 `hnf1bCuration` block, async `DomainValidator`, export modes)
 **Spec it is written against:** [`2026-07-30-curation-data-model-design.md`](2026-07-30-curation-data-model-design.md)
-**ADR:** [`0003-ga4gh-conformance-debt.md`](../../adr/0003-ga4gh-conformance-debt.md) — its
+**ADR:** [`0003-ga4gh-conformance-debt.md`](../../../docs/adr/0003-ga4gh-conformance-debt.md) — its
 nonconformances are deliberate and this spec does not pay them.
 
 ## 1. The problem, measured

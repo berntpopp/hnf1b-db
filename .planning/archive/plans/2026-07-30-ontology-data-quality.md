@@ -9,7 +9,7 @@
 **Tech Stack:** Python 3.11, pytest, Alembic, SQLAlchemy 2 async, PostgreSQL 15; Vue 3 + Vitest.
 
 **Spec:** [`../specs/2026-07-30-ontology-data-quality-design.md`](../specs/2026-07-30-ontology-data-quality-design.md)
-**Findings:** [`../../ontology-defect-report-2026-07-30.md`](../../ontology-defect-report-2026-07-30.md)
+**Findings:** [`docs/ontology-defect-report-2026-07-30.md`](../../../docs/ontology-defect-report-2026-07-30.md)
 
 ## Global Constraints
 
@@ -425,7 +425,7 @@ JSONB path, not just hpo_terms_lookup.
 
 Production module so the curation DomainValidator can import it.
 
-Refs: docs/superpowers/specs/2026-07-30-ontology-data-quality-design.md §3.3"
+Refs: .planning/archive/specs/2026-07-30-ontology-data-quality-design.md §3.3"
 ```
 
 ---

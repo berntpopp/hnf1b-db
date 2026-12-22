@@ -2,9 +2,9 @@
 /**
  * Curation console end-to-end verification.
  *
- * Curation console plan (docs/superpowers/plans/2026-07-30-curation-console.md)
+ * Curation console plan (.planning/archive/plans/2026-07-30-curation-console.md)
  * Task 10 — "End-to-end verification against real sheet rows". Design spec:
- * docs/superpowers/specs/2026-07-30-curation-console-design.md §3.5, §5, §7.
+ * .planning/archive/specs/2026-07-30-curation-console-design.md §3.5, §5, §7.
  *
  * Tasks 1-9 (already landed) built the console at /phenopackets/create and
  * /phenopackets/:id/edit: six collapsible <CurationSection> blocks (Case,

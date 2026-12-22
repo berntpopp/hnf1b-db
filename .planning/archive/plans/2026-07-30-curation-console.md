@@ -16,7 +16,7 @@ against real sheet rows.
 PostgreSQL 15, pytest.
 
 **Spec:** [`../specs/2026-07-30-curation-console-design.md`](../specs/2026-07-30-curation-console-design.md)
-**ADR:** [`../../adr/0003-ga4gh-conformance-debt.md`](../../adr/0003-ga4gh-conformance-debt.md)
+**ADR:** [`docs/adr/0003-ga4gh-conformance-debt.md`](../../../docs/adr/0003-ga4gh-conformance-debt.md)
 
 ## Global Constraints
 

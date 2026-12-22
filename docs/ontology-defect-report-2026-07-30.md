@@ -184,7 +184,7 @@ sweep (`backend/tests/test_hpo_terms_config_conformance.py`).
 migrations `d4e8b1f60a27` (T1) and `efa98cccfa51` (T2–T5); T6, T8–T11 in
 `app/services/ontology_service.py` and `migration/phenopackets/hpo_mapper.py`; T7 was
 already fixed at source before this pass. See
-`docs/superpowers/plans/2026-07-30-ontology-data-quality.md` Tasks 3 and 6.
+`.planning/archive/plans/2026-07-30-ontology-data-quality.md` Tasks 3 and 6.
 
 **T12 and T13 are also now corrected**, in `app/core/config.py`'s
 `HPOTermsConfig.any_kidney`.
@@ -402,7 +402,7 @@ maps containing errors                         3
 (`app/services/ontology_service.py`, `migration/phenopackets/hpo_mapper.py`); the 408
 laterality annotations restored (migration `18cfc57307f6`); both label-laundering
 mechanisms deleted (`hpo_mapper._get_canonical_label`, `scripts/normalize_hpo_labels.py`).
-See `docs/superpowers/plans/2026-07-30-ontology-data-quality.md`.
+See `.planning/archive/plans/2026-07-30-ontology-data-quality.md`.
 
 **T12 and T13 also corrected the same day**, found by the same `check_label` sweep
 applied to a sixth independent hardcoded map (`app/core/config.py`'s
@@ -421,7 +421,7 @@ edit 6.
   laterality loss recorded in §3 above. The ADR's D5 deferral has been superseded by its
   Amendment 1, which authorizes the journalled, reversible restoration of the 408 annotations
   as data recovery. D1–D4 remain deferred.
-- `docs/superpowers/specs/2026-07-30-ontology-data-quality-design.md` and its plan —
+- `.planning/archive/specs/2026-07-30-ontology-data-quality-design.md` and its plan —
   rev 2, rewritten after adversarial review. The invariant is now three assertions
   anchored on the curator's description (§4 explains why a label-vs-id check cannot
   work), migration tests run against seeded fixtures because CI truncates the corpus,

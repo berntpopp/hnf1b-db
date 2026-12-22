@@ -8,8 +8,8 @@
 
 **Tech Stack:** Vue 3 (Options API + `<script setup>`), Vuetify 3, Vitest; FastAPI, SQLAlchemy 2 async, Alembic, PostgreSQL 15, pytest; FastMCP sidecar.
 
-**Spec:** [`docs/superpowers/specs/2026-07-30-curation-data-model-design.md`](../specs/2026-07-30-curation-data-model-design.md)
-**ADR:** [`docs/adr/0003-ga4gh-conformance-debt.md`](../../adr/0003-ga4gh-conformance-debt.md)
+**Spec:** [`.planning/archive/specs/2026-07-30-curation-data-model-design.md`](../specs/2026-07-30-curation-data-model-design.md)
+**ADR:** [`docs/adr/0003-ga4gh-conformance-debt.md`](../../../docs/adr/0003-ga4gh-conformance-debt.md)
 
 ## Global Constraints
 
@@ -394,7 +394,7 @@ term, matching the 424 corpus records that already use it. Notation is carried
 as a vcf expression. impact/caddScore are display-only, re-fetchable from
 POST /api/v2/variants/annotate.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md"
 ```
 
 ---
@@ -594,7 +594,7 @@ is dropped by remove_empty — adding one PMID would have persisted it.
 
 All 923 existing records have exactly six top-level keys.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md"
 ```
 
 ---
@@ -727,7 +727,7 @@ git commit -m "fix(curation): stop mutating the modelValue prop in cycleState (B
 [...arr] is a shallow copy, so updated[index].excluded = true wrote through to
 the parent's own element. Replace the element instead.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md"
 ```
 
 ---
@@ -1208,7 +1208,7 @@ dropping them.
 cohort_values deliberately has no not_reported member: the source states cohort
 for all 939 rows, so absence means 'not yet curated' rather than 'source silent'.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.6"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.6"
 ```
 
 ---
@@ -1393,7 +1393,7 @@ item shape. The pre-existing vocabulary endpoints are inconsistent — sex adds
 description, interpretation-status adds category, allelic-state and
 evidence-code key on id — and are deliberately left as they are.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.6"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.6"
 ```
 
 ---
@@ -1614,7 +1614,7 @@ agenesis already asserts unilaterality, so it must reject Bilateral as
 contradictory. Unilateral stays permitted: 20 source rows state "unilateral
 unspecified" on that term and dropping them would discard a curated annotation.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.4"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.4"
 ```
 
 ---
@@ -1836,7 +1836,7 @@ moleculeContext is constrained to the GA4GH enum including
 unspecified_molecule_context, closing B1 on the read side after Task 1 closed
 it on the write side. All 424 corpus records using it say 'genomic'.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.1, §4.7"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.1, §4.7"
 ```
 
 ---
@@ -2318,7 +2318,7 @@ documented trusted caller.
 
 Errors are HTTP 400 with {validation_errors: [...]}, matching crud.py:448.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.5"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.5"
 ```
 
 ---
@@ -2547,7 +2547,7 @@ conformant (default) strips hnf1bCuration; full returns the document as stored.
 conformant is explicitly NOT a claim of GA4GH validity — the corpus retains the
 debts in ADR 0003 — only that HNF1B-specific curation has been removed.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.6"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.6"
 ```
 
 ---
@@ -2672,7 +2672,7 @@ Extended explicitly rather than made generic: the five pre-existing vocabulary
 endpoints have four different item shapes, so a generic loader would special-
 case them anyway.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.6"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.6"
 ```
 
 ---
@@ -2826,7 +2826,7 @@ no-silent-gaps contract test.
 Classification shaping is deliberately untouched: ACMG stays in
 interpretationStatus per ADR 0003.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §4.8"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §4.8"
 ```
 
 ---
@@ -2954,7 +2954,7 @@ The whole reason curation lives in the JSONB rather than a side table is that
 it gets revisioning, audit, draft/publish isolation, rollback and the optimistic
 lock for free. These tests make that claim checkable.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md §2.7, §4.1"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md §2.7, §4.1"
 ```
 
 ---
@@ -3161,7 +3161,7 @@ git commit -m "test(curation): end-to-end verification of the storage contract
 Covers vocabulary reachability and shape, the HP:0000122 laterality asymmetry,
 a clean create page, and the §2.4 age-display regression.
 
-Refs: docs/superpowers/specs/2026-07-30-curation-data-model-design.md"
+Refs: .planning/archive/specs/2026-07-30-curation-data-model-design.md"
 ```
 
 ---

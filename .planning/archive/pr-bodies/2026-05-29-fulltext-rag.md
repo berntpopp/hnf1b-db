@@ -1,6 +1,6 @@
 ## Publication Abstracts, Open-Access Full Text & Hybrid Retrieval (RAG)
 
-Implements `docs/superpowers/specs/2026-05-29-publication-fulltext-rag-design.md`.
+Implements `.planning/archive/specs/2026-05-29-publication-fulltext-rag-design.md`.
 
 Populates, license-safely, for the 137 referenced publications: **abstracts** (fixes the latent esummary-can't-return-abstracts bug via `efetch`), **license-gated open-access full-text passages**, and **hybrid (lexical + optional semantic) retrieval** over those passages — exposed via a new public API endpoint and a new MCP tool, suitable for RAG.
 

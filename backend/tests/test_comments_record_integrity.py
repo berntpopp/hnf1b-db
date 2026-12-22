@@ -5,7 +5,7 @@ on deleted_at, so soft-deleted phenopackets are still valid comment targets.
 Hard-deleted (row-gone) records must still raise RecordNotFound.
 
 Spec reference:
-  docs/superpowers/specs/
+  .planning/archive/specs/
   2026-04-14-wave-7-d2-comments-and-clone-advancement-design.md §5.2 C3.
 """
 

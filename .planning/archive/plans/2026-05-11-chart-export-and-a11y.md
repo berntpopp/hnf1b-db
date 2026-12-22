@@ -8,7 +8,7 @@
 
 **Tech Stack:** Vue 3 (Options + Composition API), Vuetify 3, D3 v7, Vitest + happy-dom, Playwright, file-saver, axe-core via existing CI.
 
-**Spec:** `docs/superpowers/specs/2026-05-11-chart-export-and-a11y-design.md` (commit `c25ffdd`)
+**Spec:** `.planning/archive/specs/2026-05-11-chart-export-and-a11y-design.md` (commit `c25ffdd`)
 
 ---
 
@@ -1594,8 +1594,8 @@ gh pr create --title "feat(charts): export (PNG/CSV/SVG) + a11y across analyses 
 - Wraps each chart in an ARIA-described container with a `<details>` data-table fallback (WCAG 2.1 A: 1.1.1, 1.4.1, 2.1.1)
 - Promotes `.sr-only` to the global stylesheet
 
-Spec: `docs/superpowers/specs/2026-05-11-chart-export-and-a11y-design.md`
-Plan: `docs/superpowers/plans/2026-05-11-chart-export-and-a11y.md`
+Spec: `.planning/archive/specs/2026-05-11-chart-export-and-a11y-design.md`
+Plan: `.planning/archive/plans/2026-05-11-chart-export-and-a11y.md`
 
 ## Out of scope (deliberate, separate issues)
 - Colorblind pattern fills (data table fallback satisfies 1.4.1)
@@ -1620,7 +1620,7 @@ Watch the PR's GitHub Actions. If any job fails, investigate and fix before requ
 
 ## Self-Review
 
-**Spec coverage check (against `docs/superpowers/specs/2026-05-11-chart-export-and-a11y-design.md`):**
+**Spec coverage check (against `.planning/archive/specs/2026-05-11-chart-export-and-a11y-design.md`):**
 - 7 chart components updated → Tasks 8–14 (one per chart) ✓
 - `chartExport.js` (PNG/CSV/SVG + filename) → Tasks 2–5 ✓
 - `ChartExportMenu.vue` → Task 7 ✓

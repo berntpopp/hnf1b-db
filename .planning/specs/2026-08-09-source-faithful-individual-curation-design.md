@@ -4,7 +4,7 @@
 
 **Status:** Approved direction; implementation pending
 
-**Supersedes for active implementation:** the source-cardinality and losslessness assumptions in `docs/superpowers/specs/2026-07-30-curation-data-model-design.md` and `docs/superpowers/specs/2026-07-30-curation-console-design.md`
+**Supersedes for active implementation:** the source-cardinality and losslessness assumptions in `.planning/archive/specs/2026-07-30-curation-data-model-design.md` and `.planning/archive/specs/2026-07-30-curation-console-design.md`
 
 **Companion review:** `.planning/reviews/2026-08-09-pr-422-cross-layer-review.md`
 

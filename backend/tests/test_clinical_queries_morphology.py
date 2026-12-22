@@ -26,7 +26,7 @@ from app.phenopackets.clinical_queries import MORPHOLOGY_TERM_LABELS
 #   HP:0000113 -> "Polycystic kidney dysplasia" (matches this map's label
 #     exactly; "Polycystic kidneys" is also a listed synonym)
 # scripts/refresh_ontology_snapshot.py now resolves both (Task 5,
-# docs/superpowers/plans/2026-07-30-ontology-data-quality.md), closing the
+# .planning/archive/plans/2026-07-30-ontology-data-quality.md), closing the
 # gap this test used to document explicitly.
 
 
