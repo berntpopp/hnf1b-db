@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, Field
 
 
@@ -30,53 +28,12 @@ class GlobalSearchResponse(BaseModel):
     """Response for global search endpoint."""
 
     results: list[SearchResultItem] = Field(default_factory=list)
-    total: int = Field(..., description="Total matching results across all types")
+    total: int = Field(
+        ..., description="Total matching results (of the requested type, if any)"
+    )
     page: int = Field(1, description="Current page number")
     page_size: int = Field(20, description="Results per page")
     summary: dict[str, int] = Field(
         default_factory=dict,
-        description="Result counts grouped by type",
+        description="Result counts grouped by type, whatever type was requested",
     )
-
-
-class CursorPageInfo(BaseModel):
-    """Cursor pagination metadata."""
-
-    page_size: int = Field(..., alias="pageSize")
-    has_next_page: bool = Field(..., alias="hasNextPage")
-    has_previous_page: bool = Field(..., alias="hasPreviousPage")
-    start_cursor: str | None = Field(None, alias="startCursor")
-    end_cursor: str | None = Field(None, alias="endCursor")
-
-    model_config = {"populate_by_name": True}
-
-
-class PhenopacketSearchResult(BaseModel):
-    """Individual phenopacket in search results."""
-
-    id: str
-    type: str = "phenopacket"
-    attributes: dict[str, Any]
-    meta: dict[str, Any] | None = None
-
-
-class PhenopacketSearchResponse(BaseModel):
-    """Response for phenopacket search endpoint."""
-
-    data: list[PhenopacketSearchResult]
-    meta: dict[str, Any] = Field(default_factory=dict)
-    links: dict[str, str | None] = Field(default_factory=dict)
-
-
-class FacetItem(BaseModel):
-    """Individual facet value with count."""
-
-    value: str | bool
-    label: str
-    count: int
-
-
-class SearchFacetsResponse(BaseModel):
-    """Response for search facets endpoint."""
-
-    facets: dict[str, list[FacetItem]]

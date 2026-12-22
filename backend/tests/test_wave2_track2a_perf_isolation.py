@@ -33,6 +33,7 @@ async def test_track2a_indexes_exist_and_dead_indexes_dropped(db_session):
         "idx_phenopacket_revisions_interpretations_gin",
         "idx_phenopacket_revisions_diseases_gin",
         "idx_phenopacket_revisions_external_refs_gin",
+        "idx_phenopacket_revisions_search_vector",
     ]
     for idx_name in expected_partial_gins:
         assert idx_name in rev_indexes, f"Missing partial GIN index: {idx_name}"
@@ -63,6 +64,20 @@ async def test_track2a_indexes_exist_and_dead_indexes_dropped(db_session):
         "idx_phenopacket_hpo_terms",
         "idx_phenopacket_variant_labels",
         "idx_phenopacket_medical_actions",
+        # Never used by any query (audit 2026-12), dropped by a3c0f1e20004.
+        "idx_phenopacket_text_search",
+        "idx_phenopacket_subject",
+        "idx_phenopacket_measurements",
+        "idx_phenopacket_features_gin",
+        "idx_phenopacket_interpretations_gin",
+        "idx_phenopacket_diseases_gin",
+        "idx_phenopackets_external_references",
+        "idx_phenopackets_fulltext_search",
+        "idx_variant_descriptor_id",
+        "idx_variant_expressions",
+        "idx_variant_structural_type",
+        "idx_variant_classification",
+        "uq_phenopackets_phenopacket_id",
     ]
     for idx_name in dropped_indexes:
         assert idx_name not in pp_indexes, f"Index {idx_name} should have been dropped"
@@ -89,12 +104,12 @@ async def test_track2a_materialized_views_join_published_revisions(db_session):
             "SELECT matviewname, definition FROM pg_matviews "
             "WHERE matviewname IN ("
             "'mv_feature_aggregation', 'mv_disease_aggregation', "
-            "'mv_sex_distribution', 'mv_summary_statistics')"
+            "'mv_sex_distribution')"
         )
     )
     views = {row[0]: row[1] for row in result.fetchall()}
 
-    assert len(views) == 4, f"Expected 4 MVs, found: {list(views.keys())}"
+    assert len(views) == 3, f"Expected 3 MVs, found: {list(views.keys())}"
     for view_name, definition in views.items():
         assert "phenopacket_revisions" in definition, (
             f"{view_name} does not join phenopacket_revisions"

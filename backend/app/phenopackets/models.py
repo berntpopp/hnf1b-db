@@ -11,6 +11,7 @@ from pydantic_core import PydanticCustomError
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Column,
     Computed,
     DateTime,
     ForeignKey,
@@ -19,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -89,9 +91,10 @@ class Phenopacket(Base):
         comment="Operational provenance only: source_bound, legacy_unbound, or manual",
     )
 
-    # Full-text search vector
+    # Full-text search vector of the working copy, filled by a database trigger
+    # that calls phenopacket_search_vector(). Deferred: only SQL ever uses it.
     search_vector: Mapped[Optional[Any]] = mapped_column(
-        TSVECTOR, nullable=True, index=True
+        TSVECTOR, nullable=True, deferred=True
     )
 
     # Generated columns for server-side sorting (computed by PostgreSQL)
@@ -337,7 +340,22 @@ class PhenopacketRevision(Base):
             "parent_revision_id",
         ),
         Index("idx_phenopacket_revisions_actor_id", "actor_id"),
+        # Curated searchable text, computed by PostgreSQL.
+        Column(
+            "search_vector",
+            TSVECTOR,
+            Computed("phenopacket_search_vector(content_jsonb)", persisted=True),
+        ),
+        Index(
+            "idx_phenopacket_revisions_search_vector",
+            "search_vector",
+            postgresql_using="gin",
+            postgresql_where=text("state = 'published'"),
+        ),
     )
+    # A mapped generated column is read back by every INSERT. Only searches need
+    # this one; they reach it through __table__.
+    __mapper_args__ = {"exclude_properties": ["search_vector"]}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     record_id: Mapped[uuid.UUID] = mapped_column(

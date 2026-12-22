@@ -1,6 +1,5 @@
 """Global unified search service.
 
-Extracted from the monolithic ``search/services.py`` during Wave 4.
 Orchestrates :class:`GlobalSearchRepository` — no SQL lives here.
 """
 
@@ -35,7 +34,11 @@ class GlobalSearchService:
         pagination: PaginationParams,
         type_filter: str | None = None,
     ) -> GlobalSearchResponse:
-        """Execute global search with pagination."""
+        """Execute global search with pagination.
+
+        ``summary`` always covers every type; ``total`` counts what the pages
+        hold, so it follows ``type_filter``.
+        """
         if not query or len(query.strip()) < 1:
             return GlobalSearchResponse(
                 results=[],
@@ -53,7 +56,7 @@ class GlobalSearchService:
         )
 
         summary = await self.repo.count(query)
-        total = sum(summary.values())
+        total = summary.get(type_filter, 0) if type_filter else sum(summary.values())
 
         return GlobalSearchResponse(
             results=[SearchResultItem(**r) for r in results],
@@ -74,11 +77,3 @@ class GlobalSearchService:
 
         results = await self.repo.autocomplete(query, limit)
         return AutocompleteResponse(results=[SearchResultItem(**r) for r in results])
-
-    async def refresh_index(self, concurrently: bool = True) -> None:
-        """Refresh the materialized view.
-
-        Args:
-            concurrently: If True, doesn't block reads during refresh.
-        """
-        await self.repo.refresh(concurrently)

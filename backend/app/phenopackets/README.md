@@ -31,7 +31,8 @@ app/phenopackets/
 - `PUT /phenopackets/{id}` - Update phenopacket (auth required)
 - `DELETE /phenopackets/{id}` - Delete phenopacket (auth required)
 - `GET /phenopackets/batch` - Batch fetch by IDs (prevents N+1)
-- `POST /phenopackets/search` - Advanced search with filters
+- `GET /phenopackets/search` - Full-text and filtered search (cursor or `page[number]` paging)
+- `GET /phenopackets/search/facets` - Facet counts for the same filters
 
 ### Variant Endpoints
 
@@ -167,16 +168,13 @@ All user inputs are validated before database queries:
 
 ### Database Indexes
 
-GIN indexes on JSONB paths (see `alembic/versions/003_add_variant_search_indexes.py`):
-- `idx_variant_descriptor_id` - Fast variant ID lookups
-- `idx_variant_expressions` - Fast HGVS notation search
-- `idx_variant_structural_type` - Fast type filtering
-- `idx_variant_classification` - Fast classification filtering
-
-**Performance Impact:**
-- Before indexes: ~500ms (sequential scan)
-- After indexes: ~50ms (index scan)
-- **10x faster** variant searches
+Public reads go through the published revision, so the GIN indexes that serve
+them are on `phenopacket_revisions` (see `models.py`), partial on
+`state = 'published'`. A query must repeat that predicate to use them:
+- `idx_phenopacket_revisions_search_vector` - Full-text search
+- `idx_phenopacket_revisions_features_gin` - Filter by HPO term
+- `idx_phenopacket_revisions_interpretations_gin` - Filter by gene
+- `idx_phenopacket_revisions_external_refs_gin` - Filter by publication
 
 ### Batch Endpoints
 

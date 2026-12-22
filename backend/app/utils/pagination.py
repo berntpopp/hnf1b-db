@@ -1,15 +1,14 @@
 """Pagination utilities for JSON:API v1.1 responses.
 
 This module provides offset-based pagination (page[number]/page[size]) for
-direct page access and navigation. All endpoints use offset pagination
-for consistency and best user experience.
+direct page access and navigation, and cursor-based pagination for complete
+enumeration. Only phenopacket search offers cursors.
 
 Usage:
     from app.utils.pagination import (
         build_offset_links,
         build_offset_response,
         parse_sort_parameter,
-        # Legacy cursor functions (deprecated)
         encode_cursor,
         decode_cursor,
         build_cursor_links,
@@ -20,14 +19,14 @@ Usage:
 import base64
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
 from fastapi import HTTPException, status
 
 from app.models.json_api import (
-    # Cursor pagination models (legacy)
+    # Cursor pagination models
     CursorLinksObject,
     CursorMetaObject,
     CursorPageMeta,
@@ -40,7 +39,7 @@ from app.models.json_api import (
 )
 
 # =============================================================================
-# OFFSET-BASED PAGINATION (Primary - Recommended)
+# OFFSET-BASED PAGINATION
 # =============================================================================
 
 
@@ -159,15 +158,15 @@ def build_offset_response(
 
 
 # =============================================================================
-# CURSOR-BASED PAGINATION (Legacy - Deprecated)
+# CURSOR-BASED PAGINATION
 # =============================================================================
 
 
 def encode_cursor(data: Dict[str, Any]) -> str:
     """Encode cursor data to opaque Base64 token.
 
-    The cursor contains fields that uniquely identify a record position
-    for stable pagination (typically id + created_at for deterministic ordering).
+    The cursor must hold every field the results are ordered by, most often
+    created_at with id as the tie-breaker; otherwise pages skip records.
 
     Args:
         data: Dictionary with cursor fields
@@ -180,16 +179,14 @@ def encode_cursor(data: Dict[str, Any]) -> str:
         >>> encode_cursor({"id": uuid.UUID("..."), "created_at": dt})
         'eyJpZCI6Ii4uLiIsImNyZWF0ZWRfYXQiOiIyMDI1LTAxLTAxIn0='
     """
-    serializable_data = {}
+    serializable_data: Dict[str, Any] = {}
     for key, value in data.items():
         if isinstance(value, datetime):
             serializable_data[key] = value.isoformat()
-        elif isinstance(value, uuid.UUID):
-            serializable_data[key] = str(value)
-        elif hasattr(value, "__str__"):
-            serializable_data[key] = str(value)
-        else:
+        elif isinstance(value, (int, float)):
             serializable_data[key] = value
+        else:
+            serializable_data[key] = str(value)
 
     json_str = json.dumps(serializable_data, separators=(",", ":"))
     return base64.urlsafe_b64encode(json_str.encode()).decode()
@@ -218,18 +215,19 @@ def decode_cursor(cursor: str) -> Dict[str, Any]:
         if not isinstance(data, dict):
             raise ValueError("Invalid cursor format: cursor must be a JSON object")
 
-        # Convert created_at string back to datetime
+        # Convert created_at string back to datetime. Converting to UTC also
+        # rejects offsets that would push the value out of range later.
         if "created_at" in data:
             data["created_at"] = datetime.fromisoformat(
                 data["created_at"].replace("Z", "+00:00")
-            )
+            ).astimezone(timezone.utc)
 
         # Convert id string back to UUID
         if "id" in data:
             data["id"] = uuid.UUID(data["id"])
 
         return data
-    except (ValueError, json.JSONDecodeError, KeyError, TypeError) as e:
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError) as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid cursor format: {e}",
@@ -409,28 +407,3 @@ def parse_sort_parameter(
         result.append((field_name, direction))
 
     return result
-
-
-def calculate_range_text(current_start: int, current_end: int, has_more: bool) -> str:
-    """Calculate display text for cursor pagination range.
-
-    Since cursor pagination doesn't know total count, we show
-    a relative position indicator.
-
-    Args:
-        current_start: Index of first item on current page (1-indexed)
-        current_end: Index of last item on current page
-        has_more: Whether there are more pages
-
-    Returns:
-        Range text like "1-20" or "21-40 ..."
-
-    Example:
-        >>> calculate_range_text(1, 20, True)
-        "1-20 ..."
-        >>> calculate_range_text(21, 40, False)
-        "21-40"
-    """
-    if has_more:
-        return f"{current_start}-{current_end} ..."
-    return f"{current_start}-{current_end}"
