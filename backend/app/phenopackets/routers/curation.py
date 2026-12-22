@@ -22,11 +22,14 @@ from app.phenopackets.curation.api_models import (
     ResolutionAppendRequest,
 )
 from app.phenopackets.repositories import PhenopacketRepository
+from app.phenopackets.routers.state_errors import (
+    STATE_SERVICE_ERRORS,
+    describe_state_error,
+)
 from app.phenopackets.services.curation_service import (
     CurationService,
     CurationServiceError,
 )
-from app.phenopackets.services.state_service import PhenopacketStateService
 
 router = APIRouter(tags=["phenopackets-curation"])
 
@@ -86,33 +89,12 @@ def _raise_service_error(error: CurationServiceError) -> NoReturn:
     ) from error
 
 
-def _map_state_error(error: Exception) -> NoReturn:
-    if isinstance(error, PhenopacketStateService.RecordNotFound):
-        raise HTTPException(
-            status_code=404,
-            detail=_curation_error_detail("not_found", "Phenopacket not found"),
-        ) from error
-    if isinstance(error, PhenopacketStateService.RevisionMismatch):
-        raise HTTPException(
-            status_code=409,
-            detail=_curation_error_detail("revision_mismatch", str(error)),
-        ) from error
-    if isinstance(error, PhenopacketStateService.EditInProgress):
-        raise HTTPException(
-            status_code=409,
-            detail=_curation_error_detail("edit_in_progress", str(error)),
-        ) from error
-    if isinstance(error, PhenopacketStateService.ForbiddenNotOwner):
-        raise HTTPException(
-            status_code=403,
-            detail=_curation_error_detail("forbidden_not_owner", str(error)),
-        ) from error
-    if isinstance(error, PhenopacketStateService.InvalidTransition):
-        raise HTTPException(
-            status_code=409,
-            detail=_curation_error_detail("invalid_transition", str(error)),
-        ) from error
-    raise error
+def _raise_state_error(error: Exception) -> NoReturn:
+    described = describe_state_error(error)
+    raise HTTPException(
+        status_code=described.status,
+        detail=_curation_error_detail(described.code, described.message),
+    ) from error
 
 
 @router.get(
@@ -195,14 +177,8 @@ async def patch_report(
         return await _write_response(updated, response, db)
     except CurationServiceError as error:
         _raise_service_error(error)
-    except (
-        PhenopacketStateService.RecordNotFound,
-        PhenopacketStateService.RevisionMismatch,
-        PhenopacketStateService.EditInProgress,
-        PhenopacketStateService.ForbiddenNotOwner,
-        PhenopacketStateService.InvalidTransition,
-    ) as error:
-        _map_state_error(error)
+    except STATE_SERVICE_ERRORS as error:
+        _raise_state_error(error)
 
 
 @router.post(
@@ -227,14 +203,8 @@ async def append_correction(
         return await _write_response(updated, response, db)
     except CurationServiceError as error:
         _raise_service_error(error)
-    except (
-        PhenopacketStateService.RecordNotFound,
-        PhenopacketStateService.RevisionMismatch,
-        PhenopacketStateService.EditInProgress,
-        PhenopacketStateService.ForbiddenNotOwner,
-        PhenopacketStateService.InvalidTransition,
-    ) as error:
-        _map_state_error(error)
+    except STATE_SERVICE_ERRORS as error:
+        _raise_state_error(error)
 
 
 @router.post(
@@ -259,11 +229,5 @@ async def append_resolution(
         return await _write_response(updated, response, db)
     except CurationServiceError as error:
         _raise_service_error(error)
-    except (
-        PhenopacketStateService.RecordNotFound,
-        PhenopacketStateService.RevisionMismatch,
-        PhenopacketStateService.EditInProgress,
-        PhenopacketStateService.ForbiddenNotOwner,
-        PhenopacketStateService.InvalidTransition,
-    ) as error:
-        _map_state_error(error)
+    except STATE_SERVICE_ERRORS as error:
+        _raise_state_error(error)

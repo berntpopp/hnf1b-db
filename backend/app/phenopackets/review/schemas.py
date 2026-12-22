@@ -25,6 +25,7 @@ ReviewAction = Literal[
     "submit",
     "resubmit",
     "archive",
+    "discard_draft",
     "create_issue",
     "request_changes",
     "withdraw",

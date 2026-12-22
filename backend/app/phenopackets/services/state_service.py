@@ -1,4 +1,4 @@
-"""PhenopacketStateService — the four §6 transaction sequences.
+"""PhenopacketStateService — the §6 transaction sequences and draft discard.
 
 Every public method acquires ``SELECT ... FOR UPDATE`` on the phenopacket row,
 checks the optimistic lock, and stages one append-only revision. Callers own
@@ -32,8 +32,10 @@ from app.phenopackets.services.revision_ledger import (
     build_ledger_v2_payload,
     content_sha256,
     ledger_sha256,
+    published_origin_id,
 )
 from app.phenopackets.services.transitions import (
+    DISCARDABLE_STATES,
     Role,
     State,
     TransitionError,
@@ -158,6 +160,7 @@ class PhenopacketStateService:
             select(PhenopacketRevision)
             .where(PhenopacketRevision.record_id == record_id)
             .order_by(PhenopacketRevision.revision_number.desc())
+            .limit(1)
         )
         return result.scalars().first()
 
@@ -177,12 +180,18 @@ class PhenopacketStateService:
         import_run_id: UUID | None = None,
         decision_metadata: dict[str, Any] | None = None,
     ) -> PhenopacketRevision:
-        """Append and flush a revision; never update historical revision rows."""
+        """Append and flush a revision; never update historical revision rows.
+
+        ``from_state`` is ``None`` only for the revision that creates a record,
+        so any other call also marks ``actor`` as the record's last editor.
+        """
         parent = parent_revision_id
         if parent is None:
             latest = await self._latest_revision_row(pp.id)
             parent = latest.id if latest is not None else None
         pp.revision += 1
+        if from_state is not None:
+            pp.updated_by_id = actor.id
         curation = content.get("hnf1bCuration", {})
         projection_payload = {
             field: content.get(field)
@@ -428,11 +437,7 @@ class PhenopacketStateService:
         Delegates to :meth:`_publish` for ``to_state='published'`` (§6.2).
         All other transitions follow the §6.4 simple-transition path.
         """
-        reason = reason.strip()
-        if not reason or len(reason) > 500:
-            raise self.InvalidRationale(
-                "Transition rationale must contain 1 to 500 non-whitespace characters."
-            )
+        reason = self._normalized_rationale(reason)
         if to_state == "approved" and not isinstance(attestation, ApprovalAttestation):
             raise self.AttestationRequired(
                 "Approval requires affirmative independent-review and "
@@ -483,23 +488,6 @@ class PhenopacketStateService:
                 0,
                 action="request_changes",
             )
-
-        if to_state == "in_review":
-            if (
-                pp.editing_revision_id is not None
-                and pp.head_published_revision_id is not None
-            ):
-                editing_rev = await self.db.get(
-                    PhenopacketRevision, pp.editing_revision_id
-                )
-                if editing_rev is not None and editing_rev.content_jsonb is not None:
-                    editing_rev.content_jsonb = self._canonicalize_for_persistence(
-                        editing_rev.content_jsonb, publish=True
-                    )
-            else:
-                pp.phenopacket = self._canonicalize_for_persistence(
-                    pp.phenopacket, publish=True
-                )
 
         if to_state == "published":
             res = await self._publish(
@@ -672,6 +660,12 @@ class PhenopacketStateService:
             editing_rev = await self.db.get(PhenopacketRevision, pp.editing_revision_id)
             if editing_rev is not None and editing_rev.content_jsonb is not None:
                 content_to_snapshot = editing_rev.content_jsonb
+        if to_state == "in_review":
+            # Reviewers approve exactly what gets published. The canonical form
+            # goes into the new snapshot only: the draft row is append-only.
+            content_to_snapshot = self._canonicalize_for_persistence(
+                content_to_snapshot, publish=True
+            )
 
         # Compute the patch against the *previous transition's* content, not the
         # latest draft-in-progress row. After a clone + in-place save the latest
@@ -729,6 +723,84 @@ class PhenopacketStateService:
         # Transaction ownership remains with the router/caller.
         await self.db.flush()
         return pp, rev
+
+    async def discard_draft(
+        self,
+        record_id: UUID,
+        *,
+        reason: str,
+        expected_revision: int,
+        actor: User,
+    ) -> tuple[Phenopacket, PhenopacketRevision]:
+        """Abandon the open draft of a published record; public content stays.
+
+        Appends a ``published`` revision that repeats the current head and moves
+        the head pointer to it. The discarded revisions stay in the ledger, and
+        because a review cycle starts after the head, their open issues and
+        contributors no longer affect the next cycle.
+
+        Only a draft still in its author's hands can go: a candidate under
+        review has to be withdrawn, and an approved one reopened, first.
+
+        Raises:
+            InvalidRationale: ``reason`` is blank or too long.
+            RecordNotFound: The record does not exist or is soft-deleted.
+            RevisionMismatch: ``expected_revision`` is not current.
+            InvalidTransition: There is no discardable draft.
+            ForbiddenNotOwner: A curator does not own the draft.
+        """
+        reason = self._normalized_rationale(reason)
+        pp = await self._lock_and_check(record_id, expected_revision)
+        effective = await self._effective_state(pp)
+        if pp.head_published_revision_id is None:
+            raise self.InvalidTransition(
+                "only a draft of a published record can be discarded"
+            )
+        if effective not in DISCARDABLE_STATES:
+            raise self.InvalidTransition(
+                f"cannot discard a draft whose effective state is {effective!r}"
+            )
+        if actor.role != "admin" and not self._is_owner(pp, actor):
+            raise self.ForbiddenNotOwner(
+                f"actor {actor.id} is not the draft owner ({pp.draft_owner_id})"
+            )
+
+        discarded = await self.db.get(PhenopacketRevision, pp.editing_revision_id)
+        head = await self.db.get(PhenopacketRevision, pp.head_published_revision_id)
+        assert discarded is not None and head is not None  # enforced by foreign keys
+        content = deepcopy(head.content_jsonb)
+        revision = await self._append_revision(
+            pp,
+            state="published",
+            content=content,
+            change_patch=compute_json_patch(discarded.content_jsonb, content),
+            change_reason=reason,
+            actor=actor,
+            from_state=effective,
+            to_state="published",
+            event_type="draft_discarded",
+            parent_revision_id=discarded.id,
+            decision_metadata={
+                "schemaVersion": 1,
+                "discarded_revision_id": discarded.id,
+                "published_revision_id": published_origin_id(head),
+            },
+        )
+        pp.head_published_revision_id = revision.id
+        pp.editing_revision_id = None
+        pp.editing_revision = None
+        pp.draft_owner_id = None
+        await self.db.flush()
+        return pp, revision
+
+    def _normalized_rationale(self, reason: str) -> str:
+        """Return a trimmed rationale of 1 to 500 characters or raise."""
+        reason = reason.strip()
+        if not reason or len(reason) > 500:
+            raise self.InvalidRationale(
+                "Transition rationale must contain 1 to 500 non-whitespace characters."
+            )
+        return reason
 
     async def _publish(
         self,

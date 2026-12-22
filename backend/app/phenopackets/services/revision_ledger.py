@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.phenopackets.curation.hashing import sha256_digest
+from app.phenopackets.models import PhenopacketRevision
 
 
 def content_sha256(content: Mapping[str, Any]) -> str:
@@ -53,3 +54,14 @@ def build_ledger_v2_payload(
 def ledger_sha256(payload: Mapping[str, Any]) -> str:
     """Return the canonical digest of a complete version-two ledger payload."""
     return sha256_digest(payload)
+
+
+def published_origin_id(head: PhenopacketRevision) -> int:
+    """Return the revision that actually published this head's content.
+
+    Discarding a draft repeats the head in a new revision, which records the
+    curator who discarded rather than the administrator who published.
+    """
+    if head.event_type == "draft_discarded" and head.decision_metadata:
+        return int(head.decision_metadata["published_revision_id"])
+    return int(head.id)
