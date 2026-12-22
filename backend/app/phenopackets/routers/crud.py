@@ -39,7 +39,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_optional_user, is_curator_or_admin, require_curator
+from app.auth import (
+    get_optional_user,
+    is_curator_or_admin,
+    require_admin,
+    require_curator,
+)
 from app.database import get_db
 from app.models.json_api import JsonApiResponse
 from app.models.user import User
@@ -50,6 +55,7 @@ from app.phenopackets.models import (
     PhenopacketCreate,
     PhenopacketDelete,
     PhenopacketResponse,
+    PhenopacketRestore,
     PhenopacketRevision,
     PhenopacketUpdate,
 )
@@ -68,24 +74,27 @@ from app.phenopackets.repositories import (
 )
 from app.phenopackets.review.structural import structural_capabilities
 from app.phenopackets.routers.crud_helpers import parse_sort_parameter
+from app.phenopackets.routers.state_errors import (
+    STATE_SERVICE_ERRORS,
+    state_http_exception,
+)
+from app.phenopackets.services.batch_import_service import run_batch_import
 from app.phenopackets.services.phenopacket_service import (
     PhenopacketService,
     ServiceConflict,
-    ServiceDatabaseError,
+    ServiceError,
     ServiceNotFound,
     ServiceValidationError,
-    stamp_curated_at,
 )
 from app.phenopackets.services.representation_service import (
     RepresentationValidationError,
     normalized_representation,
     represent,
 )
+from app.phenopackets.services.revision_ledger import published_origin_id
 from app.phenopackets.services.state_service import PhenopacketStateService
-from app.phenopackets.validation.domain import DomainValidator
-from app.phenopackets.validator import PhenopacketSanitizer, PhenopacketValidator
 from app.utils.pagination import build_offset_response
-from migration.typed_import_service import run_batch_import
+from app.utils.search_text import MAX_PAGE_NUMBER, SearchText
 
 router = APIRouter(tags=["phenopackets-crud"])
 logger = logging.getLogger(__name__)
@@ -94,6 +103,19 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _service_http_exception(error: ServiceError) -> HTTPException:
+    """Map a ``PhenopacketService`` failure to its HTTP error."""
+    if isinstance(error, ServiceValidationError):
+        return HTTPException(
+            status_code=400, detail={"validation_errors": error.errors}
+        )
+    if isinstance(error, ServiceNotFound):
+        return HTTPException(status_code=404, detail="Phenopacket not found")
+    if isinstance(error, ServiceConflict):
+        return HTTPException(status_code=409, detail=error.detail)
+    return HTTPException(status_code=500, detail=str(error))
 
 
 def _base_list_query() -> Any:
@@ -120,6 +142,7 @@ async def list_phenopackets(
         1,
         alias="page[number]",
         ge=1,
+        le=MAX_PAGE_NUMBER,
         description="Page number (1-indexed)",
     ),
     page_size: int = Query(
@@ -130,7 +153,7 @@ async def list_phenopackets(
         description="Items per page (max: 1000)",
     ),
     # Filters
-    filter_sex: Optional[str] = Query(
+    filter_sex: Optional[SearchText] = Query(
         None, alias="filter[sex]", description="Filter by subject sex"
     ),
     filter_has_variants: Optional[bool] = Query(
@@ -423,16 +446,29 @@ async def get_phenopacket(
                 current_user,
                 effective_state,
                 pp.draft_owner_id,
+                has_published_head=pp.head_published_revision_id is not None,
             ),
         )
     else:
         public_content = await resolve_public_content(db, pp)
-        if public_content is None:
+        head = await db.get(PhenopacketRevision, pp.head_published_revision_id)
+        if public_content is None or head is None:
             raise HTTPException(status_code=404, detail="Phenopacket not found")
+        # The record's own counters move with every unpublished draft save, and
+        # its editors are staff accounts: describe the published version instead.
+        published = await db.get(PhenopacketRevision, published_origin_id(head))
+        assert published is not None
         return build_phenopacket_response(
             pp,
             phenopacket_override=public_content,
             include_state=False,
+        ).model_copy(
+            update={
+                "revision": published.revision_number,
+                "updated_at": published.created_at,
+                "created_by": None,
+                "updated_by": None,
+            }
         )
 
 
@@ -534,14 +570,9 @@ async def create_phenopacket(
             phenopacket_data, actor_id=current_user.id
         )
         await db.commit()
-    except ServiceValidationError as exc:
-        raise HTTPException(
-            status_code=400, detail={"validation_errors": exc.errors}
-        ) from exc
-    except ServiceConflict as exc:
-        raise HTTPException(status_code=409, detail=exc.detail) from exc
-    except ServiceDatabaseError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except ServiceError as exc:
+        await db.rollback()
+        raise _service_http_exception(exc) from exc
     return build_phenopacket_response(new_phenopacket, include_state=True)
 
 
@@ -556,6 +587,7 @@ async def create_phenopacket(
 )
 async def import_batch(
     request: BatchImportRequest,
+    background_tasks: BackgroundTasks,
     dry_run: bool = Query(True, description="When true, write nothing to database"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -566,6 +598,7 @@ async def import_batch(
         request.phenopackets,
         dry_run=dry_run,
         actor=current_user,
+        background_tasks=background_tasks,
     )
 
 
@@ -584,22 +617,15 @@ async def update_phenopacket(
     - ``state='published'`` → clone-to-draft (§6.1): a new revision row is
       created, ``editing_revision_id`` and ``draft_owner_id`` are set, the
       public head pointer remains unchanged (I1).
-    - ``state ∈ {draft, changes_requested}`` → in-place save (§6.3): the
-      working copy is updated in place, no new revision row is written.
+    - ``state ∈ {draft, changes_requested}`` → in-place save (§6.3): a
+      ``draft_saved`` revision is appended and becomes the open draft.
     - Any other state → 409 ``invalid_transition`` (withdraw or resubmit first).
-
-    Exception → HTTP mapping:
-    - ``RecordNotFound``     → 404 not found / soft-deleted during race
-    - ``RevisionMismatch``  → 409 revision_mismatch
-    - ``EditInProgress``    → 409 edit_in_progress
-    - ``ForbiddenNotOwner`` → 403 forbidden_not_owner
-    - ``InvalidTransition`` → 409 invalid_transition
 
     Raises:
         404: Phenopacket not found or soft-deleted
         409: Conflict (revision mismatch, edit in progress, invalid state)
         403: Forbidden (not draft owner)
-        400: Validation error
+        400: Validation error, or a document id that is not this record's
     """
     if phenopacket_data.revision is None and if_match is None:
         raise HTTPException(
@@ -640,66 +666,26 @@ async def update_phenopacket(
             },
         )
 
-    # Validate & sanitise content (reuse existing validator/sanitizer)
-    sanitizer = PhenopacketSanitizer()
-    validator = PhenopacketValidator()
-    sanitized = sanitizer.sanitize_phenopacket(phenopacket_data.phenopacket)
-    # Curation console design spec §3.6: hnf1bCuration.curatedAt is server-
-    # clock-stamped, not client-stamped. This is the live edit path (PUT ->
-    # PhenopacketStateService.edit_record); see stamp_curated_at's docstring
-    # for why it's safe to always overwrite here.
-    stamp_curated_at(sanitized)
     try:
-        sanitized = PhenopacketStateService._canonicalize_for_persistence(
-            sanitized, publish=False
+        document = await PhenopacketService(repo).prepare(
+            phenopacket_data.phenopacket, expected_id=pp.phenopacket_id
         )
-    except PhenopacketStateService.InvalidTransition as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={"validation_errors": [str(exc)]},
-        ) from exc
-    errors = validator.validate(sanitized)
-    if errors:
-        raise HTTPException(status_code=400, detail={"validation_errors": errors})
-
-    domain_errors = await DomainValidator(db).validate(sanitized)
-    if domain_errors:
-        raise HTTPException(
-            status_code=400, detail={"validation_errors": domain_errors}
-        )
+    except ServiceValidationError as exc:
+        raise _service_http_exception(exc) from exc
 
     svc = PhenopacketStateService(db)
     try:
         updated = await svc.edit_record(
             pp.id,
-            new_content=sanitized,
+            new_content=document,
             change_reason=phenopacket_data.change_reason,
             expected_revision=expected_revision,
             actor=current_user,
         )
         await db.commit()
-    except PhenopacketStateService.RecordNotFound as exc:
-        raise HTTPException(status_code=404, detail="Phenopacket not found") from exc
-    except PhenopacketStateService.RevisionMismatch as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "revision_mismatch", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.EditInProgress as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "edit_in_progress", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.ForbiddenNotOwner as exc:
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "forbidden_not_owner", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.InvalidTransition as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "invalid_transition", "message": str(exc)},
-        ) from exc
+    except STATE_SERVICE_ERRORS as exc:
+        await db.rollback()
+        raise state_http_exception(exc) from exc
 
     # Re-fetch with actor eager-loads for the response renderer
     reloaded = await repo.get_by_id(phenopacket_id)
@@ -745,7 +731,41 @@ async def delete_phenopacket(
             status_code=404,
             detail="Phenopacket not found or already deleted",
         ) from exc
-    except ServiceConflict as exc:
-        raise HTTPException(status_code=409, detail=exc.detail) from exc
-    except ServiceDatabaseError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except ServiceError as exc:
+        await db.rollback()
+        raise _service_http_exception(exc) from exc
+
+
+@router.post("/{phenopacket_id}/restore", response_model=PhenopacketResponse)
+async def restore_phenopacket(
+    phenopacket_id: str,
+    restore_request: PhenopacketRestore,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Undo a soft delete (requires admin role).
+
+    The record returns with the state, draft, and owner it had when it was
+    deleted, so a published record is public again at once. ``revision`` is in
+    the delete response and in ``GET /{phenopacket_id}/revisions``.
+
+    Raises:
+        404: No phenopacket, live or deleted, has this ID
+        409: The phenopacket is not deleted, or the revision is stale
+    """
+    service = PhenopacketService(
+        PhenopacketRepository(db), background_tasks=background_tasks
+    )
+    try:
+        restored = await service.restore(
+            phenopacket_id,
+            restore_request.change_reason,
+            actor_id=current_user.id,
+            expected_revision=restore_request.revision,
+        )
+        await db.commit()
+    except ServiceError as exc:
+        await db.rollback()
+        raise _service_http_exception(exc) from exc
+    return build_phenopacket_response(restored, include_state=True)

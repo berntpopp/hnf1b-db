@@ -12,28 +12,36 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from hnf1b_mcp.client.api_client import ApiClient
-from hnf1b_mcp.config import Settings
+from hnf1b_mcp.client.paths import build_path
 from hnf1b_mcp.contract._generated_paths import (
     PHENOPACKETS_BY_PUBLICATION_BY_PMID,
     PUBLICATIONS,
 )
 from hnf1b_mcp.services.citation import build_citation
 from hnf1b_mcp.services.errors import McpToolError
-from hnf1b_mcp.services.shaping import apply_budget, sample_with_signal
+from hnf1b_mcp.services.shaping import (
+    DEFAULT_SAMPLE_SIZE,
+    budget_page,
+    check_window,
+    fetch_window,
+    sample_with_signal,
+)
+
+#: Largest page the backend serves on the list and on the reverse lookup.
+MAX_PAGE_SIZE = 1000
+_CITING_PAGE = 500
 
 # Default cap on the inline ``citing_individuals`` id list returned by the
 # citing_pmid reverse lookup. A foundational publication is cited by many
 # individuals (~75 for the most-cited HNF1B paper); dumping the entire id list
 # uncapped in every response mode blew the token budget the rest of the server
 # respects. The full set is recoverable via include_citing_individuals=true (and
-# each id resolves to per-carrier phenotype detail via hnf1b_get_individuals /
-# the matched cohort via hnf1b_find_individuals_by_phenotype).
+# each id resolves to per-carrier phenotype detail via hnf1b_get_individuals).
 _CITING_NOTE = (
     "Showing the first {sample} of {total} citing-individual ids. To get all,"
     " re-call hnf1b_get_publications with the same citing_pmid and"
-    " include_citing_individuals=true, then pass the ids to hnf1b_get_individuals"
-    " (or use hnf1b_find_individuals_by_phenotype for the matched cohort with"
-    " phenotype detail)."
+    " include_citing_individuals=true, then pass the ids to"
+    " hnf1b_get_individuals(ids=[...]) for phenotype detail."
 )
 
 
@@ -77,6 +85,11 @@ def _shape_publication(
     """
     # Items are FLAT — read fields directly from the top-level dict.
     pmid: str = str(item.get("pmid") or "")
+    if not pmid:
+        raise McpToolError(
+            "temporarily_unavailable",
+            "the data API returned a publication without a PMID",
+        )
 
     # Build a record for the citation helper.
     pub_record: dict[str, Any] = {
@@ -168,7 +181,7 @@ async def list_publications(
     client: ApiClient,
     q: str | None = None,
     filters: dict[str, Any] | None = None,
-    page: int = 1,
+    offset: int = 0,
     page_size: int = 25,
     sort: str | None = None,
     response_mode: str = "compact",
@@ -181,7 +194,7 @@ async def list_publications(
         filters: Optional dict of filter parameters (keys become
             ``filter[key]`` query params).  Recognised keys include
             ``year``, ``year_gte``, ``year_lte``, ``has_doi``.
-        page: 1-based page number (default 1).
+        offset: 0-based index of the first publication (default 0).
         page_size: Number of items per page; clamped to 1000 (default 25).
         sort: Optional sort expression (e.g. ``-phenopacket_count``, ``year``).
             When ``None`` the backend default ``-phenopacket_count`` applies and
@@ -191,10 +204,11 @@ async def list_publications(
 
     Returns:
         A plain dict with keys ``publications`` (list of shaped items),
-        ``total`` (from JSON:API meta), ``page``, ``page_size``, and
-        ``applied_sort`` (the ordering actually in effect).
+        ``total`` (from JSON:API meta), ``page`` (the page *offset* falls on),
+        ``page_size``, ``applied_sort`` (the ordering actually in effect), and
+        the paging keys ``offset``/``returned``/``has_more``/``next_offset``.
     """
-    effective_size = min(page_size, 1000)
+    size = check_window(offset, page_size, MAX_PAGE_SIZE)
     # Validate the sort field client-side so a typo returns an actionable
     # invalid_input error instead of an opaque upstream 422 / a silent default.
     if sort is not None:
@@ -210,65 +224,48 @@ async def list_publications(
             )
     applied_sort = sort or DEFAULT_PUBLICATION_SORT
 
-    params: dict[str, Any] = {
-        "page[number]": page,
-        "page[size]": effective_size,
-        "sort": applied_sort,
-    }
+    params: dict[str, Any] = {"page[size]": size, "sort": applied_sort}
     if q is not None:
         params["q"] = q
     if filters:
         for key, value in filters.items():
             params[f"filter[{key}]"] = value
 
+    rows, total = await fetch_window(
+        lambda page: _fetch_page(client, {**params, "page[number]": page}),
+        offset,
+        size,
+    )
+    # Trimmed to the mode's char budget: a full page (up to 1000), and especially
+    # standard/full pages carrying abstracts, otherwise dwarfs it. ``total`` stays
+    # the true server count.
+    return budget_page(
+        {
+            "publications": [_shape_publication(row, response_mode) for row in rows],
+            "total": total,
+            "page": offset // size + 1,
+            "page_size": size,
+            "applied_sort": applied_sort,
+        },
+        "publications",
+        offset=offset,
+        total=total,
+        response_mode=response_mode,
+    )
+
+
+async def _fetch_page(
+    client: ApiClient, params: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int]:
+    """Fetch one page of the publication list; return its rows and the total."""
     body: dict[str, Any] = await client.get(PUBLICATIONS, params=params)
-
-    data: list[dict[str, Any]] = body.get("data") or []
-    meta: dict[str, Any] = body.get("meta") or {}
-    # Real API: meta.page is a nested dict with totalRecords/currentPage/pageSize.
-    # Older/stub responses may have flat meta.total / meta.page (int) / meta.page_size.
-    _raw_page_meta = meta.get("page")
-    page_meta: dict[str, Any] = (
-        _raw_page_meta if isinstance(_raw_page_meta, dict) else {}
-    )
-
-    publications = [_shape_publication(item, response_mode) for item in data]
-
-    total: int = int(
-        page_meta.get("totalRecords") or meta.get("total") or len(publications)
-    )
-    _page_int = _raw_page_meta if isinstance(_raw_page_meta, int) else None
-    current_page: int = int(
-        page_meta.get("currentPage") or _page_int or meta.get("page") or page
-    )
-    current_size: int = int(
-        page_meta.get("pageSize") or meta.get("page_size") or effective_size
-    )
-
-    result: dict[str, Any] = {
-        "publications": publications,
-        "total": total,
-        "page": current_page,
-        "page_size": current_size,
-        "applied_sort": applied_sort,
-    }
-
-    # Enforce the response_mode char budget on the publications list. A full page
-    # (up to 1000) — and especially standard/full pages carrying abstracts —
-    # otherwise dwarfs the mode budget (minimal returned ~46 KB vs the 4 KB cap).
-    # ``total`` stays the true server count; only the returned slice is trimmed,
-    # with a machine-readable truncation signal.
-    budget = Settings().mode_char_budgets.get(response_mode, 12000)
-    result, dropped = apply_budget(result, budget, ["publications"])
-    if dropped:
-        result["_dropped"] = dropped
-    return result
+    return body["data"], int(body["meta"]["page"]["totalRecords"])
 
 
 async def build_pmid_citation_map(client: ApiClient) -> dict[str, dict[str, Any]]:
     """Return a ``bare_pmid -> {recommended_citation, date_confidence, …}`` map.
 
-    Fetches the local publication cache once (cached by the API client's TTL) so
+    Reads the whole local publication cache (cached by the API client's TTL) so
     embedded publication references inside individual records can be enriched to
     the SAME verified citation/date_confidence that ``hnf1b_get_publications``
     reports — eliminating the inconsistency where an inline ref showed
@@ -280,16 +277,19 @@ async def build_pmid_citation_map(client: ApiClient) -> dict[str, dict[str, Any]
     Returns:
         Mapping of bare PMID (digits) to enrichment fields.
     """
-    body: dict[str, Any] = await client.get(
-        PUBLICATIONS,
-        params={
-            "page[number]": 1,
-            "page[size]": 1000,
-            "sort": DEFAULT_PUBLICATION_SORT,
-        },
-    )
+    rows: list[dict[str, Any]] = []
+    page = 0
+    while True:
+        page += 1
+        # ``pmid`` is unique, so pages cannot overlap or skip rows.
+        batch, total = await _fetch_page(
+            client, {"page[number]": page, "page[size]": MAX_PAGE_SIZE, "sort": "pmid"}
+        )
+        rows.extend(batch)
+        if not batch or page * MAX_PAGE_SIZE >= total:
+            break
     out: dict[str, dict[str, Any]] = {}
-    for item in body.get("data") or []:
+    for item in rows:
         pmid = str(item.get("pmid") or "")
         bare = _strip_pmid_prefix(pmid)
         if not bare:
@@ -319,6 +319,7 @@ async def get_publication_citing_individuals(
     *,
     response_mode: str = "compact",
     include_citing_individuals: bool = False,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """Return phenopacket IDs that cite a given publication (discovery only).
 
@@ -337,12 +338,11 @@ async def get_publication_citing_individuals(
       sample the response meta carries ``citing_individuals_total`` (== total),
       ``citing_individuals_returned``, ``citing_individuals_truncated: true``, and
       a ``citing_individuals_note`` telling the caller how to recover the rest
-      (``include_citing_individuals=true`` /
-      ``hnf1b_find_individuals_by_phenotype``).
+      (``include_citing_individuals=true``).
     * ``include_citing_individuals=True`` — the FULL list is returned, still
       bounded by the response mode's char budget; if it must be trimmed to fit,
       ``citing_individuals_truncated`` + a ``dropped_summary`` are emitted (in
-      every mode).
+      every mode), and ``next_offset`` says where to continue.
 
     Args:
         client: An :class:`~hnf1b_mcp.client.api_client.ApiClient` instance.
@@ -354,87 +354,82 @@ async def get_publication_citing_individuals(
             ``citing_individuals`` list is summarized to a small sample (see
             above) in every mode; when ``True`` the full list is returned,
             budget-bounded with a truncation signal.
+        offset: 0-based index of the first id; only used with
+            *include_citing_individuals*.
 
     Returns:
         A plain dict with keys ``pmid`` (the input value),
         ``citing_individuals`` (list of ``phenopacket_id`` strings — a bounded
         sample unless ``include_citing_individuals=True``), and ``total`` (the
-        true citing count, unaffected by sampling), plus the internal ``_meta``
+        true citing count, unaffected by sampling), the paging keys when the full
+        list was asked for, plus the internal ``_meta``
         (and ``_dropped`` when a budget trim occurred) channels the tool wrapper
         consumes.
     """
     bare = _strip_pmid_prefix(pmid)
-    path = PHENOPACKETS_BY_PUBLICATION_BY_PMID.format(pmid=bare)
-
-    # The endpoint returns a BARE JSON LIST, not a JSON:API envelope.
-    # Shape: [{"phenopacket_id": "...", "phenopacket": {...}}, ...]
-    try:
-        raw = await client.get(path)
-    except McpToolError as exc:
-        # The shared client raises a generic, value-less not_found on 404. Re-raise
-        # the rich form (field + offending pmid) to match get_variant, so callers
-        # learn WHICH pmid was missing. Any other error propagates unchanged.
-        if exc.code == "not_found":
-            raise McpToolError(
-                "not_found",
-                f"publication '{pmid}' not found",
-                field="citing_pmid",
-            ) from exc
-        raise
-
-    # Normalise: the endpoint returns a bare list; client.get returns Any.
-    items: list[dict[str, Any]]
-    if isinstance(raw, list):
-        items = raw
+    path = build_path(PHENOPACKETS_BY_PUBLICATION_BY_PMID, pmid=bare)
+    if not include_citing_individuals:
+        offset, limit = 0, DEFAULT_SAMPLE_SIZE
     else:
-        # Fallback: treat as envelope with a "data" key (defensive)
-        envelope: dict[str, Any] = raw
-        items = envelope.get("data") or []
+        check_window(offset, 1, 1)
+        limit = _CITING_PAGE
 
-    # Extract phenopacket_id directly from the flat list items.
+    # Rows carry whole phenopackets, so never read more of them than needed; the
+    # response states the true total.
     citing: list[str] = []
-    for item in items:
-        pid: str = str(item.get("phenopacket_id") or "")
-        if pid:
-            citing.append(pid)
+    while True:
+        try:
+            body: dict[str, Any] = await client.get(
+                path, params={"skip": offset + len(citing), "limit": limit}
+            )
+        except McpToolError as exc:
+            # The shared client raises a generic, value-less not_found on 404.
+            # Re-raise the rich form (field + offending pmid) to match get_variant,
+            # so callers learn WHICH pmid was missing.
+            if exc.code == "not_found":
+                raise McpToolError(
+                    "not_found",
+                    f"publication '{pmid}' not found",
+                    field="citing_pmid",
+                ) from exc
+            raise
+        total = int(body["total"])
+        rows: list[dict[str, Any]] = body["data"]
+        citing.extend(row["phenopacket_id"] for row in rows)
+        done = not rows or offset + len(citing) >= total
+        if done or not include_citing_individuals:
+            break
 
-    total = len(citing)
     result: dict[str, Any] = {
         "pmid": pmid,
         "citing_individuals": citing,
         "total": total,
     }
-    extra_meta: dict[str, Any] = {}
-
     # Citing-individual token discipline — mode-INDEPENDENT. ``total`` (the true
     # citing count) is preserved in every branch; only the inline id LIST is
     # bounded, matching get_variant's carrier discipline (shared helper).
     if not include_citing_individuals:
-        # DEFAULT: summarize to a bounded sample regardless of mode. Reuses the
-        # shared sample/signal helper get_variant.carriers also uses, so the two
-        # uncapped-id-list defects share one implementation.
-        result["citing_individuals"], citing_signal = sample_with_signal(
+        result["citing_individuals"], signal = sample_with_signal(
             citing,
             total,
             key_prefix="citing_individuals",
             note=_CITING_NOTE,
         )
-        extra_meta.update(citing_signal)
-    else:
-        # include_citing_individuals=True: return the FULL list, but still bounded
-        # by the response mode's char budget so an enormous set can never blow the
-        # budget. ``total`` stays accurate; the truncation signal + dropped_summary
-        # fire in ANY mode when a trim happens.
-        budget = Settings().mode_char_budgets.get(response_mode, 12000)
-        result, dropped = apply_budget(result, budget, ["citing_individuals"])
-        if dropped:
-            result["_dropped"] = dropped
-            extra_meta["citing_individuals_truncated"] = True
-            extra_meta["citing_individuals_total"] = total
-            extra_meta["citing_individuals_returned"] = len(
-                result["citing_individuals"]
-            )
+        if signal:
+            result["_meta"] = signal
+        return result
 
-    if extra_meta:
-        result["_meta"] = extra_meta
+    result = budget_page(
+        result,
+        "citing_individuals",
+        offset=offset,
+        total=total,
+        response_mode=response_mode,
+    )
+    if result["has_more"]:
+        result["_meta"] = {
+            "citing_individuals_truncated": True,
+            "citing_individuals_total": total,
+            "citing_individuals_returned": result["returned"],
+        }
     return result

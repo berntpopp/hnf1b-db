@@ -22,7 +22,7 @@ State = Literal[
     "archived",
 ]
 Role = Literal["admin", "curator", "viewer"]
-StructuralAction = Literal["submit", "resubmit", "archive"]
+StructuralAction = Literal["submit", "resubmit", "archive", "discard_draft"]
 StructuralBlockCode = Literal["forbidden_role", "forbidden_not_owner"]
 
 
@@ -129,6 +129,11 @@ for _s in ("draft", "in_review", "changes_requested", "approved", "published"):
     )
 
 
+# Effective states in which the open draft of a published record may be
+# discarded. A candidate that reviewers are working on is not among them.
+DISCARDABLE_STATES: tuple[State, ...] = ("draft", "changes_requested")
+
+
 def check_transition(
     from_state: State,
     to_state: State,
@@ -215,6 +220,7 @@ def structural_transition_capabilities(
     *,
     role: Role,
     is_owner: bool,
+    has_published_head: bool = False,
 ) -> list[StructuralTransitionCapability]:
     """Project simple UI actions and denials from the canonical rule table.
 
@@ -256,4 +262,13 @@ def structural_transition_capabilities(
             capabilities.append(
                 StructuralTransitionCapability(action=action, allowed=True)
             )
+    if has_published_head and from_state in DISCARDABLE_STATES:
+        allowed = role == "admin" or (role == "curator" and is_owner)
+        capabilities.append(
+            StructuralTransitionCapability(
+                action="discard_draft",
+                allowed=allowed,
+                blocked_by=() if allowed else ("forbidden_not_owner",),
+            )
+        )
     return capabilities

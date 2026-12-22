@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.middleware.rate_limiter import check_rate_limit
 from app.phenopackets.validator import PhenopacketValidator
+from app.variants.service import VEPError
 
+from .helpers import MAX_NOTATION_LENGTH, ensembl_unavailable
 from .schemas import BatchRecodeRequest, BatchRecodeResponse
 
 router = APIRouter(tags=["variant-validation"])
@@ -16,6 +19,7 @@ validator = PhenopacketValidator()
 
 @router.post(
     "/recode",
+    dependencies=[Depends(check_rate_limit)],
     summary="Recode variant between formats",
     description="""
 Convert variant between different notation formats.
@@ -32,14 +36,14 @@ This endpoint uses Ensembl VEP's variant_recoder API to convert between:
 - `VCF → HGVS`: Sequencing data to clinical report format
 
 **Input Formats:**
-- HGVS: `NM_000458.4:c.544G>A`, `NC_000017.11:g.36459258A>G`
-- VCF: `17-36459258-A-G` or `chr17-36459258-A-G`
-- rsID: `rs56116432`
+- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`
+- VCF: `17-37739439-C-T` or `chr17-37739439-C-T`
+- rsID: `rs1568670479`
 
 **Performance:**
 - Cached responses: ~10ms
 - First call: ~600ms (VEP API)
-- Rate limit: 15 requests/second
+- Rate limit: 5 requests/second per client
     """,
     response_description="All available variant representations",
     responses={
@@ -48,26 +52,22 @@ This endpoint uses Ensembl VEP's variant_recoder API to convert between:
             "content": {
                 "application/json": {
                     "example": {
-                        "input": "rs56116432",
-                        "hgvsg": ["NC_000017.11:g.36459258A>G"],
+                        "input": "rs1568670479",
+                        "hgvsg": ["NC_000017.11:g.37739439C>T"],
                         "hgvsc": [
-                            "ENST00000366667.8:c.544+1G>A",
+                            "ENST00000617811.5:c.544+1G>A",
                             "NM_000458.4:c.544+1G>A",
                         ],
                         "hgvsp": [],
-                        "spdi": {
-                            "seq_id": "NC_000017.11",
-                            "position": 36459257,
-                            "deleted_sequence": "A",
-                            "inserted_sequence": "G",
-                        },
-                        "vcf_string": "17:36459258-36459258:A:G",
-                        "id": ["rs56116432"],
-                        "full_response": {"input": "rs56116432"},
+                        "spdi": ["NC_000017.11:37739438:C:T"],
+                        "vcf_string": "17-37739439-C-T",
+                        "id": ["rs1568670479"],
+                        "full_response": {"input": "rs1568670479"},
                     }
                 }
             },
         },
+        503: {"description": "Ensembl is not available; the variant may be valid"},
         400: {
             "description": "Recoding failed (invalid format or variant not found)",
             "content": {
@@ -75,8 +75,8 @@ This endpoint uses Ensembl VEP's variant_recoder API to convert between:
                     "example": {
                         "detail": (
                             "Variant recoding failed. Supported formats: "
-                            "HGVS (NM_000458.4:c.544G>A), VCF (17-36459258-A-G), "
-                            "rsID (rs56116432)"
+                            "HGVS (NM_000458.4:c.544+1G>A), VCF (17-37739439-C-T), "
+                            "rsID (rs1568670479)"
                         )
                     }
                 }
@@ -87,19 +87,24 @@ This endpoint uses Ensembl VEP's variant_recoder API to convert between:
 async def recode_variant(
     variant: str = Query(
         ...,
+        max_length=MAX_NOTATION_LENGTH,
         description="Variant in any supported format",
-        examples=["rs56116432"],
+        examples=["rs1568670479"],
     ),
 ) -> Dict[str, Any]:
     """Recode variant to all possible representations."""
-    recoded = await validator.variant_validator.recode_variant_with_vep(variant)
+    try:
+        recoded = await validator.variant_validator.recode_variant_with_vep(variant)
+    except VEPError as exc:
+        raise ensembl_unavailable(exc) from exc
 
     if not recoded:
         raise HTTPException(
             status_code=400,
             detail=(
                 "Variant recoding failed. Supported formats: "
-                "HGVS (NM_000458.4:c.544G>A), VCF (17-36459258-A-G), rsID (rs56116432)"
+                "HGVS (NM_000458.4:c.544+1G>A), VCF (17-37739439-C-T), "
+                "rsID (rs1568670479)"
             ),
         )
 
@@ -108,7 +113,7 @@ async def recode_variant(
         "hgvsg": recoded.get("hgvsg", []),
         "hgvsc": recoded.get("hgvsc", []),
         "hgvsp": recoded.get("hgvsp", []),
-        "spdi": recoded.get("spdi", {}),
+        "spdi": recoded.get("spdi", []),
         "vcf_string": recoded.get("vcf_string"),
         "id": recoded.get("id", []),
         "full_response": recoded,
@@ -117,6 +122,7 @@ async def recode_variant(
 
 @router.post(
     "/recode/batch",
+    dependencies=[Depends(check_rate_limit)],
     response_model=BatchRecodeResponse,
     summary="Batch recode variants",
     description="""
@@ -126,9 +132,9 @@ This endpoint efficiently processes up to 200 variants per batch using the
 Ensembl Variant Recoder POST API.
 
 **Input Formats:**
-- HGVS: `NM_000458.4:c.544G>A`, `NC_000017.11:g.36459258A>G`
-- rsID: `rs56116432`
-- SPDI: `NC_000017.11:36459257:A:G`
+- HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`
+- rsID: `rs1568670479`
+- SPDI: `NC_000017.11:37739438:C:T`
 
 **Output Includes:**
 - hgvsg: Genomic HGVS notations
@@ -151,11 +157,11 @@ Ensembl Variant Recoder POST API.
                 "application/json": {
                     "example": {
                         "results": {
-                            "rs56116432": {
-                                "input": "rs56116432",
-                                "hgvsg": ["NC_000017.11:g.36459258A>G"],
+                            "rs1568670479": {
+                                "input": "rs1568670479",
+                                "hgvsg": ["NC_000017.11:g.37739439C>T"],
                                 "hgvsc": ["NM_000458.4:c.544+1G>A"],
-                                "vcf_string": "17-36459258-A-G",
+                                "vcf_string": "17-37739439-C-T",
                             },
                             "invalid_variant": None,
                         },
@@ -165,6 +171,7 @@ Ensembl Variant Recoder POST API.
                 }
             },
         },
+        503: {"description": "Ensembl is not available"},
     },
 )
 async def batch_recode_variants(request: BatchRecodeRequest) -> BatchRecodeResponse:
@@ -175,10 +182,13 @@ async def batch_recode_variants(request: BatchRecodeRequest) -> BatchRecodeRespo
             detail="Maximum 200 variants per batch request",
         )
 
-    results = await validator.variant_validator.recode_variants_batch(
-        request.variants,
-        include_vcf=request.include_vcf,
-    )
+    try:
+        results = await validator.variant_validator.recode_variants_batch(
+            request.variants,
+            include_vcf=request.include_vcf,
+        )
+    except VEPError as exc:
+        raise ensembl_unavailable(exc) from exc
 
     success_count = sum(1 for r in results.values() if r is not None)
     failed_count = len(results) - success_count

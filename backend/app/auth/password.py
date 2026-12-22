@@ -7,6 +7,11 @@ cleanly and transparently upgrade to Argon2id on the first successful
 login after deploy via ``verify_and_update_password_hash()``.
 """
 
+import asyncio
+import secrets
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+
 from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from pwdlib.hashers.bcrypt import BcryptHasher
@@ -15,6 +20,12 @@ from app.core.config import settings
 
 # Argon2id primary, bcrypt fallback verifier for legacy hashes.
 _password_hash = PasswordHash((Argon2Hasher(), BcryptHasher()))
+
+# Hashing costs ~64 MiB and tens of milliseconds of CPU, so request handlers
+# run it off the event loop. The dedicated two-worker pool is the concurrency
+# bound: a burst of logins queues here instead of exhausting memory or the
+# default thread pool.
+_hash_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pwhash")
 
 
 def get_password_hash(password: str) -> str:
@@ -77,6 +88,46 @@ def verify_and_update_password_hash(
         # (bad hash string, unknown algorithm) must return a uniform
         # failure tuple without leaking which branch failed.
         return False, None
+
+
+@lru_cache(maxsize=1)
+def _dummy_hash() -> str:
+    """Return a hash of a random password that nobody knows."""
+    return _password_hash.hash(secrets.token_urlsafe(32))
+
+
+def _verify_dummy(plain_password: str) -> None:
+    verify_password(plain_password, _dummy_hash())
+
+
+async def hash_password(password: str) -> str:
+    """Hash a password without blocking the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _hash_executor, get_password_hash, password
+    )
+
+
+async def check_password(
+    plain_password: str, hashed_password: str
+) -> tuple[bool, str | None]:
+    """Run ``verify_and_update_password_hash`` without blocking the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _hash_executor,
+        verify_and_update_password_hash,
+        plain_password,
+        hashed_password,
+    )
+
+
+async def burn_password_check(plain_password: str) -> None:
+    """Spend the time of a real check when there is no usable hash.
+
+    Keeps the response time of a login for an unknown or locked account the
+    same as for a wrong password, so timing does not reveal which names exist.
+    """
+    await asyncio.get_running_loop().run_in_executor(
+        _hash_executor, _verify_dummy, plain_password
+    )
 
 
 def validate_password_strength(password: str) -> None:

@@ -6,6 +6,8 @@ Uses materialized views when available for O(1) performance.
 
 from typing import List
 
+from pydantic import BaseModel, Field
+
 from .common import (
     AggregationResult,
     APIRouter,
@@ -18,66 +20,65 @@ from .common import (
     settings,
     text,
 )
+from .sql_fragments import PUBLIC_FILTER_FRAGMENT, has_feature_sql
 
 router = APIRouter()
+
+# Same result as the materialized view mv_disease_aggregation; change them together.
+_LIVE_DISEASE_QUERY = f"""
+    SELECT
+        disease->'term'->>'id' AS disease_id,
+        MIN(disease->'term'->>'label') AS label,
+        COUNT(DISTINCT p.id) AS count
+    FROM
+        phenopackets p
+        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
+        jsonb_array_elements(r.content_jsonb->'diseases') AS disease
+    WHERE {PUBLIC_FILTER_FRAGMENT}
+        AND disease->'term'->>'id' IS NOT NULL
+        AND NOT COALESCE((disease->>'excluded')::boolean, false)
+    GROUP BY disease->'term'->>'id'
+    ORDER BY count DESC, disease_id
+"""
+
+
+class CkdSummary(BaseModel):
+    """People with CKD, without CKD, and not assessed for it."""
+
+    present: int = Field(
+        ..., description="People with at least one CKD term recorded as present"
+    )
+    absent: int = Field(
+        ..., description="People whose CKD terms are all recorded as excluded"
+    )
+    not_reported: int = Field(..., description="People without any CKD term")
+    total: int = Field(..., description="All published people")
 
 
 @router.get("/by-disease", response_model=List[AggregationResult])
 async def aggregate_by_disease(
     db: AsyncSession = Depends(get_db),
 ):
-    """Aggregate phenopackets by disease.
+    """Count people per disease.
+
+    Each person counts once per disease, whatever the number of entries or label
+    spellings; a disease recorded as excluded does not count.
 
     Uses materialized views when available for O(1) performance,
     falling back to published-head live queries.
     """
     if await check_materialized_view_exists(db, "mv_disease_aggregation"):
         logger.debug("Using materialized view for disease aggregation")
-        result = await db.execute(
-            text("""
-                SELECT disease_id, label, count
-                FROM mv_disease_aggregation
-                ORDER BY count DESC
-            """)
-        )
-        rows = result.mappings().all()
-        total = sum(int(row["count"]) for row in rows)
-        rows_with_pct = calculate_percentages(rows, total=total)
-        return [
-            AggregationResult(
-                label=row["label"] or row["disease_id"],
-                count=int(row["count"]),
-                percentage=row["percentage"],
-                details={"disease_id": row["disease_id"]},
-            )
-            for row in rows_with_pct
-        ]
+        query = """
+            SELECT disease_id, label, count
+            FROM mv_disease_aggregation
+            ORDER BY count DESC, disease_id
+        """
+    else:
+        logger.debug("Reading published-head disease aggregation via live query")
+        query = _LIVE_DISEASE_QUERY
 
-    logger.debug("Reading published-head disease aggregation via live query")
-    query = """
-    SELECT
-        disease->'term'->>'id' as disease_id,
-        disease->'term'->>'label' as label,
-        COUNT(*) as count
-    FROM
-        phenopackets p
-        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-        jsonb_array_elements(r.content_jsonb->'diseases') as disease
-    WHERE
-        p.deleted_at IS NULL
-        AND p.state = 'published'
-        AND p.head_published_revision_id IS NOT NULL
-        AND p.phenopacket_id NOT LIKE 'e2e-%'
-    GROUP BY
-        disease->'term'->>'id',
-        disease->'term'->>'label'
-    ORDER BY
-        count DESC
-    """
-
-    result = await db.execute(text(query))
-    rows = result.mappings().all()
-
+    rows = (await db.execute(text(query))).mappings().all()
     total = sum(int(row["count"]) for row in rows)
     rows_with_pct = calculate_percentages(rows, total=total)
 
@@ -100,10 +101,11 @@ async def aggregate_kidney_stages(
 
     The cohort encodes CKD stages as STANDALONE HPO feature terms (HP:0012623
     Stage 1 … HP:0003774 Stage 5, plus HP:0012622 unspecified CKD) — NOT as a
-    ``Stage`` modifier on a single CKD feature. This aggregates the present
-    occurrences of those terms (``settings.hpo_terms.ckd_stages``), using the same
-    present-count semantics as /by-feature so the two reconcile. ``percentage`` is
-    each stage's share of all staged-CKD annotations.
+    ``Stage`` modifier on a single CKD feature. This counts the people with each of
+    those terms present (``settings.hpo_terms.ckd_stages``), exactly like
+    ``present_count`` of /by-feature. Somebody with several stages counts in each of
+    them, so ``percentage`` is a stage's share of the sum of these counts, and the
+    number of people with CKD comes from /ckd-summary.
     """
     stage_ids: list[str] = settings.hpo_terms.ckd_stages
     # Named placeholders (:stage_0 …) for the IN-list. The ids are server-side
@@ -115,16 +117,13 @@ async def aggregate_kidney_stages(
     SELECT
         feature->'type'->>'id' as hpo_id,
         MIN(feature->'type'->>'label') as label,
-        COUNT(*) as count
+        COUNT(DISTINCT p.id) as count
     FROM
         phenopackets p
         JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
         jsonb_array_elements(r.content_jsonb->'phenotypicFeatures') as feature
     WHERE
-        p.deleted_at IS NULL
-        AND p.state = 'published'
-        AND p.head_published_revision_id IS NOT NULL
-        AND p.phenopacket_id NOT LIKE 'e2e-%'
+        {PUBLIC_FILTER_FRAGMENT}
         AND feature->'type'->>'id' IN ({placeholders})
         AND NOT COALESCE((feature->>'excluded')::boolean, false)
     GROUP BY
@@ -148,3 +147,39 @@ async def aggregate_kidney_stages(
         )
         for row in rows_with_pct
     ]
+
+
+@router.get("/ckd-summary", response_model=CkdSummary)
+async def get_ckd_summary(db: AsyncSession = Depends(get_db)):
+    """Count distinct people with chronic kidney disease of any stage.
+
+    The stages are separate HPO terms, and one person can have several of them or be
+    in only one: neither the sum nor the maximum of the per-stage counts is the number
+    of people. Each person falls into exactly one of ``present``, ``absent`` and
+    ``not_reported``. Prevalence among assessed people is
+    ``present / (present + absent)``.
+    """
+    content = "r.content_jsonb"
+    result = await db.execute(
+        text(
+            f"""
+            SELECT
+                COUNT(*) FILTER (WHERE present) AS present,
+                COUNT(*) FILTER (WHERE assessed AND NOT present) AS absent,
+                COUNT(*) FILTER (WHERE NOT assessed) AS not_reported,
+                COUNT(*) AS total
+            FROM (
+                SELECT
+                    {has_feature_sql("ckd_terms", present_only=True, content=content)}
+                        AS present,
+                    {has_feature_sql("ckd_terms", present_only=False, content=content)}
+                        AS assessed
+                FROM phenopackets p
+                JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
+                WHERE {PUBLIC_FILTER_FRAGMENT}
+            ) people
+            """
+        ),
+        {"ckd_terms": settings.hpo_terms.ckd_stages},
+    )
+    return CkdSummary(**result.mappings().one())

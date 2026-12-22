@@ -155,4 +155,12 @@ describe('TransitionMenu', () => {
     expect(Object.keys(wrapper.vm.$options.props)).toEqual(['capabilities']);
     expect(wrapper.find('[data-testid="menu-activator"]').exists()).toBe(false);
   });
+
+  it('offers the draft discard the server allows', async () => {
+    const wrapper = mountMenu([{ action: 'discard_draft', allowed: true, blocked_by: [] }]);
+    const item = wrapper.get('[data-action="discard_draft"]');
+    expect(item.text()).toContain('Discard draft');
+    await item.trigger('click');
+    expect(wrapper.emitted('transition')).toEqual([['discard_draft']]);
+  });
 });

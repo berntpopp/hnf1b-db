@@ -1,9 +1,4 @@
-"""Public VEP annotation API: single + batch fetch.
-
-Orchestrates the cache layer (``cache_ops``) and the Ensembl VEP
-client (``vep_api``) behind a small public surface. Extracted during
-Wave 4 from the monolithic ``variants/service.py``.
-"""
+"""Cached VEP annotations for many variants."""
 
 from __future__ import annotations
 
@@ -11,53 +6,21 @@ import asyncio
 import logging
 from typing import Dict, List, Optional
 
-import httpx
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 
-from .cache_ops import (
-    _get_cached_annotation,
-    _get_cached_annotations_batch,
-    _store_annotations_batch,
-)
+from .cache_ops import _get_cached_annotations_batch, _store_annotations_batch
+from .ensembl import BACKGROUND_MAX_WAIT
 from .errors import VEPError, VEPRateLimitError
-from .validators import validate_variant_id
+from .validators import is_cnv_variant, validate_variant_id
 from .vep_api import _fetch_from_vep
 
 logger = logging.getLogger(__name__)
 
-
-async def get_variant_annotation(
-    variant_id: str, db: AsyncSession, fetched_by: Optional[str] = "system"
-) -> Optional[dict]:
-    """Fetch a single variant annotation with database caching.
-
-    Flow:
-
-    1. Validate the variant format (security gate for raw SQL).
-    2. Check the database cache.
-    3. On a cache miss, fetch from VEP.
-    4. Store the new annotation and return it.
-    """
-    variant_id = validate_variant_id(variant_id)
-    logger.info("Fetching annotation for %s", variant_id)
-
-    cached = await _get_cached_annotation(variant_id, db)
-    if cached:
-        logger.info("Cache hit for %s", variant_id)
-        return cached
-
-    logger.info("Cache miss for %s, fetching from VEP", variant_id)
-    annotation = await _fetch_from_vep([variant_id])
-
-    if not annotation or variant_id not in annotation:
-        return None
-
-    await _store_annotations_batch([annotation[variant_id]], db, fetched_by)
-    logger.info("Cached annotation for %s", variant_id)
-    return annotation[variant_id]
+#: VEP lists every gene that a structural variant touches, about 200 KB each,
+#: so larger requests would run into the timeout.
+_MAX_CNV_BATCH_SIZE = 10
 
 
 async def get_variant_annotations_batch(
@@ -65,74 +28,79 @@ async def get_variant_annotations_batch(
     db: AsyncSession,
     fetched_by: Optional[str] = "system",
     batch_size: Optional[int] = None,
+    *,
+    force: bool = False,
 ) -> Dict[str, Optional[dict]]:
-    """Fetch annotations for many variants with batching and caching.
+    """Return the annotations of *variant_ids*, fetching what is not stored.
 
-    Flow:
+    The function commits, so that no database connection is held while it waits
+    for Ensembl. Stored annotations are only ever replaced, never removed.
 
-    1. Validate every variant format (skipping invalid ones with a warning).
-    2. Load cached annotations for all validated ids.
-    3. Batch-fetch the missing variants from VEP (configurable batch size).
-    4. Store the new annotations and merge them into the result.
+    Args:
+        variant_ids: Variant ids; invalid ones are skipped with a warning.
+        db: The async session.
+        fetched_by: Stored as the origin of new annotations.
+        batch_size: Variants per VEP request (default from the settings).
+        force: Fetch stored variants again too.
 
-    Returns a dict keyed by the validated variant id; missing/failed
-    variants map to ``None``.
+    Returns:
+        A dict keyed by the validated variant id. The value is ``None`` when
+        the variant could not be annotated and stored in this call, with
+        *force* also when an older annotation is still stored.
     """
-    if batch_size is None:
-        batch_size = settings.external_apis.vep.batch_size
+    batch_size = batch_size or settings.external_apis.vep.batch_size
 
     validated_ids: List[str] = []
-    for vid in variant_ids:
+    for variant_id in variant_ids:
         try:
-            validated_ids.append(validate_variant_id(vid))
+            validated_ids.append(validate_variant_id(variant_id))
         except ValueError as exc:
             logger.warning("Skipping invalid variant: %s", exc)
 
-    if not validated_ids:
-        return {}
-
-    cached = await _get_cached_annotations_batch(validated_ids, db)
+    cached = {} if force else await _get_cached_annotations_batch(validated_ids, db)
     results: Dict[str, Optional[dict]] = {vid: cached.get(vid) for vid in validated_ids}
+    missing = [vid for vid in results if vid not in cached]
 
-    missing = [vid for vid in validated_ids if vid not in cached]
-
-    if not missing:
-        logger.info("All %s variants found in cache", len(validated_ids))
-        return results
-
-    logger.info(
-        "Fetching %s variants from VEP (batch size: %s)", len(missing), batch_size
-    )
-
-    for i in range(0, len(missing), batch_size):
-        batch = missing[i : i + batch_size]
+    for batch in _split_into_batches(missing, batch_size):
+        await db.commit()
         try:
-            batch_results = await _fetch_from_vep(batch)
-            to_store = [batch_results[vid] for vid in batch if vid in batch_results]
-            if to_store:
-                await _store_annotations_batch(to_store, db, fetched_by)
-            for vid in batch:
-                if vid in batch_results:
-                    results[vid] = batch_results[vid]
-
-            if i + batch_size < len(missing):
-                await asyncio.sleep(0.1)
-
-        except VEPRateLimitError:
-            logger.warning("Rate limited, waiting 60s before retry")
-            await asyncio.sleep(60)
-            try:
-                batch_results = await _fetch_from_vep(batch)
-                to_store = [batch_results[vid] for vid in batch if vid in batch_results]
-                if to_store:
-                    await _store_annotations_batch(to_store, db, fetched_by)
-                for vid in batch:
-                    if vid in batch_results:
-                        results[vid] = batch_results[vid]
-            except (VEPError, httpx.HTTPError, SQLAlchemyError) as exc:
-                logger.error("Batch failed after rate limit retry: %s", exc)
-
-        except (VEPError, httpx.HTTPError, SQLAlchemyError) as exc:
-            logger.error("Batch annotation failed: %s", exc)
+            annotations = await _fetch_with_one_long_pause(batch)
+            stored = await _store_annotations_batch(
+                list(annotations.values()), db, fetched_by
+            )
+        except VEPError as exc:
+            logger.error("VEP gave no answer for %s variants: %s", len(batch), exc)
+            continue
+        except Exception:  # noqa: BLE001 - isolate per request, continue with the rest
+            await db.rollback()
+            logger.exception("Could not annotate %s variants", len(batch))
+            continue
+        results.update({vid: annotations[vid] for vid in stored})
 
     return results
+
+
+def _split_into_batches(variant_ids: List[str], batch_size: int) -> List[List[str]]:
+    """Split into requests, structural variants apart from sequence variants."""
+    cnvs = [vid for vid in variant_ids if is_cnv_variant(vid)]
+    others = [vid for vid in variant_ids if not is_cnv_variant(vid)]
+    return [
+        group[start : start + size]
+        for group, size in (
+            (others, batch_size),
+            (cnvs, min(batch_size, _MAX_CNV_BATCH_SIZE)),
+        )
+        for start in range(0, len(group), size)
+    ]
+
+
+async def _fetch_with_one_long_pause(batch: List[str]) -> Dict[str, dict]:
+    """Fetch *batch*, waiting once when Ensembl asks for a long pause."""
+    try:
+        return await _fetch_from_vep(batch)
+    except VEPRateLimitError as exc:
+        # Ensembl's quota is per hour, so the header may ask for many minutes.
+        # One bounded pause is enough here; the next sync picks up the rest.
+        logger.warning("%s", exc)
+        await asyncio.sleep(min(exc.retry_after or 0.0, BACKGROUND_MAX_WAIT))
+        return await _fetch_from_vep(batch)

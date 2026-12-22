@@ -141,13 +141,7 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
 import API from '@/api';
-import {
-  parseAge,
-  getCategoryColor,
-  onsetClassToAge,
-  getOrganSystem,
-  ORGAN_SYSTEMS,
-} from '@/utils/ageParser';
+import { parseAge, getCategoryColor, getOrganSystem, ORGAN_SYSTEMS } from '@/utils/ageParser';
 
 const props = defineProps({
   phenopacketId: {
@@ -155,6 +149,20 @@ const props = defineProps({
     required: true,
   },
 });
+
+// HPO onset labels in order of life. The first match counts, so "late first
+// trimester" is prenatal and "late young adult" is adult.
+const ONSET_ORDER = [
+  [/prenatal|antenatal|fetal|embryonal|trimester/, 0],
+  [/congenital|birth/, 1],
+  [/neonatal/, 2],
+  [/infant/, 3],
+  [/child|pediatric/, 4],
+  [/juvenile|adolescent/, 5],
+  [/adult|middle age/, 6],
+  [/late/, 7],
+  [/postnatal/, 8], // general, so after the specific periods
+];
 
 const loading = ref(true);
 const error = ref(null);
@@ -178,46 +186,14 @@ const groupedFeatures = computed(() => {
 
     if (f.onset_age) {
       age = parseAge(f.onset_age);
-    } else if (f.onset_label) {
-      age = onsetClassToAge(f.onset_label);
     }
 
     // Determine onset label and sort order
     if (f.onset_label) {
       onsetLabel = f.onset_label;
 
-      // Assign sort order based on onset classification
-      if (
-        onsetLabel.toLowerCase().includes('prenatal') ||
-        onsetLabel.toLowerCase().includes('fetal')
-      ) {
-        sortOrder = 0;
-      } else if (
-        onsetLabel.toLowerCase().includes('congenital') ||
-        onsetLabel.toLowerCase().includes('birth')
-      ) {
-        sortOrder = 1;
-      } else if (onsetLabel.toLowerCase().includes('neonatal')) {
-        sortOrder = 2;
-      } else if (
-        onsetLabel.toLowerCase().includes('infantile') ||
-        onsetLabel.toLowerCase().includes('infant')
-      ) {
-        sortOrder = 3;
-      } else if (
-        onsetLabel.toLowerCase().includes('childhood') ||
-        onsetLabel.toLowerCase().includes('child')
-      ) {
-        sortOrder = 4;
-      } else if (onsetLabel.toLowerCase().includes('juvenile')) {
-        sortOrder = 5;
-      } else if (onsetLabel.toLowerCase().includes('adult')) {
-        sortOrder = 6;
-      } else if (onsetLabel.toLowerCase().includes('late')) {
-        sortOrder = 7;
-      } else if (onsetLabel.toLowerCase().includes('postnatal')) {
-        sortOrder = 8; // Postnatal is general, comes after specific periods
-      }
+      const text = onsetLabel.toLowerCase();
+      sortOrder = ONSET_ORDER.find(([pattern]) => pattern.test(text))?.[1] ?? sortOrder;
     } else if (age !== null) {
       // If we only have age, create a label
       if (age < 0) {

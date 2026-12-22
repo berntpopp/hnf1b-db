@@ -69,7 +69,7 @@ _HGVS_P_PATTERNS = [
 def validate_hgvs_p(value: str) -> bool:
     """Validate HGVS p. notation.
 
-    Examples: ``NP_000449.3:p.Arg181*``, ``p.Val123Phe``,
+    Examples: ``NP_000449.1:p.Arg181*``, ``p.Val123Phe``,
     ``p.Pro328LeufsTer48``, ``p.Arg137_Lys161del``.
     """
     return any(bool(re.match(pattern, value)) for pattern in _HGVS_P_PATTERNS)
@@ -89,7 +89,7 @@ _HGVS_G_PATTERNS = [
 def validate_hgvs_g(value: str) -> bool:
     """Validate HGVS g. notation.
 
-    Examples: ``NC_000017.11:g.36459258A>G``,
+    Examples: ``NC_000017.11:g.37739439C>T``,
     ``NC_000017.11:g.37731657del``,
     ``NC_000017.11:g.37739437_37739438insA``.
     """
@@ -109,7 +109,7 @@ _VCF_CNV_PATTERN = r"^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M)-\d+-\d+-[ATCG]+-<[A-Z]+>
 def validate_vcf(value: str) -> bool:
     """Validate VCF format.
 
-    Examples: ``chr17-36459258-A-G``, ``17-36459258-A-G`` (4-field), and
+    Examples: ``chr17-37739439-C-T``, ``17-37739439-C-T`` (4-field), and
     ``17-36459258-37832869-C-<DEL>`` (5-field CNV with an END coordinate
     and a symbolic ALT).
     """
@@ -129,8 +129,8 @@ def is_vcf_format(variant: str) -> bool:
 def vcf_to_vep_format(vcf_variant: str) -> Optional[str]:
     """Convert a VCF variant to VEP POST format.
 
-    Input:  ``17-36459258-A-G`` or ``chr17-36459258-A-G``
-    Output: ``17 36459258 . A G . . .``
+    Input:  ``17-37739439-C-T`` or ``chr17-37739439-C-T``
+    Output: ``17 37739439 . C T . . .``
     """
     vcf_variant = vcf_variant.replace("chr", "").replace("Chr", "").replace("CHR", "")
     parts = vcf_variant.split("-")
@@ -142,6 +142,62 @@ def vcf_to_vep_format(vcf_variant: str) -> Optional[str]:
         return None
 
     return f"{chrom} {pos} . {ref} {alt} . . ."
+
+
+# RefSeq accessions of the GRCh38 chromosomes.
+_GRCH38_ACCESSIONS = {
+    "1": "NC_000001.11",
+    "2": "NC_000002.12",
+    "3": "NC_000003.12",
+    "4": "NC_000004.12",
+    "5": "NC_000005.10",
+    "6": "NC_000006.12",
+    "7": "NC_000007.14",
+    "8": "NC_000008.11",
+    "9": "NC_000009.12",
+    "10": "NC_000010.11",
+    "11": "NC_000011.10",
+    "12": "NC_000012.12",
+    "13": "NC_000013.11",
+    "14": "NC_000014.9",
+    "15": "NC_000015.10",
+    "16": "NC_000016.10",
+    "17": "NC_000017.11",
+    "18": "NC_000018.10",
+    "19": "NC_000019.10",
+    "20": "NC_000020.11",
+    "21": "NC_000021.9",
+    "22": "NC_000022.11",
+    "X": "NC_000023.11",
+    "Y": "NC_000024.10",
+    "M": "NC_012920.1",
+}
+
+
+def vcf_to_spdi(vcf_variant: str) -> Optional[str]:
+    """Convert a GRCh38 VCF variant to SPDI.
+
+    Input:  ``17-37739439-C-T`` (1-based position)
+    Output: ``NC_000017.11:37739438:C:T`` (0-based position)
+    """
+    chrom, pos, ref, alt = (
+        re.sub("^chr", "", vcf_variant, flags=re.IGNORECASE).upper().split("-")
+    )
+    accession = _GRCH38_ACCESSIONS.get(chrom)
+    if accession is None or int(pos) < 1:
+        return None
+    return f"{accession}:{int(pos) - 1}:{ref}:{alt}"
+
+
+_SAFE_NOTATION_PATTERN = re.compile(r"[A-Za-z0-9_.:;>+*=()-]{1,500}")
+
+
+def is_safe_notation(value: str) -> bool:
+    """Check that *value* can be one path segment of an Ensembl request.
+
+    Every notation family fits; path separators, ``..`` and escapes do not.
+    """
+    return bool(_SAFE_NOTATION_PATTERN.fullmatch(value)) and ".." not in value
 
 
 # ---------------------------------------------------------------------- SPDI
@@ -156,7 +212,7 @@ _SPDI_PATTERN = r"^NC_\d+\.\d+:\d+:([ATCG]*|\d+):[ATCG]+$"
 def validate_spdi(value: str) -> bool:
     """Validate SPDI notation.
 
-    Examples: ``NC_000017.11:36459257:A:G`` (deleted sequence),
+    Examples: ``NC_000017.11:37739438:C:T`` (deleted sequence),
     ``NC_000017.11:37739585:1:C`` (deleted length).
     """
     return bool(re.match(_SPDI_PATTERN, value))

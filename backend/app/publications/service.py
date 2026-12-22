@@ -15,8 +15,9 @@ Note:
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import aiohttp
 from sqlalchemy import text
@@ -24,6 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.patterns import normalize_pmid
+from app.core.retry import RetryConfig, retry_async
+from app.services.rate_limiter import get_ncbi_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -43,19 +46,13 @@ def _cache_age_days(fetched_at: datetime) -> int:
     return (datetime.now(timezone.utc) - fetched_at).days
 
 
-def _get_rate_limit() -> int:
-    """Get PubMed API rate limit based on API key presence."""
-    if settings.PUBMED_API_KEY:
-        return settings.rate_limiting.pubmed.requests_per_second_with_key
-    return settings.rate_limiting.pubmed.requests_per_second_without_key
+#: Titles that older syncs stored when PubMed gave no citation. Such a row holds
+#: no citation data, so it counts as missing and the next sync repairs it.
+PLACEHOLDER_TITLES = ("Title unavailable", "Unknown", "")
 
-
-# Log rate limit at module load
-_rate_limit = _get_rate_limit()
-if settings.PUBMED_API_KEY:
-    logger.info(f"PubMed API key configured: {_rate_limit} req/sec limit")
-else:
-    logger.warning(f"No PubMed API key: {_rate_limit} req/sec limit")
+# Column limits of publication_metadata.
+_MAX_JOURNAL_LENGTH = 255
+_MAX_DOI_LENGTH = 100
 
 
 # Custom exceptions
@@ -118,20 +115,26 @@ def validate_pmid(pmid: str) -> str:
 
 
 async def get_publication_metadata(
-    pmid: str, db: AsyncSession, fetched_by: Optional[str] = "system"
+    pmid: str,
+    db: AsyncSession,
+    fetched_by: Optional[str] = "system",
+    *,
+    force: bool = False,
+    session: Optional[aiohttp.ClientSession] = None,
+    max_attempts: int = 1,
 ) -> dict:
-    """Fetch publication metadata with database caching.
+    """Return citation metadata, from the database or else from PubMed.
 
-    Flow:
-    1. Validate PMID format (security)
-    2. Check database cache (< 90 days old)
-    3. If cache miss, fetch from PubMed API
-    4. Store in cache and return
+    Commits *db* before calling PubMed so that no pooled connection is held
+    during the network call.
 
     Args:
         pmid: PubMed ID (format: PMID:12345678 or 12345678)
         db: Database session
         fetched_by: User or system identifier for audit trail
+        force: Fetch from PubMed even when a citation is stored
+        session: Optional shared HTTP session
+        max_attempts: PubMed attempts before the error is raised
 
     Returns:
         dict: Publication metadata with keys:
@@ -141,51 +144,57 @@ async def get_publication_metadata(
             - journal (str): Journal name
             - year (int): Publication year
             - doi (str|None): DOI if available
-            - abstract (str|None): Abstract text if available
+            - abstract (str|None): Stored abstract, written by the full-text sync
             - data_source (str): "PubMed"
             - fetched_at (datetime): Cache timestamp
 
     Raises:
         ValueError: If PMID format is invalid
         PubMedNotFoundError: If publication not found
-        PubMedAPIError: If PubMed API fails
+        PubMedError: If PubMed gives no usable answer; stored data is unchanged
     """
-    # Validate PMID format (prevents SQL injection)
     pmid = validate_pmid(pmid)
-    logger.info(f"Fetching metadata for {pmid}", extra={"pmid": pmid})
 
-    # Check cache
-    cached = await _get_cached_metadata(pmid, db)
-    if cached:
-        logger.info(
-            f"Cache hit for {pmid}",
-            extra={
-                "pmid": pmid,
-                "cache_age_days": _cache_age_days(cached["fetched_at"]),
-            },
-        )
-        return cached
+    if not force:
+        cached = await get_stored_metadata(pmid, db)
+        if cached and cached["title"] not in PLACEHOLDER_TITLES:
+            logger.debug(
+                "Cache hit for %s (%s days old)",
+                pmid,
+                _cache_age_days(cached["fetched_at"]),
+            )
+            return cached
 
-    # Cache miss - fetch from PubMed
-    logger.info(f"Cache miss for {pmid}, fetching from PubMed", extra={"pmid": pmid})
-    metadata = await _fetch_from_pubmed(pmid)
+    if db.in_transaction():
+        await db.commit()
 
-    # Store in cache
+    logger.info("Fetching %s from PubMed", pmid)
+    metadata = await retry_async(
+        _fetch_from_pubmed,
+        pmid,
+        session,
+        config=RetryConfig(
+            max_attempts=max_attempts,
+            retryable_exceptions=(PubMedError,),
+            non_retryable_exceptions=(PubMedNotFoundError,),
+        ),
+    )
     await _store_in_cache(metadata, db, fetched_by)
-    logger.info(f"Cached metadata for {pmid}", extra={"pmid": pmid})
 
-    return metadata
+    # Read the row back: it also holds the abstract and the curated specialty.
+    stored = await get_stored_metadata(pmid, db)
+    return stored if stored is not None else metadata
 
 
-async def _get_cached_metadata(pmid: str, db: AsyncSession) -> Optional[dict]:
-    """Check database cache for unexpired metadata.
+async def get_stored_metadata(pmid: str, db: AsyncSession) -> Optional[dict]:
+    """Return the stored row for a PMID, placeholders included.
 
     Args:
         pmid: Validated PMID in format PMID:12345678
         db: Database session
 
     Returns:
-        dict|None: Cached metadata if found and not expired, None otherwise
+        dict|None: The stored metadata, or None when there is no row
     """
     query = text("""
         SELECT
@@ -227,137 +236,139 @@ async def _get_cached_metadata(pmid: str, db: AsyncSession) -> Optional[dict]:
     return None
 
 
-async def _fetch_from_pubmed(pmid: str) -> dict:
-    """Fetch metadata from PubMed E-utilities API.
+async def _fetch_from_pubmed(
+    pmid: str, session: Optional[aiohttp.ClientSession] = None
+) -> dict:
+    """Fetch the citation of one PMID from PubMed ``esummary``.
 
     Args:
         pmid: Validated PMID in format PMID:12345678
+        session: Optional shared HTTP session
 
     Returns:
-        dict: Publication metadata
+        dict: Citation metadata
 
     Raises:
         PubMedRateLimitError: If rate limit exceeded (429)
-        PubMedNotFoundError: If PMID not found
+        PubMedNotFoundError: If PubMed has no record for the PMID
         PubMedTimeoutError: If request times out
-        PubMedAPIError: For other API errors
+        PubMedAPIError: For other API errors and unusable answers
     """
-    pmid_number = pmid.replace("PMID:", "")
-
-    # Get config from settings
     pubmed_config = settings.external_apis.pubmed
-
-    # Build URL with optional API key
     params = {
         "db": "pubmed",
-        "id": pmid_number,
+        "id": pmid.replace("PMID:", ""),
         "retmode": "json",
         "rettype": "abstract",
     }
     if settings.PUBMED_API_KEY:
         params["api_key"] = settings.PUBMED_API_KEY
 
+    await get_ncbi_limiter().acquire()
+    own_session = session is None
+    http = session if session is not None else aiohttp.ClientSession()
     try:
-        async with aiohttp.ClientSession() as session:
-            # Use timeout from config
-            timeout = aiohttp.ClientTimeout(total=pubmed_config.timeout_seconds)
-            async with session.get(
-                pubmed_config.base_url, params=params, timeout=timeout
-            ) as response:
-                # Handle rate limiting
-                if response.status == 429:
-                    retry_after = response.headers.get("Retry-After", "60")
-                    logger.error(
-                        f"Rate limit exceeded for {pmid}",
-                        extra={"pmid": pmid, "retry_after": retry_after},
-                    )
-                    raise PubMedRateLimitError(
-                        f"Rate limit exceeded. Retry after {retry_after} seconds"
-                    )
+        async with http.get(
+            pubmed_config.base_url,
+            params=params,
+            timeout=aiohttp.ClientTimeout(total=pubmed_config.timeout_seconds),
+        ) as response:
+            if response.status == 429:
+                raise PubMedRateLimitError("PubMed rate limit exceeded")
+            if response.status != 200:
+                raise PubMedAPIError(f"PubMed API returned status {response.status}")
+            data = await response.json()
+    except asyncio.TimeoutError as exc:
+        raise PubMedTimeoutError(f"Timeout fetching {pmid}") from exc
+    except (aiohttp.ClientError, ValueError) as exc:
+        # The exception text can contain the request URL with the API key.
+        raise PubMedAPIError(f"PubMed request failed: {type(exc).__name__}") from exc
+    finally:
+        if own_session:
+            await http.close()
 
-                # Handle non-200 responses
-                if response.status != 200:
-                    logger.error(
-                        f"PubMed API returned {response.status} for {pmid}",
-                        extra={"pmid": pmid, "status": response.status},
-                    )
-                    raise PubMedAPIError(
-                        f"PubMed API returned status {response.status}"
-                    )
+    return _parse_esummary(pmid, data)
 
-                data = await response.json()
 
-                # Check if PMID exists in response
-                result = data.get("result", {})
-                if pmid_number not in result:
-                    logger.warning(
-                        f"PMID {pmid} not found in PubMed", extra={"pmid": pmid}
-                    )
-                    raise PubMedNotFoundError(f"PMID {pmid} not found in PubMed")
+def _parse_esummary(pmid: str, data: Any) -> dict:
+    """Turn an ``esummary`` answer into citation metadata.
 
-                pub_data = result[pmid_number]
+    Args:
+        pmid: Validated PMID in format PMID:12345678
+        data: Decoded JSON answer
 
-                # Parse authors (preserve order with JSONB)
-                authors = []
-                for author in pub_data.get("authors", []):
-                    authors.append(
-                        {
-                            "name": author.get("name", ""),
-                            "affiliation": author.get("affinfo", ""),
-                        }
-                    )
+    Returns:
+        dict: Citation metadata that fits the table columns
 
-                # Extract metadata
-                metadata = {
-                    "pmid": pmid,
-                    "title": pub_data.get("title", "Unknown"),
-                    "authors": authors,
-                    "journal": pub_data.get("fulljournalname", ""),
-                    "year": int(pub_data.get("pubdate", "0")[:4])
-                    if pub_data.get("pubdate")
-                    else None,
-                    "doi": _extract_doi(pub_data),
-                    "abstract": _extract_abstract(pub_data),
-                    "data_source": "PubMed",
-                    "fetched_at": datetime.now(timezone.utc),
-                }
+    Raises:
+        PubMedNotFoundError: If the answer says that the record does not exist
+        PubMedAPIError: If the answer has no usable citation
+    """
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        # An error envelope says nothing about whether the PMID exists.
+        raise PubMedAPIError("PubMed returned no result block")
 
-                logger.info(
-                    f"Successfully fetched metadata for {pmid}",
-                    extra={"pmid": pmid, "title": metadata["title"][:50]},
-                )
+    record = result.get(pmid.replace("PMID:", ""))
+    if not isinstance(record, dict):
+        raise PubMedAPIError(f"PubMed left {pmid} out of its answer")
+    # Unknown PMIDs come back as a record that only holds an error message.
+    if record.get("error"):
+        raise PubMedNotFoundError(f"PMID {pmid} not found in PubMed")
+    try:
+        return _parse_record(pmid, record)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise PubMedAPIError(f"PubMed sent an unreadable record for {pmid}") from exc
 
-                return metadata
 
-    except asyncio.TimeoutError:
-        logger.error(f"Timeout fetching {pmid} from PubMed", extra={"pmid": pmid})
-        raise PubMedTimeoutError(f"Timeout fetching {pmid}")
-    except aiohttp.ClientError as e:
-        logger.error(
-            f"Network error fetching {pmid}: {e}", extra={"pmid": pmid, "error": str(e)}
-        )
-        raise PubMedAPIError(f"Network error: {e}")
+def _parse_record(pmid: str, record: dict) -> dict:
+    """Turn one ``esummary`` record into citation metadata."""
+    title = record.get("title") or record.get("booktitle")
+    if not isinstance(title, str) or not title:
+        raise PubMedAPIError(f"PubMed returned no title for {pmid}")
+
+    doi = _extract_doi(record)
+    if doi and len(doi) > _MAX_DOI_LENGTH:
+        # A truncated DOI would point to nothing or to another article.
+        logger.warning("Dropping over-long DOI of %s", pmid)
+        doi = None
+
+    year = re.match(r"\s*(\d{4})", record.get("pubdate") or "")
+    return {
+        "pmid": pmid,
+        "title": title,
+        "authors": [
+            {
+                "name": author.get("name", ""),
+                "affiliation": author.get("affinfo", ""),
+            }
+            for author in record.get("authors") or []
+        ],
+        "journal": (record.get("fulljournalname") or "")[:_MAX_JOURNAL_LENGTH],
+        "year": int(year.group(1)) if year else None,
+        "doi": doi,
+        "abstract": None,
+        "data_source": "PubMed",
+        "fetched_at": datetime.now(timezone.utc),
+    }
 
 
 def _extract_doi(pub_data: dict) -> Optional[str]:
     """Extract DOI from PubMed article IDs."""
-    for article_id in pub_data.get("articleids", []):
+    for article_id in pub_data.get("articleids") or []:
         if article_id.get("idtype") == "doi":
             return article_id.get("value")
     return None
 
 
-def _extract_abstract(pub_data: dict) -> Optional[str]:
-    """Extract abstract text from PubMed data."""
-    # PubMed may not include abstracts in esummary
-    # Would need efetch for full abstract
-    return None  # Placeholder for now
-
-
 async def _store_in_cache(
     metadata: dict, db: AsyncSession, fetched_by: Optional[str] = "system"
 ) -> None:
-    """Store publication metadata in database cache.
+    """Insert or refresh the citation columns of one publication.
+
+    An existing row keeps its abstract, coverage, licence, passages and curated
+    specialty, because esummary does not deliver any of them. It also keeps
+    each citation field that the new record leaves empty.
 
     Args:
         metadata: Publication metadata dict
@@ -365,23 +376,23 @@ async def _store_in_cache(
         fetched_by: User or system identifier
     """
     query = text("""
-        INSERT INTO publication_metadata (
-            pmid, title, authors, journal, year, doi, abstract,
+        INSERT INTO publication_metadata AS m (
+            pmid, title, authors, journal, year, doi,
             data_source, fetched_by, fetched_at, api_version
         )
         VALUES (
-            :pmid, :title, :authors, :journal, :year, :doi, :abstract,
+            :pmid, :title, :authors, :journal, :year, :doi,
             :data_source, :fetched_by, :fetched_at, :api_version
         )
         ON CONFLICT (pmid) DO UPDATE SET
             title = EXCLUDED.title,
-            authors = EXCLUDED.authors,
-            journal = EXCLUDED.journal,
-            year = EXCLUDED.year,
-            doi = EXCLUDED.doi,
-            abstract = EXCLUDED.abstract,
+            authors = COALESCE(NULLIF(EXCLUDED.authors, '[]'), m.authors),
+            journal = COALESCE(NULLIF(EXCLUDED.journal, ''), m.journal),
+            year = COALESCE(EXCLUDED.year, m.year),
+            doi = COALESCE(EXCLUDED.doi, m.doi),
             fetched_at = EXCLUDED.fetched_at,
-            fetched_by = EXCLUDED.fetched_by
+            fetched_by = EXCLUDED.fetched_by,
+            api_version = EXCLUDED.api_version
     """)
 
     await db.execute(
@@ -395,7 +406,6 @@ async def _store_in_cache(
             "journal": metadata["journal"],
             "year": metadata["year"],
             "doi": metadata["doi"],
-            "abstract": metadata["abstract"],
             "data_source": metadata["data_source"],
             "fetched_by": fetched_by,
             "fetched_at": metadata["fetched_at"],

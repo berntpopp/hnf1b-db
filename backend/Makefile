@@ -1,4 +1,4 @@
-.PHONY: help install dev check-env test lint format typecheck server clean db-migrate db-upgrade db-reset db-init db-test-init db-create-admin phenopackets-migrate phenopackets-migrate-test phenopackets-migrate-dry vep-enrich vep-enrich-dry vep-enrich-test variants-sync variants-sync-dry variants-sync-test dev-seed-users refresh-ontology-snapshot
+.PHONY: help install dev check-env check reset test test-network test-all test-benchmark lint format typecheck server clean db-migrate db-upgrade db-reset db-init db-test-init db-create-admin phenopackets-migrate phenopackets-migrate-dry publications-sync publications-sync-dry publications-sync-test variants-sync variants-sync-dry variants-sync-test dev-seed-users refresh-ontology-snapshot
 
 help:  ## Show this help message
 	@echo "Available commands:"
@@ -60,8 +60,8 @@ db-migrate:  ## Create new Alembic migration (usage: make db-migrate MESSAGE="de
 db-upgrade:  ## Apply pending database migrations
 	uv run alembic upgrade head
 
-db-reset:  ## Reset database (drop and recreate all tables)
-	uv run alembic downgrade base
+db-reset:  ## Drop and recreate the local development database (asks first)
+	uv run python scripts/reset_dev_database.py
 	uv run alembic upgrade head
 
 db-init:  ## Initialize database (run migrations + create admin user)
@@ -87,31 +87,19 @@ db-test-init:  ## Create and migrate the dedicated test database (hnf1b_phenopac
 		uv run alembic upgrade head
 	@echo "✅ Test database ready."
 
-db-create-admin:  ## Create or update admin user
+db-create-admin:  ## Create admin user
 	uv run python scripts/create_admin_user.py
 
 dev-seed-users:  ## Seed dev-mode admin, curator A/B, legacy curator, and viewer fixtures
 	@ENVIRONMENT=development uv run python scripts/seed_dev_users.py
 
-# Phenopackets Migration Commands (Primary method for data import)
-phenopackets-migrate:  ## Migrate data directly from Google Sheets to Phenopackets format
+# Curation import. Reads a pinned local snapshot and needs the SOURCE_IMPORT_*
+# settings; see docs/deployment/docker.md.
+phenopackets-migrate:  ## Import the pinned source snapshot as phenopackets
 	uv run python -m migration.direct_sheets_to_phenopackets
 
-phenopackets-migrate-test:  ## Test migration with limited data (20 individuals)
-	uv run python -m migration.direct_sheets_to_phenopackets --test
-
-phenopackets-migrate-dry:  ## Dry run migration - outputs to JSON file without database
+phenopackets-migrate-dry:  ## Project 20 individuals into a JSON file without changing the database
 	uv run python -m migration.direct_sheets_to_phenopackets --test --dry-run
-
-# VEP Enrichment Commands (Add VEP annotations to existing phenopackets)
-vep-enrich:  ## Enrich all phenopackets with VEP annotations (requires database + internet)
-	uv run python scripts/enrich_phenopackets_with_vep.py
-
-vep-enrich-dry:  ## Dry run VEP enrichment - shows what would be annotated without changes
-	uv run python scripts/enrich_phenopackets_with_vep.py --dry-run
-
-vep-enrich-test:  ## Enrich first 10 phenopackets with VEP (for testing)
-	uv run python scripts/enrich_phenopackets_with_vep.py --limit 10
 
 # Publication Metadata Sync Commands (Fetch metadata from PubMed for all publications)
 publications-sync:  ## Sync all publication metadata from PubMed (requires database + internet)
@@ -139,10 +127,10 @@ refresh-ontology-snapshot: check-env  ## Refresh the pinned ontology snapshot (r
 
 check: check-env lint typecheck test  ## Run all checks (lint, typecheck, test)
 
-clean:  ## Remove virtual environment and cache
-	rm -rf .venv
-	rm -rf __pycache__
-	find . -type d -name "__pycache__" -exec rm -rf {} +
-	find . -type f -name "*.pyc" -delete
+clean:  ## Remove cache files (keeps the virtual environment)
+	find . -path ./.venv -prune -o -type d -name "__pycache__" -exec rm -rf {} +
+	rm -rf .pytest_cache .mypy_cache .ruff_cache
 
-reset: clean install  ## Clean and reinstall everything
+reset: clean  ## Recreate the virtual environment
+	rm -rf .venv
+	$(MAKE) dev

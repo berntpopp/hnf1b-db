@@ -3,8 +3,8 @@
  *
  * Tests cover:
  * - State initialization
- * - Computed properties (snvVariants, cnvVariants, hasPathogenic, isStale, isComplete)
- * - CNV detection logic (isCNV function)
+ * - Computed properties (snvVariants, regionVariants, hasPathogenic, isComplete)
+ * - which variants belong in the region view (isRegionVariant)
  * - Progressive loading by classification
  * - Cache management
  * - Error handling
@@ -94,52 +94,52 @@ describe('Variant Store', () => {
     });
   });
 
-  describe('CNV Detection (isCNV)', () => {
-    it('should identify large CNVs extending beyond HNF1B boundaries', () => {
+  describe('Region view (isRegionVariant)', () => {
+    it('should accept ranges extending beyond HNF1B boundaries', () => {
       const store = useVariantStore();
 
       // CNV that starts before HNF1B_START (37686430)
-      expect(store.isCNV({ hg38: '17:36000000-37700000:DEL' })).toBe(true);
+      expect(store.isRegionVariant({ hg38: '17:36000000-37700000:DEL' })).toBe(true);
 
       // CNV that ends after HNF1B_END (37745059)
-      expect(store.isCNV({ hg38: '17:37700000-38000000:DEL' })).toBe(true);
+      expect(store.isRegionVariant({ hg38: '17:37700000-38000000:DEL' })).toBe(true);
 
       // CNV spanning entire region
-      expect(store.isCNV({ hg38: '17:36000000-38000000:DEL' })).toBe(true);
+      expect(store.isRegionVariant({ hg38: '17:36000000-38000000:DEL' })).toBe(true);
     });
 
-    it('should not identify SNVs as CNVs', () => {
+    it('should not put SNVs in the region view', () => {
       const store = useVariantStore();
 
       // Point mutation
-      expect(store.isCNV({ hg38: '17:36459258:A:G' })).toBe(false);
+      expect(store.isRegionVariant({ hg38: '17:36459258:A:G' })).toBe(false);
 
       // No range notation
-      expect(store.isCNV({ hg38: 'chr17-36459258-A-G' })).toBe(false);
+      expect(store.isRegionVariant({ hg38: 'chr17-36459258-A-G' })).toBe(false);
     });
 
-    it('should not identify small variants within HNF1B as CNVs', () => {
+    it('should not put variants within HNF1B in the region view', () => {
       const store = useVariantStore();
 
       // Small deletion within gene boundaries
-      expect(store.isCNV({ hg38: '17:37700000-37700020:DEL' })).toBe(false); // Only 20bp, < 50bp threshold
+      expect(store.isRegionVariant({ hg38: '17:37700000-37700020:DEL' })).toBe(false); // Only 20bp, < 50bp threshold
 
       // Larger variant but within boundaries
-      expect(store.isCNV({ hg38: '17:37690000-37740000:DEL' })).toBe(false); // >= 50bp but within boundaries
+      expect(store.isRegionVariant({ hg38: '17:37690000-37740000:DEL' })).toBe(false); // >= 50bp but within boundaries
     });
 
     it('should handle edge cases', () => {
       const store = useVariantStore();
 
-      expect(store.isCNV(null)).toBe(false);
-      expect(store.isCNV({})).toBe(false);
-      expect(store.isCNV({ hg38: null })).toBe(false);
-      expect(store.isCNV({ hg38: '' })).toBe(false);
+      expect(store.isRegionVariant(null)).toBe(false);
+      expect(store.isRegionVariant({})).toBe(false);
+      expect(store.isRegionVariant({ hg38: null })).toBe(false);
+      expect(store.isRegionVariant({ hg38: '' })).toBe(false);
     });
   });
 
   describe('Computed Properties', () => {
-    it('should compute snvVariants (excluding CNVs)', () => {
+    it('should compute snvVariants (excluding region variants)', () => {
       const store = useVariantStore();
 
       const snv = createVariant();
@@ -151,7 +151,7 @@ describe('Variant Store', () => {
       expect(store.snvVariants[0].variant_id).toBe(snv.variant_id);
     });
 
-    it('should compute cnvVariants', () => {
+    it('should compute regionVariants', () => {
       const store = useVariantStore();
 
       const snv = createVariant();
@@ -159,8 +159,8 @@ describe('Variant Store', () => {
 
       store.variants = [snv, cnv];
 
-      expect(store.cnvVariants).toHaveLength(1);
-      expect(store.cnvVariants[0].variant_id).toBe(cnv.variant_id);
+      expect(store.regionVariants).toHaveLength(1);
+      expect(store.regionVariants[0].variant_id).toBe(cnv.variant_id);
     });
 
     it('should compute hasPathogenic correctly', () => {
@@ -171,21 +171,6 @@ describe('Variant Store', () => {
       store.loadedClassifications.add('PATHOGENIC');
 
       expect(store.hasPathogenic).toBe(true);
-    });
-
-    it('should compute isStale correctly', () => {
-      const store = useVariantStore();
-
-      // No fetch time - stale
-      expect(store.isStale).toBe(true);
-
-      // Recent fetch - not stale
-      store.lastFetchTime = Date.now();
-      expect(store.isStale).toBe(false);
-
-      // Old fetch - stale
-      store.lastFetchTime = Date.now() - 6 * 60 * 1000; // 6 minutes ago
-      expect(store.isStale).toBe(true);
     });
 
     it('should compute isComplete correctly', () => {
@@ -286,16 +271,18 @@ describe('Variant Store', () => {
         .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'path1' })] }) // PATHOGENIC
         .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'lp1' })] }) // LIKELY_PATHOGENIC
         .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'vus1' })] }) // UNCERTAIN_SIGNIFICANCE
-        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'lb1' })] }); // LIKELY_BENIGN
+        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'lb1' })] }) // LIKELY_BENIGN
+        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'b1' })] }); // BENIGN
 
       await store.fetchProgressively();
 
       expect(store.loadingState).toBe('complete');
-      expect(store.variants).toHaveLength(4);
+      expect(store.variants).toHaveLength(5);
       expect(store.loadedClassifications.has('PATHOGENIC')).toBe(true);
       expect(store.loadedClassifications.has('LIKELY_PATHOGENIC')).toBe(true);
       expect(store.loadedClassifications.has('UNCERTAIN_SIGNIFICANCE')).toBe(true);
       expect(store.loadedClassifications.has('LIKELY_BENIGN')).toBe(true);
+      expect(store.loadedClassifications.has('BENIGN')).toBe(true);
     });
 
     it('should set partial state after PATHOGENIC loads', async () => {
@@ -309,15 +296,7 @@ describe('Variant Store', () => {
           loadOrder.push(classification);
           return { data: [createVariant()] };
         })
-        .mockImplementationOnce(async ({ classification }) => {
-          loadOrder.push(classification);
-          return { data: [] };
-        })
-        .mockImplementationOnce(async ({ classification }) => {
-          loadOrder.push(classification);
-          return { data: [] };
-        })
-        .mockImplementationOnce(async ({ classification }) => {
+        .mockImplementation(async ({ classification }) => {
           loadOrder.push(classification);
           return { data: [] };
         });
@@ -356,44 +335,70 @@ describe('Variant Store', () => {
     });
   });
 
-  describe('fetchAll Action', () => {
-    it('should fetch all variants in single request', async () => {
+  describe('Cache expiry and refresh', () => {
+    const answer = (byClass) =>
+      getVariants.mockImplementation(async ({ classification }) => ({
+        data: (byClass[classification] ?? []).map((id) =>
+          createVariant({ variant_id: id, classificationVerdict: classification })
+        ),
+      }));
+    const ids = (store) => store.variants.map((v) => v.variant_id).sort();
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('refetches after the TTL and replaces what changed', async () => {
       const store = useVariantStore();
+      answer({ PATHOGENIC: ['p1', 'p2'], UNCERTAIN_SIGNIFICANCE: ['v1'] });
+      await store.fetchProgressively();
+      expect(getVariants).toHaveBeenCalledTimes(5);
 
-      const mockVariants = [
-        createVariant({ variant_id: 'v1' }),
-        createVariant({ variant_id: 'v2' }),
-        createVariant({ variant_id: 'v3' }),
-      ];
+      // p1 was removed, v1 reclassified, p3 added.
+      answer({ PATHOGENIC: ['p2', 'p3', 'v1'] });
+      vi.advanceTimersByTime(store.CACHE_TTL - 1);
+      await store.fetchProgressively();
+      expect(getVariants).toHaveBeenCalledTimes(5);
 
-      getVariants.mockResolvedValueOnce({ data: mockVariants });
-
-      await store.fetchAll();
-
-      expect(getVariants).toHaveBeenCalledWith({ pageSize: 500 });
-      expect(store.variants).toHaveLength(3);
-      expect(store.loadingState).toBe('complete');
+      vi.advanceTimersByTime(2);
+      const refresh = store.fetchProgressively();
+      // The old data stays up while the new one loads.
+      expect(store.hasPathogenic).toBe(true);
+      expect(ids(store)).toEqual(['p1', 'p2', 'v1']);
+      await refresh;
+      expect(getVariants).toHaveBeenCalledTimes(10);
+      expect(ids(store)).toEqual(['p2', 'p3', 'v1']);
     });
 
-    it('should skip if cache is fresh and complete', async () => {
+    it('shares one load between concurrent callers', async () => {
       const store = useVariantStore();
-
-      store.loadingState = 'complete';
-      store.lastFetchTime = Date.now();
-
-      await store.fetchAll();
-
-      expect(getVariants).not.toHaveBeenCalled();
+      answer({ PATHOGENIC: ['p1'] });
+      await Promise.all([store.fetchProgressively(), store.fetchProgressively()]);
+      expect(getVariants).toHaveBeenCalledTimes(5);
     });
 
-    it('should handle errors', async () => {
+    it('loads only what is missing when called again after a failure', async () => {
       const store = useVariantStore();
+      getVariants
+        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'p1' })] })
+        .mockRejectedValueOnce(new Error('down'));
+      await store.fetchProgressively();
+      expect(store.error).toBe('down');
 
-      getVariants.mockRejectedValueOnce(new Error('Server error'));
+      answer({ LIKELY_PATHOGENIC: ['lp1'] });
+      await store.fetchProgressively();
+      expect(getVariants).toHaveBeenCalledTimes(6);
+      expect(store.error).toBeNull();
+      expect(ids(store)).toEqual(['lp1', 'p1']);
+    });
 
-      await expect(store.fetchAll()).rejects.toThrow('Server error');
-
-      expect(store.error).toBe('Server error');
+    it('reads every page of a classification', async () => {
+      const store = useVariantStore();
+      getVariants.mockImplementation(async ({ page = 1 }) => ({
+        data: [createVariant({ variant_id: `p${page}` })],
+        meta: { totalPages: 2 },
+      }));
+      await store.fetchByClassification('PATHOGENIC');
+      expect(ids(store)).toEqual(['p1', 'p2']);
     });
   });
 
@@ -458,7 +463,8 @@ describe('Variant Store', () => {
         .mockImplementationOnce(async () => {
           loadTimes.push({ classification: 'LIKELY_BENIGN', time: Date.now() });
           return { data: [createVariant()] };
-        });
+        })
+        .mockResolvedValue({ data: [] });
 
       await store.fetchProgressively();
 

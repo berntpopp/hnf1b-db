@@ -7,6 +7,8 @@
  * @module utils/geneVisualization
  */
 
+import { getSpliceConsequence, isRangeVariant, RANGE_MIN_LENGTH_BP } from './variants';
+
 /**
  * HNF1B exon coordinates (GRCh38, NM_000458.4)
  * Note: Gene is on minus strand, so exon 1 is at higher genomic coordinates
@@ -89,27 +91,7 @@ export function formatSize(size) {
 }
 
 /**
- * Check if variant is a CNV based on hg38 coordinates
- * @param {Object} variant - Variant object with hg38 field
- * @returns {boolean} True if variant is a CNV (>= 50bp)
- */
-export function isVariantCNV(variant) {
-  if (!variant || !variant.hg38) return false;
-  const hasRangeNotation = /(\d+|X|Y|MT?):(\d+)-(\d+):/.test(variant.hg38);
-  if (!hasRangeNotation) return false;
-
-  const match = variant.hg38.match(/:(\d+)-(\d+):/);
-  if (match) {
-    const start = parseInt(match[1]);
-    const end = parseInt(match[2]);
-    const size = end - start;
-    return size >= 50;
-  }
-  return false;
-}
-
-/**
- * Check if variant is a small indel (< 50bp)
+ * Check if variant is a small indel, i.e. shorter than what is drawn as a range
  * @param {Object} variant - Variant object with hg38 field
  * @returns {boolean} True if variant is a small indel
  */
@@ -123,8 +105,8 @@ export function isVariantIndel(variant) {
     if (match) {
       const start = parseInt(match[1]);
       const end = parseInt(match[2]);
-      const size = end - start;
-      return size < 50;
+      const size = end - start + 1;
+      return size < RANGE_MIN_LENGTH_BP;
     }
   }
 
@@ -142,18 +124,14 @@ export function isVariantIndel(variant) {
 }
 
 /**
- * Check if variant is a splice site variant
+ * Check if variant is a splice site variant (donor +1 to +6, acceptor -1 to -3)
+ * without a protein consequence.
  * @param {Object} variant - Variant object with transcript and protein fields
  * @returns {boolean} True if variant is a splice variant
  */
 export function isVariantSpliceVariant(variant) {
-  if (!variant) return false;
-
-  const hasTranscript = variant.transcript && variant.transcript !== '-';
-  const noProtein = !variant.protein || variant.protein === '-';
-  const isSpliceSite = hasTranscript && /[+-]\d+/.test(variant.transcript);
-
-  return hasTranscript && noProtein && isSpliceSite;
+  if (!variant || (variant.protein && variant.protein !== '-')) return false;
+  return ['Splice Donor', 'Splice Acceptor'].includes(getSpliceConsequence(variant.transcript));
 }
 
 /**
@@ -163,8 +141,8 @@ export function isVariantSpliceVariant(variant) {
  * @returns {number|null} Genomic position or null
  */
 export function extractVariantPosition(variant, getCNVDetailsFn) {
-  // For CNVs, return the midpoint
-  if (isVariantCNV(variant)) {
+  // For ranges, return the midpoint
+  if (isRangeVariant(variant)) {
     const details = getCNVDetailsFn ? getCNVDetailsFn(variant) : null;
     if (details) {
       return (parseInt(details.start) + parseInt(details.end)) / 2;

@@ -7,19 +7,17 @@ import { apiClient } from '../transport';
  * impact severity, CADD scores, and gnomAD frequencies.
  *
  * @param {string} variant - Variant notation in one of these formats:
- *   - HGVS: "NM_000458.4:c.544+1G>A" or "NC_000017.11:g.36459258A>G"
- *   - VCF: "17-36459258-A-G" or "chr17-36459258-A-G"
- *   - rsID: "rs56116432"
+ *   - HGVS: "NM_000458.4:c.544+1G>A" or "NC_000017.11:g.37739439C>T"
+ *   - VCF: "17-37739439-C-T" or "chr17-37739439-C-T"
+ *   - rsID: "rs1568670479"
  * @returns {Promise} Axios promise with VEP annotation data
- *   - id: Variant identifier
  *   - input: Original input notation
- *   - allele_string: Reference/alternate alleles
+ *   - assembly, chromosome, position, allele_string: Place on GRCh38 and alleles
  *   - most_severe_consequence: Most severe predicted consequence (e.g., "missense_variant")
- *   - transcript_consequences: Array of transcript annotations
- *   - colocated_variants: Array of known variants (rsIDs, gnomAD)
- *   - cadd: CADD scores object (PHRED, raw) if available
- *   - gnomad: gnomAD allele frequency object if available
- *   - impact: Impact severity (HIGH, MODERATE, LOW, MODIFIER)
+ *   - impact, gene_symbol, gene_id, transcript_id, hgvsc, hgvsp: Values of the primary transcript
+ *   - cadd_score: CADD PHRED score or null
+ *   - gnomad_af: gnomAD allele frequency or null
+ *   - full_annotation: Complete VEP result
  */
 export const annotateVariant = (variant) =>
   apiClient.post('/variants/annotate', null, {

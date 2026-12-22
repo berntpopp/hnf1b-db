@@ -6,6 +6,9 @@
 #   docker compose -f docker/docker-compose.yml -f docker/docker-compose.localdev.yml \
 #     --env-file backend/.env up -d --no-deps --build hnf1b_api hnf1b_mcp
 #
+# Ports 8000 and 8788 come from docker-compose.yml, on loopback only: the
+# development login below needs no password, so it must not be on the network.
+#
 networks:
   hnf1b_internal:
     external: true
@@ -16,8 +19,3 @@ services:
     environment:
       ENVIRONMENT: development
       ENABLE_DEV_AUTH: "true"
-    ports:
-      - "8000:8000"
-  hnf1b_mcp:
-    ports:
-      - "8788:8788"

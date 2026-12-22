@@ -8,22 +8,66 @@ from typing import Any, Literal
 from fastmcp import FastMCP
 
 from hnf1b_mcp.client.api_client import ApiClient
-from hnf1b_mcp.contract import SexFilter
+from hnf1b_mcp.contract._generated_paths import PHENOPACKETS_SEARCH
 from hnf1b_mcp.services import individuals as individuals_service
 from hnf1b_mcp.services.dataclass import DataClass
 from hnf1b_mcp.services.errors import McpToolError
 from hnf1b_mcp.services.safe_tool import run_tool
-from hnf1b_mcp.services.shaping import ResponseMode, resolve_mode
+from hnf1b_mcp.services.shaping import (
+    ResponseMode,
+    check_window,
+    page_info,
+    resolve_mode,
+)
 
 # Canonical HPO term-ID shape: "HP:" + exactly 7 digits (e.g. HP:0000107).
 _HPO_ID_RE = re.compile(r"^HP:\d{7}$")
 
-# Cap on cursor pages per HPO term in find_individuals_by_phenotype so an honest
-# total cannot trigger an unbounded crawl. 100 ids/page × 50 pages = 5 000 — far
-# above the cohort. Module-level so the bound is a single source of truth (and
-# testable).
-_PAGE = 100
-_MAX_PAGES = 50
+#: Ids read per search page. Id-only pages may be large; a backend that does not
+#: know ``ids_only`` refuses that size and is asked again for pages of full
+#: documents, which it limits to the smaller size.
+_PAGE = 1000
+_LEGACY_PAGE = 100
+
+#: Cap on the ids enumerated per HPO term, so an honest total cannot trigger an
+#: unbounded crawl. Far above the size of the cohort.
+_MAX_IDS_PER_TERM = 5000
+
+
+async def _collect_matches(
+    client: ApiClient, hpo_id: str, include_excluded: bool
+) -> tuple[list[str], bool]:
+    """Enumerate every published phenopacket id matching one HPO term.
+
+    Args:
+        client: The API client.
+        hpo_id: A well-formed HPO term id.
+        include_excluded: Whether confirmed-absent annotations match too.
+
+    Returns:
+        The ids and whether enumeration stopped at :data:`_MAX_IDS_PER_TERM`.
+    """
+    base = {"hpo_id": hpo_id, "include_excluded": include_excluded}
+    window: dict[str, Any] = {"page[size]": _PAGE, "ids_only": True}
+    try:
+        resp = await client.get(PHENOPACKETS_SEARCH, params={**base, **window})
+    except McpToolError as exc:
+        if exc.code != "invalid_input":
+            raise
+        window = {"page[size]": _LEGACY_PAGE}
+        resp = await client.get(PHENOPACKETS_SEARCH, params={**base, **window})
+    ids: list[str] = []
+    while True:
+        ids.extend(item["id"] for item in resp["data"] if item.get("id"))
+        page_meta = resp["meta"]["page"]
+        cursor = page_meta.get("endCursor")
+        if not page_meta.get("hasNextPage") or not cursor:
+            return ids, False
+        if len(ids) >= _MAX_IDS_PER_TERM:
+            return ids, True
+        resp = await client.get(
+            PHENOPACKETS_SEARCH, params={**base, **window, "page[after]": cursor}
+        )
 
 
 def register(mcp: FastMCP, client: ApiClient | None) -> None:
@@ -78,8 +122,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             response_mode: Response verbosity — one of ``minimal``,
                 ``compact``, ``standard``, ``full``.  Defaults to ``compact``.
             fields: Optional explicit top-level field allow-list (e.g.
-                ``["variants"]``) for precise token control; applied on top of
-                the mode. ``phenopacket_id`` and ``uri`` are always kept.
+                ``["variants"]``) for precise token control; replaces the mode's
+                field set. ``phenopacket_id`` and ``uri`` are always kept;
+                unknown names are listed in ``meta.unknown_fields``.
 
         Returns:
             A dict with keys ``phenopacket_id``, ``subject``, ``diseases``,
@@ -130,9 +175,10 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     )
     async def hnf1b_get_individuals(
         ids: list[str] | None = None,
-        sex: SexFilter | None = None,
+        sex: Literal["FEMALE", "MALE"] | None = None,
         has_variants: bool | None = None,
         page_size: int = 25,
+        offset: int = 0,
         expand: bool = False,
         dedupe_publications: bool = False,
         response_mode: ResponseMode | None = None,
@@ -140,14 +186,16 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     ) -> dict[str, Any]:
         """Retrieve a list of HNF1B-db individuals by IDs or with optional filters.
 
-        When ``ids`` is provided the batch endpoint is used for efficient
-        multi-record retrieval.  Otherwise the discovery list endpoint is
-        queried and each individual is optionally fetched in full when
-        ``expand=True``.  Use ``hnf1b_find_individuals_by_phenotype`` to first
-        discover individuals sharing a given HPO term before fetching them.
+        With ``ids`` the named records are returned.  Otherwise the matching
+        individuals are listed: as id-only stubs, or with their content when
+        ``expand=True`` (or when ``fields`` names a content field).  To read
+        everything, repeat the call with ``offset`` set to the returned
+        ``next_offset`` until ``has_more`` is false.  Use
+        ``hnf1b_find_individuals_by_phenotype`` to first discover individuals
+        sharing a given HPO term before fetching them.
 
         Args:
-            ids: Optional list of phenopacket IDs for batch retrieval.  The
+            ids: Optional list of up to 200 phenopacket IDs.  The
                 ``sex`` / ``has_variants`` filters are applied to the batch too
                 (and echoed in ``meta.applied_filters``), so a filtered id set is
                 never silently returned unfiltered.
@@ -156,26 +204,29 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 both the batch (``ids``) and discovery paths.
             has_variants: Filter to individuals with (``True``) or without
                 (``False``) recorded variants.  Applied in both paths.
-            page_size: Maximum number of results per page (discovery endpoint
-                only).  Defaults to 25.
-            expand: When ``True`` and using the discovery endpoint, fetch each
-                individual record in full rather than returning minimal stubs.
-                Defaults to ``False``.
+            page_size: Maximum number of results per page when listing.
+                Defaults to 25; larger values are capped at 1000 stubs or 100
+                records with content.
+            offset: 0-based index of the first result.  Defaults to 0.
+            expand: When listing, return the records' content rather than id
+                stubs.  Defaults to ``False``.
             dedupe_publications: Hoist unique publications to a top-level
                 ``publications`` list and replace per-record publications with
                 ``publication_refs`` (PMID strings).  Defaults to ``False``.
             response_mode: Response verbosity — one of ``minimal``,
                 ``compact``, ``standard``, ``full``.  Defaults to ``compact``.
-                The mode's char budget is ENFORCED on the batch: the
-                individuals list is trimmed to fit (with a ``meta.truncated``
-                signal), so a ``minimal`` batch is genuinely small.
+                The mode's char budget is ENFORCED: the individuals list is
+                trimmed to fit (with a ``meta.truncated`` signal and
+                ``next_offset`` pointing at the first record left out).
             fields: Optional explicit top-level field allow-list applied to
                 every record (e.g. ``["variants"]`` to enumerate variant ids
                 without phenotypes/measurements). Highest-leverage token control
-                for slicing tasks. ``phenopacket_id``/``uri`` are always kept.
+                for slicing tasks. ``phenopacket_id``/``uri`` are always kept;
+                unknown names are listed in ``meta.unknown_fields``.
 
         Returns:
-            A dict with keys ``individuals``, ``total``, ``page_size``, and —
+            A dict with keys ``individuals``, ``total``, ``page_size``,
+            ``offset``, ``returned``, ``has_more``, ``next_offset``, and —
             when ``ids`` was supplied — ``requested`` (count) and ``not_found``
             (the requested ids the batch endpoint did not return, so missing
             ids are never silently dropped). Also ``publications`` when
@@ -196,6 +247,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 ids=ids,
                 filters=filters or None,
                 page_size=page_size,
+                offset=offset,
                 expand=expand,
                 dedupe_publications=dedupe_publications,
                 response_mode=mode,
@@ -217,6 +269,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     async def hnf1b_find_individuals_by_phenotype(
         hpo_ids: list[str],
         page_size: int = 25,
+        offset: int = 0,
         include_excluded: bool = False,
         match_mode: Literal["any", "all"] = "any",
         response_mode: ResponseMode | None = None,
@@ -230,10 +283,12 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         Suitable for building HPO-matched cohorts for downstream analysis.
 
         Args:
-            hpo_ids: One or more HPO term IDs (e.g. ``["HP:0000083",
+            hpo_ids: 1 to 20 distinct HPO term IDs (e.g. ``["HP:0000083",
                 "HP:0000107"]``).
-            page_size: Maximum number of individuals to return in the final
-                result page.  Defaults to 25.
+            page_size: Maximum number of individuals to return.  Defaults to
+                25, capped at 100.
+            offset: 0-based index into the matched cohort; pass the returned
+                ``next_offset`` to read on.  Defaults to 0.
             include_excluded: When ``False`` (default) a term matches only when
                 it is PRESENT (``excluded=false``); confirmed-absent annotations
                 (``excluded=true``) are NOT treated as matches. Set ``True`` to
@@ -253,11 +308,11 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 ``compact``, ``standard``, ``full``.  Defaults to ``compact``.
 
         Returns:
-            A dict with keys ``individuals`` (the first ``page_size`` of the
+            A dict with keys ``individuals`` (the requested window of the
             matched cohort), ``total`` (the **full** count of matched
-            individuals, not the returned page), ``returned`` (page size
-            actually returned), ``has_more`` (whether ``total`` exceeds the
-            page), ``match_mode`` (echoes the requested ``"any"``/``"all"``),
+            individuals, not the returned page), ``returned`` (records
+            actually returned), ``offset``, ``has_more``, ``next_offset``,
+            ``match_mode`` (echoes the requested ``"any"``/``"all"``),
             ``hpo_ids`` (echoed), ``unmatched_hpo_ids`` (well-formed terms that
             matched zero individuals — under ``"all"`` any such term also forces
             an empty intersection), plus ``page_size``, ``data_class`` and
@@ -267,37 +322,6 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             returns ``total: 0``.
         """
         resolved = resolve_mode(response_mode)
-
-        async def _collect_matches(hpo_id: str) -> tuple[list[str], bool]:
-            """Enumerate every published phenopacket_id matching one HPO term.
-
-            Follows the cursor (``page[after]``) until the backend reports no
-            next page or the page cap is hit. Returns ``(ids, capped)``.
-            """
-            ids: list[str] = []
-            cursor: str | None = None
-            for _ in range(_MAX_PAGES):
-                params: dict[str, Any] = {
-                    "hpo_id": hpo_id,
-                    "page[size]": _PAGE,
-                    "include_excluded": include_excluded,
-                }
-                if cursor:
-                    params["page[after]"] = cursor
-                resp: dict[str, Any] = await client.get(  # type: ignore[union-attr]
-                    "/phenopackets/search", params=params
-                )
-                for item in resp.get("data", []):
-                    item_id: str = item.get("id", "")
-                    if item_id:
-                        ids.append(item_id)
-                page_meta = (resp.get("meta") or {}).get("page") or {}
-                if not page_meta.get("hasNextPage"):
-                    return ids, False
-                cursor = page_meta.get("endCursor")
-                if not cursor:
-                    return ids, False
-            return ids, True  # page cap hit
 
         async def handler() -> dict[str, Any]:
             # Validate HPO ID shape FIRST so a malformed term (e.g. "renal cyst")
@@ -316,6 +340,18 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                     ),
                 )
 
+            terms = list(dict.fromkeys(hpo_ids))
+            if not 1 <= len(terms) <= individuals_service.MAX_HPO_IDS:
+                raise McpToolError(
+                    "invalid_input",
+                    f"hpo_ids needs 1 to {individuals_service.MAX_HPO_IDS} distinct"
+                    f" terms, got {len(terms)}",
+                    field="hpo_ids",
+                )
+            size = check_window(
+                offset, page_size, individuals_service.MAX_RECORD_PAGE_SIZE
+            )
+
             # First-seen-order union accumulator (preserves deterministic order
             # of ids across all terms) and a per-id count of how many DISTINCT
             # terms matched it (the basis for the AND/intersection path).
@@ -326,19 +362,18 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             # HP:9999999) is reported in unmatched_hpo_ids rather than silently
             # vanishing into an empty cohort indistinguishable from a real match.
             per_term_hit: dict[str, bool] = {}
-            # Count DISTINCT supplied terms so the intersection threshold is the
-            # number of unique hpo_ids (a caller repeating a term must not lower
-            # the bar for "matched every term").
-            distinct_terms = len(set(hpo_ids))
             # Iterate DISTINCT terms in first-seen order so each unique term
             # increments term_count EXACTLY ONCE — a repeated input term must
             # not inflate the count past `distinct_terms` and wrongly fail the
-            # `== distinct_terms` intersection keep-condition below. This also
-            # avoids a redundant backend `_collect_matches` call per duplicate.
-            for hpo_id in dict.fromkeys(hpo_ids):
-                matched, term_capped = await _collect_matches(hpo_id)
+            # `== len(terms)` intersection keep-condition below.
+            for hpo_id in terms:
+                matched, term_capped = await _collect_matches(
+                    client,  # type: ignore[arg-type]
+                    hpo_id,
+                    include_excluded,
+                )
                 capped = capped or term_capped
-                per_term_hit[hpo_id] = per_term_hit.get(hpo_id, False) or bool(matched)
+                per_term_hit[hpo_id] = bool(matched)
                 # Dedupe WITHIN one term's pages before counting so a duplicate
                 # id inside a single term cannot inflate term_count and falsely
                 # satisfy the cross-term intersection.
@@ -352,7 +387,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 merged_ids = [
                     item_id
                     for item_id in seen
-                    if term_count.get(item_id, 0) == distinct_terms
+                    if term_count.get(item_id, 0) == len(terms)
                 ]
             else:
                 merged_ids = list(seen.keys())
@@ -361,7 +396,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             # any such term also collapses the intersection to empty (correct).
             unmatched_hpo_ids = [h for h, hit in per_term_hit.items() if not hit]
             total = len(merged_ids)
-            has_more = total > page_size
+            window = merged_ids[offset : offset + size]
 
             # Build the capped signal ONCE so BOTH return paths surface it
             # identically. Capping most often makes the "all" intersection come
@@ -371,7 +406,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             capped_meta: dict[str, Any] | None = None
             if capped:
                 note = (
-                    f"match enumeration stopped at {_MAX_PAGES * _PAGE} per HPO"
+                    f"match enumeration stopped at {_MAX_IDS_PER_TERM} per HPO"
                     " term; total is a lower bound"
                 )
                 if match_mode == "all":
@@ -385,41 +420,33 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                     )
                 capped_meta = {"total_is_capped": True, "note": note}
 
-            if not merged_ids:
-                empty: dict[str, Any] = {
-                    "individuals": [],
-                    "total": 0,
-                    "returned": 0,
-                    "page_size": page_size,
-                    "has_more": False,
-                    "match_mode": match_mode,
-                    "hpo_ids": list(hpo_ids),
-                    "unmatched_hpo_ids": unmatched_hpo_ids,
-                }
-                if capped_meta is not None:
-                    empty["_meta"] = capped_meta
-                return empty
-
-            result = await individuals_service.get_individuals(
-                client,  # type: ignore[arg-type]
-                ids=merged_ids[:page_size],
-                page_size=page_size,
-                response_mode=resolved,
-            )
-            # The batch call reports the size of the returned page; overwrite
-            # with the true aggregate count and surface the requested match
-            # semantics ("any" = union, "all" = intersection).
-            result["returned"] = len(result.get("individuals", []))
-            result["total"] = total
-            result["has_more"] = has_more
-            result["match_mode"] = match_mode
-            result["hpo_ids"] = list(hpo_ids)
-            # HPO-scoped key set explicitly so it is ALWAYS present and never
-            # collides with the batch-coverage `not_found` key get_individuals
-            # may set for missing phenopacket ids.
-            result["unmatched_hpo_ids"] = unmatched_hpo_ids
+            scope: dict[str, Any] = {
+                "total": total,
+                "page_size": size,
+                "match_mode": match_mode,
+                "hpo_ids": list(hpo_ids),
+                "unmatched_hpo_ids": unmatched_hpo_ids,
+            }
+            if window:
+                result = await individuals_service.get_individuals(
+                    client,  # type: ignore[arg-type]
+                    ids=window,
+                    page_size=size,
+                    response_mode=resolved,
+                )
+            else:
+                result = {"individuals": []}
+            records = result["individuals"]
+            # The batch call describes its own page; describe the cohort instead.
+            # Budget-dropped records are not consumed, so the next call starts
+            # right after the last returned one; ids that vanished meanwhile are.
+            consumed = len(window)
+            if "_dropped" in result:
+                consumed = window.index(records[-1]["phenopacket_id"]) + 1
+            result.update(scope)
+            result.update(page_info(offset, consumed, len(records), total))
             if capped_meta is not None:
-                result["_meta"] = capped_meta
+                result["_meta"] = {**result.get("_meta", {}), **capped_meta}
             return result
 
         return await run_tool(

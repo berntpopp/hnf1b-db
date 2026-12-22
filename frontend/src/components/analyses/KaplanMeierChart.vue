@@ -9,6 +9,7 @@
       :chart-name="chartName"
     />
     <div ref="chart" aria-hidden="true" />
+    <p v-for="note in exclusionNotes" :key="note" class="chart-note">{{ note }}</p>
     <details class="chart-data-table">
       <summary>View data as table</summary>
       <table>
@@ -32,6 +33,26 @@ import { ref, computed } from 'vue';
 import * as d3 from 'd3';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+
+/**
+ * Sentences for people the analysis had to leave out, by reason. A group whose
+ * members are all left out has no curve, so its counts are in the metadata only.
+ */
+function describeExclusions(survivalData) {
+  const byGroup =
+    survivalData?.metadata?.excluded_by_group ??
+    Object.fromEntries((survivalData?.groups ?? []).map((g) => [g.name, g]));
+  const reasons = {
+    excluded_unknown_onset: 'endpoint recorded, but not the age at which it occurred',
+    excluded_unknown_age: 'no recorded age at last follow-up',
+  };
+  return Object.entries(reasons).flatMap(([key, reason]) => {
+    const counts = Object.entries(byGroup).filter(([, counted]) => counted?.[key] > 0);
+    if (!counts.length) return [];
+    const list = counts.map(([name, counted]) => `${name}: ${counted[key]}`).join(', ');
+    return [`Left out (${reason}): ${list}.`];
+  });
+}
 
 export default {
   name: 'KaplanMeierChart',
@@ -92,6 +113,8 @@ export default {
       { key: 'censored', label: 'Censored' },
     ];
 
+    const exclusionNotes = computed(() => describeExclusions(props.survivalData));
+
     const summary = computed(() => {
       const groups = props.survivalData?.groups ?? [];
       if (!groups.length) return `${props.chartName}: no data.`;
@@ -109,11 +132,13 @@ export default {
       const endpoint = props.survivalData?.endpoint
         ? ` Endpoint: ${props.survivalData.endpoint}.`
         : '';
-      return `${props.chartName}.${endpoint} ${parts.join('; ')}.`;
+      return [`${props.chartName}.${endpoint} ${parts.join('; ')}.`, ...exclusionNotes.value].join(
+        ' '
+      );
     });
 
     const a11y = useChartAccessibility({ chartName: props.chartName, summary });
-    return { svgEl, exportRows, exportColumns, ...a11y };
+    return { svgEl, exportRows, exportColumns, exclusionNotes, ...a11y };
   },
   watch: {
     survivalData: {
@@ -407,7 +432,7 @@ export default {
         .attr('text-anchor', 'middle')
         .style('font-size', '14px')
         .style('font-weight', 'bold')
-        .text('Time (years)');
+        .text(this.getTimeAxisLabel());
 
       // Y-axis label
       svg
@@ -484,6 +509,17 @@ export default {
       });
     },
 
+    /**
+     * Reports often give the age at the examination that found the endpoint,
+     * not the age at which it began, so the axis says so.
+     */
+    getTimeAxisLabel() {
+      const atLastEncounter = /last/i.test(this.survivalData.metadata?.time_axis ?? '');
+      return atLastEncounter
+        ? 'Age at last clinical encounter (years)'
+        : 'Age at onset or at report (years)';
+    },
+
     getComparisonTitle(comparisonType) {
       const titles = {
         variant_type: 'By Variant Type',
@@ -502,6 +538,12 @@ export default {
   width: 100%;
   overflow-x: auto;
   position: relative;
+}
+
+.chart-note {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: rgba(var(--v-theme-on-surface), 0.8);
 }
 
 .chart-data-table {

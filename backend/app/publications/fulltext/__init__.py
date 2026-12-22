@@ -9,7 +9,7 @@ phenopackets:
   fused with Reciprocal Rank Fusion), suitable for RAG.
 
 Design notes live in
-``docs/superpowers/specs/2026-05-29-publication-fulltext-rag-design.md`` and
+``.planning/archive/specs/2026-05-29-publication-fulltext-rag-design.md`` and
 ``.planning/plans/2026-05-29-publication-fulltext-rag-plan.md``.
 
 Module map:

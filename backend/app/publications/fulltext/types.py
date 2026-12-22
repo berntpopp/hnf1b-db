@@ -31,6 +31,9 @@ SECTION_ORDER: tuple[str, ...] = (
     "table",
 )
 
+#: Sections that every PubMed record has. They do not make a full text.
+NON_BODY_SECTIONS: tuple[str, ...] = ("title", "abstract")
+
 #: Mapping from PubTator BioC ``infons.section_type`` (upper-case) to our
 #: canonical section label. Section types not present here are skipped
 #: (e.g. ``REF``, ``SUPPL``, ``FIG``, ``APPENDIX``, ``COMP_INT``).
@@ -54,6 +57,15 @@ PassageSource = Literal[
 
 
 # --- Fetch / parse results -------------------------------------------------
+
+
+class UpstreamFetchError(Exception):
+    """An external service did not give a usable answer.
+
+    This says nothing about whether the content exists. Callers must keep what
+    is stored and must not treat it like a "no abstract" or "no full text"
+    answer.
+    """
 
 
 @dataclass
@@ -102,6 +114,8 @@ class FullTextResult:
         is_open_access: EuropePMC ``isOpenAccess == "Y"``.
         sections: Ordered body sections (references already excluded).
         source: Provenance of ``sections`` (a :data:`PassageSource` value).
+        rights_known: False when EuropePMC had no usable record, so that
+            ``license`` and ``is_open_access`` say nothing.
     """
 
     pmid: str
@@ -110,6 +124,12 @@ class FullTextResult:
     is_open_access: bool
     sections: tuple[RawSection, ...] = ()
     source: str = "pubtator_full_bioc"
+    rights_known: bool = True
+
+    @property
+    def body(self) -> tuple[RawSection, ...]:
+        """The sections beyond title and abstract."""
+        return tuple(s for s in self.sections if s.section not in NON_BODY_SECTIONS)
 
 
 # --- Coverage decision -----------------------------------------------------

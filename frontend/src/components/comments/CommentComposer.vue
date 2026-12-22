@@ -209,14 +209,18 @@ const onSubmit = () => {
   });
 };
 
+const setBody = (markdown) => {
+  editor.value?.commands.setContent(markdown);
+  content.value = markdown;
+};
+
 watch(
   () => props.editingComment,
-  (c) => {
-    if (!editor.value) return;
-    if (c) editor.value.commands.setContent(c.body_markdown);
-    else editor.value.commands.setContent('');
-  }
+  (c) => setBody(c?.body_markdown ?? '')
 );
+
+// The parent clears the editor once a post has been stored.
+defineExpose({ clear: () => setBody('') });
 
 onBeforeUnmount(() => editor.value?.destroy());
 </script>

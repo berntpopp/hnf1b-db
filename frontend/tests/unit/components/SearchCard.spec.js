@@ -33,6 +33,7 @@ vi.mock('@/utils/searchHistory', () => ({
   clearRecentSearches: vi.fn(),
 }));
 
+import { searchAutocomplete } from '@/api';
 import { getRecentSearches, clearRecentSearches } from '@/utils/searchHistory';
 
 function makeRouter() {
@@ -130,5 +131,28 @@ describe('SearchCard', () => {
       name: 'SearchResults',
       query: { q: 'renal cysts' },
     });
+  });
+
+  it('keeps the suggestions of the newest query when answers arrive out of order', async () => {
+    vi.useFakeTimers();
+    try {
+      const { wrapper } = await mountCard();
+      const answers = {};
+      searchAutocomplete.mockImplementation(
+        (q) => new Promise((resolve) => (answers[q] = resolve))
+      );
+      const autocomplete = wrapper.findComponent({ name: 'VAutocomplete' });
+      for (const text of ['cy', 'cyst']) {
+        autocomplete.vm.$emit('update:search', text);
+        await vi.advanceTimersByTimeAsync(301);
+      }
+      answers.cyst({ data: { results: [{ id: '2', label: 'cyst' }] } });
+      answers.cy({ data: { results: [{ id: '1', label: 'cy' }] } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(autocomplete.props('items').map((item) => item.label)).toEqual(['cyst']);
+      expect(autocomplete.props('loading')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -13,7 +13,7 @@ After clone → submit (draft→in_review) → withdraw (in_review→draft):
   - _effective_state(pp)   = 'draft'        (I9: reads revision row)
 
 Spec reference:
-  docs/superpowers/specs/2026-04-12-wave-7-d1-state-machine-design.md §3 I8/I9.
+  .planning/archive/specs/2026-04-12-wave-7-d1-state-machine-design.md §3 I8/I9.
 """
 
 import pytest

@@ -51,7 +51,11 @@ class SyncProgressResponse(BaseModel):
 
     task_id: str = Field(..., description="Task identifier")
     status: str = Field(
-        ..., description="Task status (pending/running/completed/failed)"
+        ...,
+        description=(
+            "Task status: idle, pending, running, completed, "
+            "completed_with_errors or failed"
+        ),
     )
     progress: float = Field(..., description="Progress percentage (0-100)")
     processed: int = Field(..., description="Items processed")

@@ -217,6 +217,23 @@
 
             <v-divider />
 
+            <v-alert
+              v-if="variantsFailed"
+              :type="snvVariantsLoaded ? 'warning' : 'error'"
+              variant="tonal"
+              class="ma-4 mb-0"
+              data-testid="home-variants-error"
+            >
+              {{
+                snvVariantsLoaded
+                  ? 'Some variants could not be loaded, so the plots are incomplete.'
+                  : 'The variants could not be loaded.'
+              }}
+              <template #append>
+                <v-btn size="small" variant="outlined" @click="loadVariants">Retry</v-btn>
+              </template>
+            </v-alert>
+
             <v-window v-model="activeTab" class="pa-4 bg-white" style="min-height: 500px">
               <!-- Protein View Tab (Default) -->
               <v-window-item value="protein">
@@ -225,7 +242,10 @@
                   :variants="snvVariants"
                   @variant-clicked="navigateToVariant"
                 />
-                <div v-else class="d-flex flex-column align-center justify-center pa-12">
+                <div
+                  v-else-if="!variantsFailed"
+                  class="d-flex flex-column align-center justify-center pa-12"
+                >
                   <v-progress-circular
                     indeterminate
                     color="primary"
@@ -244,7 +264,10 @@
                   force-view-mode="gene"
                   @variant-clicked="navigateToVariant"
                 />
-                <div v-else class="d-flex flex-column align-center justify-center pa-12">
+                <div
+                  v-else-if="!variantsFailed"
+                  class="d-flex flex-column align-center justify-center pa-12"
+                >
                   <v-progress-circular
                     indeterminate
                     color="primary"
@@ -262,7 +285,10 @@
                   :show-all-variants="true"
                   @variant-clicked="navigateToVariant"
                 />
-                <div v-else class="d-flex flex-column align-center justify-center pa-12">
+                <div
+                  v-else-if="!variantsFailed"
+                  class="d-flex flex-column align-center justify-center pa-12"
+                >
                   <v-progress-circular
                     indeterminate
                     color="primary"
@@ -272,22 +298,32 @@
                 </div>
               </v-window-item>
 
-              <!-- CNV Region View Tab -->
+              <!-- 17q12 Region View Tab -->
               <v-window-item value="region">
                 <HNF1BGeneVisualization
-                  v-if="cnvVariantsLoaded"
-                  :variants="cnvVariants"
+                  v-if="regionVariantsLoaded"
+                  :variants="regionVariants"
                   force-view-mode="cnv"
                   @variant-clicked="navigateToVariant"
                 />
-                <div v-else class="d-flex flex-column align-center justify-center pa-12">
+                <p
+                  v-else-if="variantsComplete"
+                  class="text-center text-medium-emphasis pa-12"
+                  data-testid="home-no-cnvs"
+                >
+                  No structural variants extending beyond HNF1B are recorded.
+                </p>
+                <div
+                  v-else-if="!variantsFailed"
+                  class="d-flex flex-column align-center justify-center pa-12"
+                >
                   <v-progress-circular
                     indeterminate
                     color="primary"
                     size="64"
                     aria-label="Loading 17q12 region visualization"
                   />
-                  <span class="mt-4 text-grey">Loading CNV Data...</span>
+                  <span class="mt-4 text-grey">Loading region data...</span>
                 </div>
               </v-window-item>
             </v-window>
@@ -356,11 +392,12 @@ export default {
     });
 
     // Stats
+    // A dash, not 0, until numbers have arrived.
     const displayStats = ref({
-      individuals: 0,
-      variants: 0,
-      total_reports: 0,
-      publications: 0,
+      individuals: '–',
+      variants: '–',
+      total_reports: '–',
+      publications: '–',
     });
     const loadingStats = ref(true);
 
@@ -370,9 +407,16 @@ export default {
     // ==================== COMPUTED FROM STORE ====================
 
     const snvVariants = computed(() => variantStore.snvVariants);
-    const cnvVariants = computed(() => variantStore.cnvVariants);
+    const regionVariants = computed(() => variantStore.regionVariants);
     const snvVariantsLoaded = computed(() => variantStore.hasPathogenic);
-    const cnvVariantsLoaded = computed(() => variantStore.cnvVariants.length > 0);
+    const regionVariantsLoaded = computed(() => variantStore.regionVariants.length > 0);
+
+    const variantsComplete = computed(() => variantStore.isComplete);
+    // Not while loading: a retry shows its progress instead of the old error.
+    const variantsFailed = computed(
+      () => Boolean(variantStore.error) && variantStore.loadingState === 'partial'
+    );
+    const loadVariants = () => variantStore.fetchProgressively();
 
     const fetchStats = async () => {
       loadingStats.value = true;
@@ -394,7 +438,7 @@ export default {
         window.logService.error('Failed to fetch summary statistics', {
           error: error.message,
         });
-        loadingStats.value = false; // Show 0s or errors
+        loadingStats.value = false;
       }
     };
 
@@ -418,18 +462,21 @@ export default {
 
     // ==================== LIFECYCLE ====================
 
-    onMounted(async () => {
+    onMounted(() => {
       fetchStats();
-      await variantStore.fetchProgressively();
+      loadVariants();
     });
 
     return {
       displayStats,
       loadingStats,
       snvVariants,
-      cnvVariants,
+      regionVariants,
       snvVariantsLoaded,
-      cnvVariantsLoaded,
+      regionVariantsLoaded,
+      variantsComplete,
+      variantsFailed,
+      loadVariants,
       activeTab,
       handleTabChange,
       navigateToVariant,

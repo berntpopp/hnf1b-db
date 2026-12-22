@@ -12,10 +12,10 @@ on {id} and surface as 422.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, cast
+from typing import Annotated, Any, Dict, List, Optional, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_curator
@@ -35,10 +35,14 @@ from app.core.api_models import ApiErrorEnvelope
 from app.database import get_db
 from app.models.user import User
 from app.phenopackets.review.policy import ReviewPolicyError
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/comments", tags=["comments"])
+
+# The range of the BIGINT primary key
+CommentId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +254,7 @@ async def list_comments(
     record_id: UUID = Query(..., alias="filter[record_id]"),
     resolved: Optional[str] = Query(None, alias="filter[resolved]"),
     include: Optional[str] = Query(None),
-    page_number: int = Query(1, alias="page[number]", ge=1),
+    page_number: int = Query(1, alias="page[number]", ge=1, le=MAX_PAGE_NUMBER),
     page_size: int = Query(50, alias="page[size]", ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -303,7 +307,7 @@ async def list_comments(
 
 @router.get("/{comment_id}", response_model=CommentResponse)
 async def get_comment(
-    comment_id: int,
+    comment_id: CommentId,
     include: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -324,7 +328,7 @@ async def get_comment(
 
 @router.patch("/{comment_id}", response_model=CommentResponse)
 async def update_comment(
-    comment_id: int,
+    comment_id: CommentId,
     body: CommentUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -359,7 +363,7 @@ async def update_comment(
     },
 )
 async def resolve_comment(
-    comment_id: int,
+    comment_id: CommentId,
     body: ReviewIssueResolveRequest | dict[str, Any] | None = Body(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -388,7 +392,7 @@ async def resolve_comment(
     },
 )
 async def unresolve_comment(
-    comment_id: int,
+    comment_id: CommentId,
     body: ReviewIssueReopenRequest | dict[str, Any] | None = Body(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
@@ -416,7 +420,7 @@ async def unresolve_comment(
 
 @router.delete("/{comment_id}", status_code=204)
 async def delete_comment(
-    comment_id: int,
+    comment_id: CommentId,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
 ) -> Response:
@@ -441,7 +445,7 @@ async def delete_comment(
     response_model=Dict[str, List[CommentEditResponse]],
 )
 async def list_comment_edits(
-    comment_id: int,
+    comment_id: CommentId,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_curator),
 ) -> Dict[str, List[CommentEditResponse]]:

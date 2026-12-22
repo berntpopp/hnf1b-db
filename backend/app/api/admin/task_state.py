@@ -39,12 +39,14 @@ shadow each other through the ``latest`` pointer.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from app.core.cache import CacheService
 from app.core.cache import cache as default_cache
@@ -55,6 +57,12 @@ KEY_PREFIX = "admin:sync_task:"
 LATEST_PREFIX = "admin:sync_task:latest:"
 DEFAULT_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 
+#: A running task renews its heartbeat this often. The key expires soon after
+#: the worker is gone, so a restart does not block the next sync for long.
+HEARTBEAT_PREFIX = "admin:sync_task:heartbeat:"
+HEARTBEAT_INTERVAL_SECONDS = 20.0
+HEARTBEAT_TTL_SECONDS = 90
+
 
 class TaskStatus(str, Enum):
     """Lifecycle states of a sync task."""
@@ -62,6 +70,7 @@ class TaskStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
+    COMPLETED_WITH_ERRORS = "completed_with_errors"
     FAILED = "failed"
     IDLE = "idle"
 
@@ -99,6 +108,16 @@ class SyncTaskState:
     completed_at: Optional[str] = None
     error: Optional[str] = None
 
+    @property
+    def is_active(self) -> bool:
+        """Whether the task is waiting to run or running."""
+        return self.status in (TaskStatus.PENDING, TaskStatus.RUNNING)
+
+    def recompute_progress(self) -> None:
+        """Set ``progress`` to the share of items that were tried."""
+        done = self.processed + self.errors
+        self.progress = min(100.0, done / self.total * 100) if self.total > 0 else 100.0
+
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-friendly dict (enums → their string values)."""
         data = asdict(self)
@@ -135,13 +154,12 @@ class SyncTaskStore:
     Concurrency contract
     --------------------
 
-    The update methods (``increment_processed`` / ``increment_errors`` /
-    ``update_counts``) are **read-modify-write** against the cache and
-    are **not atomic**. This is safe by design because every admin sync
+    ``update_counts`` is **read-modify-write** against the cache and
+    **not atomic**. This is safe by design because every admin sync
     task spawns exactly one writer coroutine for a given ``task_id``
     (see ``sync_service.run_*``), so counter updates never race. If a
     future refactor parallelises a single task across workers, replace
-    these helpers with a Redis ``HINCRBY``-style atomic path before
+    it with a Redis ``HINCRBY``-style atomic path before
     letting the parallel writers loose.
     """
 
@@ -159,6 +177,7 @@ class SyncTaskStore:
         """
         task_id = self._generate_task_id(kind)
         state = SyncTaskState(task_id=task_id, kind=kind, total=total)
+        await self._beat(task_id)
         await self._save(state)
         await self._set_latest(kind, task_id)
         return state
@@ -166,11 +185,20 @@ class SyncTaskStore:
     # -------------------------------------------------------------------- read
 
     async def get(self, task_id: str) -> Optional[SyncTaskState]:
-        """Fetch a task by id; returns ``None`` when it has expired or never existed."""
-        data = await self._cache.get_json(f"{KEY_PREFIX}{task_id}")
-        if data is None:
-            return None
-        return SyncTaskState.from_dict(data)
+        """Fetch a task by id; returns ``None`` when it has expired or never existed.
+
+        A task that claims to be active without a heartbeat (its worker was
+        restarted) is reported as failed.
+        """
+        state = await self._load(task_id)
+        if (
+            state is not None
+            and state.is_active
+            and await self._cache.get(f"{HEARTBEAT_PREFIX}{task_id}") is None
+        ):
+            state.status = TaskStatus.FAILED
+            state.error = "The task stopped without finishing"
+        return state
 
     async def get_latest(self, kind: TaskKind) -> Optional[SyncTaskState]:
         """Return the most-recent task of a given kind, if any."""
@@ -179,11 +207,33 @@ class SyncTaskStore:
             return None
         return await self.get(task_id)
 
+    async def get_active(self, kind: TaskKind) -> Optional[SyncTaskState]:
+        """Return the task of *kind* that is still pending or running, if any."""
+        latest = await self.get_latest(kind)
+        return latest if latest is not None and latest.is_active else None
+
+    # --------------------------------------------------------------- heartbeat
+
+    @asynccontextmanager
+    async def heartbeat(self, task_id: str) -> AsyncIterator[None]:
+        """Show that a worker is on the task, however long one item takes."""
+
+        async def beat_forever() -> None:
+            while True:
+                await self._beat(task_id)
+                await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+
+        beating = asyncio.create_task(beat_forever())
+        try:
+            yield
+        finally:
+            beating.cancel()
+
     # ------------------------------------------------------------------ update
 
     async def mark_running(self, task_id: str) -> None:
         """Flip status to RUNNING and stamp ``started_at``."""
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             logger.warning("mark_running called on missing task: %s", task_id)
             return
@@ -205,7 +255,7 @@ class SyncTaskStore:
         callers can chain a save with a ``log.info`` without issuing a second
         ``get``.
         """
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             logger.warning("update_counts called on missing task: %s", task_id)
             return None
@@ -215,44 +265,25 @@ class SyncTaskStore:
             state.total = total
         if errors is not None:
             state.errors = errors
-        state.progress = (
-            (state.processed / state.total * 100) if state.total > 0 else 100.0
-        )
+        state.recompute_progress()
         await self._save(state)
         return state
 
-    async def increment_processed(self, task_id: str) -> None:
-        """Bump ``processed`` by one and recompute ``progress``."""
-        state = await self.get(task_id)
-        if state is None:
-            return
-        state.processed += 1
-        state.progress = (
-            (state.processed / state.total * 100) if state.total > 0 else 100.0
-        )
-        await self._save(state)
-
-    async def increment_errors(self, task_id: str, count: int = 1) -> None:
-        """Bump the ``errors`` counter (accepts a per-batch count)."""
-        state = await self.get(task_id)
-        if state is None:
-            return
-        state.errors += count
-        await self._save(state)
-
     async def complete(self, task_id: str) -> None:
-        """Mark a task COMPLETED, set progress to 100, stamp completion time."""
-        state = await self.get(task_id)
+        """Finish a task, as ``completed_with_errors`` if any item failed."""
+        state = await self._load(task_id)
         if state is None:
             return
-        state.status = TaskStatus.COMPLETED
+        state.status = (
+            TaskStatus.COMPLETED_WITH_ERRORS if state.errors else TaskStatus.COMPLETED
+        )
         state.progress = 100.0
         state.completed_at = datetime.now(timezone.utc).isoformat()
         await self._save(state)
 
     async def fail(self, task_id: str, error: str) -> None:
         """Mark a task failed, record the error message, stamp ``completed_at``."""
-        state = await self.get(task_id)
+        state = await self._load(task_id)
         if state is None:
             return
         state.status = TaskStatus.FAILED
@@ -261,6 +292,17 @@ class SyncTaskStore:
         await self._save(state)
 
     # ----------------------------------------------------------------- helpers
+
+    async def _beat(self, task_id: str) -> None:
+        # A key of its own, so that a beat never overwrites newer task state.
+        await self._cache.set(
+            f"{HEARTBEAT_PREFIX}{task_id}", "1", ttl=HEARTBEAT_TTL_SECONDS
+        )
+
+    async def _load(self, task_id: str) -> Optional[SyncTaskState]:
+        """Read the stored state as it is."""
+        data = await self._cache.get_json(f"{KEY_PREFIX}{task_id}")
+        return SyncTaskState.from_dict(data) if data is not None else None
 
     def _generate_task_id(self, kind: TaskKind) -> str:
         """Produce a human-parseable, monotonically-ordered task id.

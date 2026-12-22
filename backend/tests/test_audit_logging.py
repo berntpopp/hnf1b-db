@@ -8,9 +8,7 @@ Uses pytest's caplog fixture to capture actual log output (best practice for tes
 import logging
 
 from app.utils.audit_logger import (
-    configure_audit_logger,
     log_rate_limit_exceeded,
-    log_validation_error,
     log_variant_search,
 )
 
@@ -45,7 +43,7 @@ class TestVariantSearchLogging:
         assert hasattr(record, "event")
         assert record.event == "VARIANT_SEARCH"
         assert record.client_ip == "192.168.1.100"
-        assert record.user_id == "user@example.com"
+        assert record.user_id == "u***@example.com"
         assert record.result_count == 5
         assert record.request_path == "/api/v2/phenopackets/aggregate/all-variants"
 
@@ -78,6 +76,9 @@ class TestVariantSearchLogging:
 
         # Verify anonymous user
         assert record.user_id == "anonymous"
+
+        # A visitor's address next to a variant can point to their own health
+        assert record.client_ip is None
 
         # Verify empty search criteria (no None values)
         criteria = record.search_criteria
@@ -154,72 +155,3 @@ class TestRateLimitLogging:
         assert record.client_ip == "192.168.1.100"
         assert record.request_count == 15
         assert record.severity == "WARNING"
-
-
-class TestValidationErrorLogging:
-    """Test validation error logging."""
-
-    def test_log_sql_injection_attempt(self, caplog):
-        """Test logging of SQL injection attempts."""
-        with caplog.at_level(logging.WARNING, logger="audit"):
-            log_validation_error(
-                client_ip="192.168.1.100",
-                user_id=None,
-                error_type="SQL_INJECTION_ATTEMPT",
-                invalid_input="'; DROP TABLE phenopackets;--",
-                error_message="Search query contains invalid characters",
-                request_path="/api/v2/phenopackets/aggregate/all-variants",
-            )
-
-        assert len(caplog.records) == 1
-        record = caplog.records[0]
-
-        assert record.message == "VALIDATION_ERROR"
-        assert record.levelname == "WARNING"
-
-        assert record.event == "VALIDATION_ERROR"
-        assert record.error_type == "SQL_INJECTION_ATTEMPT"
-        assert record.invalid_input == "'; DROP TABLE phenopackets;--"
-        assert record.severity == "WARNING"
-
-    def test_log_invalid_hgvs(self, caplog):
-        """Test logging of invalid HGVS notation."""
-        with caplog.at_level(logging.WARNING, logger="audit"):
-            log_validation_error(
-                client_ip="192.168.1.100",
-                user_id="user@example.com",
-                error_type="INVALID_HGVS",
-                invalid_input="c.invalid",
-                error_message="Invalid HGVS notation format: c.invalid",
-                request_path="/api/v2/phenopackets/search",
-            )
-
-        assert len(caplog.records) == 1
-        record = caplog.records[0]
-
-        assert record.event == "VALIDATION_ERROR"
-        assert record.user_id == "user@example.com"
-        assert record.error_type == "INVALID_HGVS"
-        assert record.invalid_input == "c.invalid"
-
-
-class TestAuditLoggerConfiguration:
-    """Test audit logger configuration."""
-
-    def test_audit_logger_exists(self):
-        """Test that audit logger exists and is properly configured."""
-        audit_logger = logging.getLogger("audit")
-        assert audit_logger is not None
-        assert audit_logger.level == logging.INFO
-
-    def test_configure_file_handler(self, tmp_path):
-        """Test configuring audit logger with file handler."""
-        log_file = tmp_path / "test_audit.log"
-        configure_audit_logger(str(log_file))
-
-        audit_logger = logging.getLogger("audit")
-        # Verify file handler was added
-        assert len(audit_logger.handlers) > 0
-
-        # Verify log file was created
-        assert log_file.exists()

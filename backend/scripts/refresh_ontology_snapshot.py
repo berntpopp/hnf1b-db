@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the pinned ontology snapshot consumed by `app.ontology.conformance`.
 
-Spec: docs/superpowers/specs/2026-07-30-ontology-data-quality-design.md §3.3.
+Spec: .planning/archive/specs/2026-07-30-ontology-data-quality-design.md §3.3.
 
 `app/ontology/conformance.py`'s A3 check (`check_label`) resolves every stored
 `(id, label)` pair against a **pinned, committed** snapshot rather than a live
@@ -23,9 +23,9 @@ Covers **six** ontologies:
   ids it silently returns unrelated matches). `/terms?iri=...` is an exact
   identifier lookup.
 
-SO and GENO cover the ids the importer emits for `structuralType` /
-`allelicState` (`migration/phenopackets/extractors.py`,
-`migration/vrs/cnv_parser.py`) — `_SO_GENO_TERM_IDS` below. Added
+SO and GENO cover the ids stored for `structuralType` / `allelicState`
+(written by the original corpus import and now by
+`migration/phenopackets/variant_descriptor.py`) — `_SO_GENO_TERM_IDS` below. Added
 2026-07-30: `ontology_preflight.py` was failing on three of them
 (`SO:1000035` duplication, `SO:0000159` deletion, `GENO:0000135`
 heterozygous) even though all three are stored correctly — the snapshot
@@ -39,10 +39,9 @@ which runs later), so it is built from three **already-committed** sources:
 1. `app/ontology/data/curation_vocabulary.csv` — the curation sheet's
    `Phenotype` and `Phenotype_modifier` tabs, exported once (this task) with
    no individual-level data (ADR 0003's PII constraint).
-2. `migration/phenopackets/laterality.py`'s four modifier constants.
-3. An explicit list of onset, disease and evidence ids the importer
-   hardcodes outside the sheet (`age_parser.py`, `builder_simple.py` /
-   `cnv_parser.py`, `evidence_builder.py`), plus `HP:0033132` —
+2. `app/phenopackets/curation/laterality.py`'s four modifier constants.
+3. An explicit list of onset, disease and evidence ids the original corpus
+   import wrote from outside the sheet, plus `HP:0033132` —
    `hpo_mapper.py`'s corrected "hyperechogenicity" id (commit `2acfe03`).
    The curation sheet itself still names the wrong id, `HP:0033133`, for that
    category (the T1 defect Task 4 will correct at the source); the snapshot
@@ -75,14 +74,12 @@ _VOCAB_CSV_PATH = _DATA_DIR / "curation_vocabulary.csv"
 
 _REQUEST_TIMEOUT_SECONDS = 15
 
-# migration/phenopackets/laterality.py's four HPO modifier constants.
+# app/phenopackets/curation/laterality.py's four HPO modifier constants.
 _LATERALITY_IDS = ["HP:0012832", "HP:0012833", "HP:0012835", "HP:0012834"]
 
-# Onset (age_parser.py), disease (builder_simple.py / cnv_parser.py) and
-# evidence (evidence_builder.py) ids the importer hardcodes outside the
-# curation sheet, plus HP:0033132 (see module docstring point 3), plus
-# hpo_mapper.py's fallback dictionary and ontology_service.py's
-# ADDITIONAL_TERMS entries that are not already covered by the sheet
+# Onset, disease and evidence ids the original corpus import wrote from
+# outside the curation sheet, plus HP:0033132 (see module docstring point 3), plus
+# hpo_mapper.py's fallback dictionary entries that are not already covered by the sheet
 # vocabulary CSV above (Task 6, ontology data-quality plan). HP:0012759 is a
 # coverage gap, not a defect: "Neurodevelopmental abnormality" is the
 # correct name for that id, it was simply absent from the pinned snapshot.
@@ -96,31 +93,24 @@ _EXPLICIT_TERM_IDS = [
     "ECO:0000033",  # author statement supported by traceable reference
     "HP:0033132",  # Renal cortical hyperechogenicity (corrected id)
     "HP:0012759",  # Neurodevelopmental abnormality (hpo_mapper.py fallback)
-    "HP:0000083",  # Renal insufficiency (ontology_service.py ADDITIONAL_TERMS)
-    "HP:0000819",  # Diabetes mellitus (ontology_service.py ADDITIONAL_TERMS)
-    "MONDO:0005147",  # type 1 diabetes mellitus (ontology_service.py ADDITIONAL_TERMS)
-    # clinical_queries.py's MORPHOLOGY_TERM_LABELS (backend/tests/
-    # test_clinical_queries_morphology.py). Coverage gaps, not defects --
-    # both verified live against OLS4 2026-07-30 and both match the map's
-    # stored label exactly:
-    #   HP:0000110 -> "Renal dysplasia"
-    #   HP:0000113 -> "Polycystic kidney dysplasia"
+    "HP:0000083",  # Renal insufficiency
+    "HP:0000819",  # Diabetes mellitus
+    "MONDO:0005147",  # type 1 diabetes mellitus
+    # Renal morphology terms. Both verified live against OLS4 2026-07-30.
     "HP:0000110",  # Renal dysplasia
     "HP:0000113",  # Polycystic kidney dysplasia
-    # app/hpo_proxy.py's GET /common-terms "developmental" category.
-    # Coverage gaps, not defects -- both verified live against OLS4
-    # 2026-07-30 and both match hpo_proxy.py's stored label exactly.
+    # Pancreas terms. Both verified live against OLS4 2026-07-30.
     "HP:0001737",  # Pancreatic cysts
     "HP:0001732",  # Abnormality of the pancreas
 ]
 
 # SO and GENO ids the importer emits for structuralType / allelicState
-# (migration/phenopackets/extractors.py, migration/vrs/cnv_parser.py).
+# (migration/phenopackets/variant_descriptor.py and the original corpus import).
 # SO:0000159, SO:1000035 and GENO:0000135 are the ones actually present in
 # the corpus today (confirmed by querying every distinct id at both paths,
 # working copies and head-published revisions, 2026-07-30); the other three
 # are included too so the coverage gap does not reopen the moment a
-# different structural type is imported -- extractors.py's molecular-
+# different structural type is imported -- the original import's molecular-
 # consequence branch already emits them. All six verified live against OLS4
 # 2026-07-30. SO:1000032's canonical OLS4 label is "delins" -- SO renamed it
 # from "indel" in 2019 to align with HGVS nomenclature -- but "indel", the
@@ -219,6 +209,23 @@ def build_term_id_list() -> list[str]:
     return unique_ids
 
 
+class LookupFailed(Exception):
+    """The ontology service gave no usable answer about a term."""
+
+
+def _get_json(url: str, params: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Return the JSON object at *url*, or raise :class:`LookupFailed`."""
+    try:
+        response = requests.get(url, params=params, timeout=_REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise LookupFailed(str(exc)) from exc
+    if not isinstance(data, dict):
+        raise LookupFailed("the answer is not a JSON object")
+    return data
+
+
 def _fetch_hpo(term_id: str) -> Optional[dict[str, Any]]:
     """Fetch `{name, synonyms, definition}` for an `HP:` id from ontology.jax.org.
 
@@ -226,25 +233,10 @@ def _fetch_hpo(term_id: str) -> Optional[dict[str, Any]]:
     `description`); the id in the path is used as-is, no colon encoding.
     """
     url = f"https://ontology.jax.org/api/hp/terms/{term_id}"
-    try:
-        response = requests.get(url, timeout=_REQUEST_TIMEOUT_SECONDS)
-    except requests.RequestException as exc:
-        logger.warning("HPO lookup for %s failed: %s", term_id, exc)
-        return None
-
-    if response.status_code != 200:
-        logger.warning(
-            "HPO lookup for %s returned HTTP %s", term_id, response.status_code
-        )
-        return None
-
-    data = response.json()
+    data = _get_json(url)
     name = data.get("name")
     if not name:
-        logger.warning(
-            "HPO lookup for %s returned no name (obsolete or unknown id)", term_id
-        )
-        return None
+        raise LookupFailed("no name in the answer (obsolete or unknown id)")
 
     return {
         "name": name,
@@ -259,9 +251,10 @@ def _fetch_ols4(term_id: str) -> Optional[dict[str, Any]]:
     Uses `/ontologies/{ont}/terms?iri=...` (exact identifier lookup), never
     `/search` — see the module docstring for why.
 
-    Symmetric with `_fetch_hpo`'s validation: a malformed, obsolete, or
-    mismatched response is logged and skipped (returns `None`) rather than
-    silently written into the snapshot. An unvalidated OLS4 response could
+    Symmetric with `_fetch_hpo`'s validation: a malformed or mismatched
+    response raises `LookupFailed`, and an obsolete term is logged and skipped
+    (returns `None`), rather than silently written into the snapshot. An
+    unvalidated OLS4 response could
     put a wrong or empty name in the pinned snapshot, which would make A3
     endorse a wrong term — the exact defect class this module exists to
     prevent.
@@ -272,38 +265,16 @@ def _fetch_ols4(term_id: str) -> Optional[dict[str, Any]]:
 
         iri = iri_template.format(term_id.split(":", 1)[1])
         url = f"https://www.ebi.ac.uk/ols4/api/ontologies/{ontology}/terms"
-        try:
-            response = requests.get(
-                url, params={"iri": iri}, timeout=_REQUEST_TIMEOUT_SECONDS
-            )
-        except requests.RequestException as exc:
-            logger.warning("OLS4 lookup for %s failed: %s", term_id, exc)
-            return None
-
-        if response.status_code != 200:
-            logger.warning(
-                "OLS4 lookup for %s returned HTTP %s", term_id, response.status_code
-            )
-            return None
-
-        data = response.json()
+        data = _get_json(url, params={"iri": iri})
         terms = data.get("_embedded", {}).get("terms", [])
         if not terms:
-            logger.warning("OLS4 lookup for %s returned no terms", term_id)
-            return None
+            raise LookupFailed("no terms in the answer")
 
         term = terms[0]
 
         returned_iri = term.get("iri")
         if returned_iri != iri:
-            logger.warning(
-                "OLS4 lookup for %s returned a term whose iri (%s) does not "
-                "match the requested iri (%s); skipping",
-                term_id,
-                returned_iri,
-                iri,
-            )
-            return None
+            raise LookupFailed(f"answer is for another term ({returned_iri})")
 
         if term.get("is_obsolete"):
             logger.warning(
@@ -313,10 +284,7 @@ def _fetch_ols4(term_id: str) -> Optional[dict[str, Any]]:
 
         name = term.get("label") or ""
         if not name:
-            logger.warning(
-                "OLS4 lookup for %s returned an empty label; skipping", term_id
-            )
-            return None
+            raise LookupFailed("empty label in the answer")
 
         description = term.get("description") or []
         return {
@@ -343,28 +311,45 @@ def resolve_term(term_id: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def _ontology_version(ontology_key: str) -> str:
-    """Fetch an ontology's release version string from OLS4's ontology metadata."""
+def _ontology_version(ontology_key: str) -> Optional[str]:
+    """Fetch an ontology's release version string, `None` if OLS4 names none."""
     url = f"https://www.ebi.ac.uk/ols4/api/ontologies/{ontology_key}"
     try:
-        response = requests.get(url, timeout=_REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-    except requests.RequestException as exc:
+        return _get_json(url).get("version")
+    except LookupFailed as exc:
         logger.warning("Could not fetch %s ontology version: %s", ontology_key, exc)
-        return "unknown"
-
-    data = response.json()
-    return data.get("version") or "unknown"
+        return None
 
 
-def build_snapshot() -> dict[str, Any]:
-    """Resolve every term id and assemble the snapshot document."""
+def _stored_snapshot() -> dict[str, Any]:
+    """Return the committed snapshot, empty before the first run."""
+    if not _SNAPSHOT_PATH.exists():
+        return {"_generated_against": {}, "terms": {}}
+    return json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+
+
+def build_snapshot() -> tuple[dict[str, Any], list[str]]:
+    """Resolve every term id and assemble the snapshot document.
+
+    Returns:
+        The document, and the ids whose lookup failed. Such a term keeps its
+        entry from the committed snapshot, if it has one.
+    """
     term_ids = build_term_id_list()
+    stored = _stored_snapshot()
+    failed: list[str] = []
 
     terms: dict[str, Any] = {}
     unresolved: list[str] = []
     for term_id in term_ids:
-        resolved = resolve_term(term_id)
+        try:
+            resolved = resolve_term(term_id)
+        except (LookupFailed, AttributeError, TypeError) as exc:
+            logger.warning("Lookup of %s failed, entry kept: %s", term_id, exc)
+            failed.append(term_id)
+            if term_id in stored["terms"]:
+                terms[term_id] = stored["terms"][term_id]
+            continue
         if resolved is None:
             unresolved.append(term_id)
             continue
@@ -383,15 +368,13 @@ def build_snapshot() -> dict[str, Any]:
     # metadata, so the version is sourced from OLS4 even though the term data
     # for HP: ids comes from ontology.jax.org per the module docstring.
     generated_against = {
-        "hp": _ontology_version("hp"),
-        "mondo": _ontology_version("mondo"),
-        "ordo": _ontology_version("ordo"),
-        "eco": _ontology_version("eco"),
-        "so": _ontology_version("so"),
-        "geno": _ontology_version("geno"),
+        key: _ontology_version(key)
+        or stored["_generated_against"].get(key)
+        or "unknown"
+        for key in ("hp", "mondo", "ordo", "eco", "so", "geno")
     }
 
-    return {"_generated_against": generated_against, "terms": terms}
+    return {"_generated_against": generated_against, "terms": terms}, failed
 
 
 def _render(snapshot: dict[str, Any]) -> str:
@@ -412,7 +395,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    snapshot = build_snapshot()
+    snapshot, failed = build_snapshot()
     rendered = _render(snapshot)
 
     if args.check:
@@ -427,13 +410,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        if failed:
+            print(f"{len(failed)} term(s) could not be checked.", file=sys.stderr)
+            return 1
         print("Ontology snapshot is up to date.")
         return 0
 
     _DATA_DIR.mkdir(parents=True, exist_ok=True)
     _SNAPSHOT_PATH.write_text(rendered, encoding="utf-8")
     print(f"Wrote {_SNAPSHOT_PATH} ({len(snapshot['terms'])} terms).")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

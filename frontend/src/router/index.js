@@ -3,6 +3,10 @@ import { navigating } from './navigating';
 import Home from '../views/Home.vue';
 import { updatePageTitle } from '@/composables/usePageTitle';
 import { useAuthStore } from '@/stores/authStore';
+import { getCsrfToken } from '@/api/session';
+
+// How long a public page waits for a returning user's session at most.
+const SESSION_RESTORE_WAIT_MS = 3000;
 
 export function buildLoginLocation(fullPath) {
   if (!fullPath || fullPath === '/login') {
@@ -14,6 +18,10 @@ export function buildLoginLocation(fullPath) {
     query: { redirect: fullPath },
   };
 }
+
+// Create and edit share one component, which Vue would reuse with the previous
+// record still in the form. App.vue remounts a view when its `meta.viewKey` changes.
+const formViewKey = (route) => `${route.path}?${route.query.cloneFrom ?? ''}`;
 
 export const routes = [
   {
@@ -36,7 +44,12 @@ export const routes = [
       import(
         /* webpackChunkName: "phenopacket-create-edit" */ '../views/PhenopacketCreateEdit.vue'
       ),
-    meta: { title: 'Create Phenopacket', requiresAuth: true, requiresCurator: true },
+    meta: {
+      title: 'Create Phenopacket',
+      requiresAuth: true,
+      requiresCurator: true,
+      viewKey: formViewKey,
+    },
   },
   {
     path: '/phenopackets/:phenopacket_id/edit',
@@ -45,7 +58,12 @@ export const routes = [
       import(
         /* webpackChunkName: "phenopacket-create-edit" */ '../views/PhenopacketCreateEdit.vue'
       ),
-    meta: { title: 'Edit Phenopacket', requiresAuth: true, requiresCurator: true },
+    meta: {
+      title: 'Edit Phenopacket',
+      requiresAuth: true,
+      requiresCurator: true,
+      viewKey: formViewKey,
+    },
   },
   // /new is a common curator guess — alias to the real create route.
   { path: '/phenopackets/new', redirect: '/phenopackets/create' },
@@ -76,7 +94,7 @@ export const routes = [
     name: 'PagePublication',
     component: () =>
       import(/* webpackChunkName: "page-publication" */ '../views/PagePublication.vue'),
-    meta: { title: 'Publication Details' },
+    meta: { title: 'Publication Details', viewKey: (route) => route.path },
   },
   {
     path: '/variants',
@@ -202,9 +220,26 @@ const canCurate = (authStore) => {
   return userRole === 'curator' || userRole === 'admin';
 };
 
+// The CSRF cookie is set and cleared together with the session cookie, so
+// without it there is no session to restore and no reason to wait.
+const canRestoreSession = (authStore) => !authStore.accessToken && !!getCsrfToken();
+
+async function waitForSession(authStore) {
+  let timer;
+  await Promise.race([
+    authStore.initialize().catch(() => {}),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, SESSION_RESTORE_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 export async function resolveRouteAccess(to, from, authStore) {
   if (to.meta.requiresAuth) {
-    if (!authStore.accessToken && !authStore.hasInitialized) {
+    // Retried when an earlier attempt failed for a reason other than the
+    // session itself: the cookie is then still there.
+    if (!authStore.accessToken && (!authStore.hasInitialized || canRestoreSession(authStore))) {
       await authStore.initialize();
     }
 
@@ -253,6 +288,11 @@ export async function resolveRouteAccess(to, from, authStore) {
     // User already has token, redirect to home
     window.logService.info('User already authenticated, redirecting to home');
     return { name: 'Home' };
+  } else if (to.name !== 'Login' && !authStore.hasInitialized && canRestoreSession(authStore)) {
+    // Public pages show drafts and controls to curators, so their first request
+    // must carry the session. Login never waits: a rejected session pushes here
+    // from inside `initialize()`, which would then wait for itself.
+    await waitForSession(authStore);
   }
 
   // All good, proceed with navigation (returning undefined/true is equivalent)

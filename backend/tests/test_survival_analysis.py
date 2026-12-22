@@ -2,7 +2,6 @@
 
 Tests cover:
 - ISO8601 age parsing
-- Onset ontology parsing
 - Kaplan-Meier survival curve calculations
 - Log-rank test statistics
 - Bonferroni correction
@@ -11,12 +10,13 @@ These tests validate mathematical correctness against known results
 and ensure edge cases are handled properly.
 """
 
+import pytest
+
 from app.phenopackets.survival_analysis import (
     apply_bonferroni_correction,
     calculate_kaplan_meier,
     calculate_log_rank_test,
     parse_iso8601_age,
-    parse_onset_ontology,
 )
 
 
@@ -82,78 +82,15 @@ class TestParseISO8601Age:
         assert parse_iso8601_age("invalid") is None
         assert parse_iso8601_age("25Y") is None  # Missing P prefix
 
+    def test_decimal_fractions(self):
+        """ISO 8601 allows fractions of a unit."""
+        assert parse_iso8601_age("P1.5Y") == 1.5
+        assert parse_iso8601_age("P6.5M") == pytest.approx(0.54)
 
-class TestParseOnsetOntology:
-    """Tests for onset ontology parsing."""
-
-    def test_congenital_onset(self):
-        """Parse congenital onset (HP:0003577)."""
-        result = parse_onset_ontology({"id": "HP:0003577", "label": "Congenital onset"})
-        assert result == 0
-
-    def test_adult_onset(self):
-        """Parse adult onset (HP:0003581)."""
-        result = parse_onset_ontology({"id": "HP:0003581", "label": "Adult onset"})
-        assert result == 18
-
-    def test_juvenile_onset(self):
-        """Parse juvenile onset (HP:0003621)."""
-        result = parse_onset_ontology({"id": "HP:0003621", "label": "Juvenile onset"})
-        assert result == 10
-
-    def test_late_onset(self):
-        """Parse late onset (HP:0003584)."""
-        result = parse_onset_ontology({"id": "HP:0003584", "label": "Late onset"})
-        assert result == 60
-
-    def test_prenatal_onset(self):
-        """Prenatal onsets return negative values."""
-        embryonal = parse_onset_ontology(
-            {"id": "HP:0011460", "label": "Embryonal onset"}
-        )
-        assert embryonal == -0.5
-
-        fetal = parse_onset_ontology({"id": "HP:0011461", "label": "Fetal onset"})
-        assert fetal == -0.25
-
-        antenatal = parse_onset_ontology(
-            {"id": "HP:0030674", "label": "Antenatal onset"}
-        )
-        assert antenatal == -0.25
-
-    def test_young_adult_and_infantile_onset(self):
-        """Test HP:0011462 (Young adult) and HP:0003593 (Infantile) onsets."""
-        young_adult = parse_onset_ontology(
-            {"id": "HP:0011462", "label": "Young adult onset"}
-        )
-        assert young_adult == 25.0
-
-        infantile = parse_onset_ontology(
-            {"id": "HP:0003593", "label": "Infantile onset"}
-        )
-        assert infantile == 0.5
-
-    def test_age_parser_weeks(self):
-        """Test AgeParser with week string '28w' produces P28W instead of P28Y."""
-        from migration.phenopackets.age_parser import AgeParser
-
-        result = AgeParser.parse_age("28w")
-        assert result == {"iso8601duration": "P28W"}
-
-        result_weeks_days = AgeParser.parse_age("28w3d")
-        assert result_weeks_days == {"iso8601duration": "P28W3D"}
-
-    def test_none_input(self):
-        """Return None for None input."""
-        assert parse_onset_ontology(None) is None
-
-    def test_missing_id(self):
-        """Return None when id field is missing."""
-        assert parse_onset_ontology({"label": "Some onset"}) is None
-
-    def test_unknown_hpo_id(self):
-        """Return None for unknown HPO ID."""
-        assert parse_onset_ontology({"id": "HP:9999999", "label": "Unknown"}) is None
+    def test_trailing_text_is_rejected(self):
+        """A valid prefix is not a valid duration."""
+        for value in ("P5Yxyz", "P5YT12H", "P", "P5Y/P6Y", "P1.Y"):
+            assert parse_iso8601_age(value) is None, value
 
 
 class TestCalculateKaplanMeier:
@@ -389,6 +326,13 @@ class TestApplyBonferroniCorrection:
 
         assert result[0]["significant"] is True  # 0.04 < 0.05
         assert result[1]["significant"] is False  # 0.06 > 0.05
+
+    def test_correction_uses_the_unrounded_p_value(self):
+        """0.00834 x 6 is 0.05004; rounding first gave 0.0498, significant."""
+        result = apply_bonferroni_correction([{"p_value": 0.00834}] * 6)
+        assert result[0]["significant"] is False
+        assert result[0]["p_value"] == 0.0083
+        assert result[0]["p_value_corrected"] == 0.05
 
     def test_empty_list(self):
         """Handle empty list gracefully."""

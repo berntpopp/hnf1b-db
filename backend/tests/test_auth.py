@@ -5,9 +5,11 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import update
 
 from app.auth.tokens import create_refresh_token, verify_token
 from app.core.config import settings
+from app.models.refresh_session import RefreshSession
 
 
 def _auth_cookies(response) -> dict[str, str]:
@@ -81,7 +83,7 @@ async def test_login_nonexistent_user(async_client: AsyncClient):
 async def test_login_locked_account_is_rejected(
     async_client: AsyncClient, test_user, db_session
 ):
-    """Test login rejects an account that is currently locked."""
+    """A locked account answers like a wrong password, even to the right one."""
     test_user.locked_until = datetime.now(timezone.utc) + timedelta(minutes=15)
     await db_session.commit()
     response = await async_client.post(
@@ -89,8 +91,8 @@ async def test_login_locked_account_is_rejected(
         json={"username": test_user.username, "password": "TestPass123!"},
     )
 
-    assert response.status_code == 423
-    assert "locked" in response.json()["detail"].lower()
+    assert response.status_code == 401
+    assert "Incorrect username or password" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -180,10 +182,10 @@ async def test_token_refresh_rejects_inactive_account(
 
 
 @pytest.mark.asyncio
-async def test_token_refresh_rejects_locked_account(
+async def test_token_refresh_survives_login_lockout(
     async_client: AsyncClient, test_user, db_session
 ):
-    """Test refresh rejects a token for a locked account."""
+    """Anyone can lock an account, so a lock must not end a live session."""
     login_response = await async_client.post(
         "/api/v2/auth/login",
         json={"username": test_user.username, "password": "TestPass123!"},
@@ -198,8 +200,12 @@ async def test_token_refresh_rejects_locked_account(
         headers=_csrf_headers(cookies) | _cookie_headers(cookies),
     )
 
-    assert response.status_code == 423
-    assert "locked" in response.json()["detail"].lower()
+    assert response.status_code == 200
+    me_response = await async_client.get(
+        "/api/v2/auth/me",
+        headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+    )
+    assert me_response.status_code == 200
 
 
 @pytest.mark.asyncio
@@ -250,7 +256,7 @@ async def test_refresh_rotation_preserves_current_session_version(
 
 @pytest.mark.asyncio
 async def test_refresh_reuse_revokes_session_family(
-    async_client: AsyncClient, test_user
+    async_client: AsyncClient, test_user, db_session
 ):
     """Reusing a rotated refresh cookie should be treated as suspicious."""
     login_response = await async_client.post(
@@ -264,6 +270,12 @@ async def test_refresh_reuse_revokes_session_family(
         headers=_csrf_headers(original_cookies) | _cookie_headers(original_cookies),
     )
     assert refresh_response.status_code == 200
+    await db_session.execute(
+        update(RefreshSession)
+        .where(RefreshSession.revoked_at.is_not(None))
+        .values(revoked_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    )
+    await db_session.commit()
 
     reuse_response = await async_client.post(
         "/api/v2/auth/refresh",
@@ -272,6 +284,13 @@ async def test_refresh_reuse_revokes_session_family(
 
     assert reuse_response.status_code == 401
     assert "invalid" in reuse_response.json()["detail"].lower()
+
+    current_cookies = _auth_cookies(refresh_response)
+    after_response = await async_client.post(
+        "/api/v2/auth/refresh",
+        headers=_csrf_headers(current_cookies) | _cookie_headers(current_cookies),
+    )
+    assert after_response.status_code == 401
 
 
 @pytest.mark.asyncio

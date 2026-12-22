@@ -1,15 +1,14 @@
 """Per-endpoint rate limiting via FastAPI Depends().
 
-Uses cache.incr() with TTL for counting. Redis provides fixed-window
-semantics (TTL set on first increment). The in-memory fallback provides
-sliding-window semantics (TTL resets on each increment). Tests verify
-count-and-reject logic; exact window semantics require Redis.
+Uses cache.incr() with TTL for counting: a fixed window that starts with the
+first request, in Redis and in the in-memory fallback alike.
 """
 
 from fastapi import HTTPException, Request, status
 
 from app.core.cache import cache
 from app.middleware.rate_limiter import get_client_ip
+from app.utils.audit_logger import log_rate_limit_exceeded
 
 
 class RateLimiter:
@@ -33,12 +32,26 @@ class RateLimiter:
         self.window_seconds = window_seconds
 
     async def __call__(self, request: Request) -> None:
-        """Check rate limit; raise 429 if exceeded."""
-        client_ip = get_client_ip(request)
-        key = f"rate:{self.key_prefix}:{client_ip}"
+        """Check the per-IP rate limit; raise 429 if exceeded."""
+        await self.check(request, get_client_ip(request))
+
+    async def check(self, request: Request, subject: str) -> None:
+        """Count one request for ``subject``; raise 429 if over the limit.
+
+        Args:
+            request: Current request, for the audit log
+            subject: Who is being limited, e.g. an IP address or a user
+        """
+        key = f"rate:{self.key_prefix}:{subject}"
         count = await cache.incr(key, ttl=self.window_seconds)
 
         if count > self.max_requests:
+            log_rate_limit_exceeded(
+                client_ip=get_client_ip(request),
+                request_count=count,
+                # Not the URL path: some of these carry a credential token.
+                request_path=self.key_prefix,
+            )
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=(

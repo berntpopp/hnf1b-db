@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Direct migration from Google Sheets to Phenopackets v2.
+"""Import a pinned curation-sheet snapshot as typed observations.
 
-This script directly converts data from Google Sheets into GA4GH Phenopackets v2 format,
-eliminating the intermediate PostgreSQL normalization step.
-
-Refactored version using modular components.
+Reads one complete, content-addressed set of CSV sheets, turns every row into a
+typed source observation and applies them, with their GA4GH projection, in one
+transaction. Nothing is fetched from the network.
 """
 
 import asyncio
@@ -15,38 +14,39 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-import pandas as pd
 from dotenv import load_dotenv
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
-from tqdm import tqdm
 
 from app.core.config import settings
 from app.database import async_session_maker
 from app.models.user import User
-from app.phenopackets.curation.projection import project_individual
-from migration.data_sources.local_fixture_adapter import LocalFixtureSourceAdapter
-from migration.data_sources.source_adapter import SourceAdapter
-from migration.database.storage import PhenopacketStorage
-from migration.phenopackets.laterality import (
+from app.ontology.hpo_mapper import HPOMapper
+from app.phenopackets.curation.laterality import (
     ModifierVocabulary,
     modifier_vocabulary_from_rows,
 )
+from app.phenopackets.curation.models import ReportObservation
+from app.phenopackets.curation.projection import project_individual
+from app.phenopackets.curation.source_manifest import (
+    SourceManifest,
+    read_sheet_rows,
+)
+from migration.data_sources.local_fixture_adapter import LocalFixtureSourceAdapter
+from migration.data_sources.source_adapter import SourceAdapter
 from migration.phenopackets.observation_extractor import (
     ObservationExtractionError,
     extract_observation,
     validate_reviewer_mapping,
 )
-from migration.phenopackets.ontology_mapper import OntologyMapper
 from migration.phenopackets.publication_mapping import (
     PublicationReference,
     publication_mapping_from_rows,
 )
-from migration.source_manifest import SourceManifest
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -60,7 +60,6 @@ _SHA256 = re.compile(r"^[a-f0-9]{64}$", re.IGNORECASE)
 class SourceImportCliConfiguration:
     """All explicit, non-live dependencies required by the import command."""
 
-    target_db_url: str
     adapter: LocalFixtureSourceAdapter
     row_hmac_key: bytes
     reviewer_mapping: Mapping[str, tuple[str, str]]
@@ -90,8 +89,7 @@ def source_import_cli_configuration(config: Any) -> SourceImportCliConfiguration
     manifest_sha256 = str(config.SOURCE_IMPORT_MANIFEST_SHA256).strip()
     row_hmac_key = str(config.SOURCE_IMPORT_ROW_HMAC_KEY).encode()
     actor_id = config.SOURCE_IMPORT_ACTOR_ID
-    target_db_url = str(config.DATABASE_URL).strip()
-    if not target_db_url:
+    if not str(config.DATABASE_URL).strip():
         raise RuntimeError("source import requires a configured database URL")
     if not fixture_dir or not Path(fixture_dir).is_dir():
         raise RuntimeError(
@@ -126,7 +124,6 @@ def source_import_cli_configuration(config: Any) -> SourceImportCliConfiguration
     except ObservationExtractionError as exc:
         raise RuntimeError("source import reviewer mapping is invalid") from exc
     return SourceImportCliConfiguration(
-        target_db_url=target_db_url,
         adapter=LocalFixtureSourceAdapter(
             Path(fixture_dir), expected_manifest_sha256=manifest_sha256
         ),
@@ -162,49 +159,30 @@ def write_dry_run_atomically(
 
 
 class DirectSheetsToPhenopackets:
-    """Direct migration from Google Sheets to Phenopackets format.
-
-    Orchestrates the migration process using modular components.
-    Follows Dependency Inversion Principle by injecting OntologyMapper abstraction.
-    """
+    """Load, type, project and apply one pinned source snapshot."""
 
     def __init__(
         self,
-        target_db_url: str,
-        ontology_mapper: Optional[OntologyMapper] = None,
+        *,
         source_adapter: SourceAdapter | None = None,
         reviewer_mapping: Mapping[str, tuple[str, str]] | None = None,
         row_hmac_key: bytes | None = None,
-    ):
-        """Initialize migration with target database.
+    ) -> None:
+        """Bind the importer to its explicit, non-live inputs.
 
         Args:
-            target_db_url: Database connection URL
-            ontology_mapper: Optional ontology mapper (defaults to HPOMapper if not provided).
-                            Allows dependency injection for testing and flexibility.
             source_adapter: Required complete pinned source snapshot adapter.
+                Google Sheets may be probed for drift but is never an import
+                authority.
             reviewer_mapping: Approved pseudonymous reviewer mapping only.
             row_hmac_key: Key for non-reversible per-row source fingerprints.
         """
-        # The legacy raw-storage writer is intentionally disabled. New applies
-        # must use the staged atomic import service and state-service methods.
-        self.legacy_apply_is_disabled = True
-        # Migration input must be an approved, immutable snapshot adapter.
-        # Google Sheets may be probed separately for drift but is never a
-        # direct migration authority.
         self.source_adapter = source_adapter
         self.reviewer_mapping = dict(reviewer_mapping or {})
         self.row_hmac_key = row_hmac_key
-        self.storage = PhenopacketStorage(target_db_url)
-        self.ontology_mapper = ontology_mapper
         self.publication_mapping: Mapping[str, PublicationReference] | None = None
-        self.phenopacket_builder = None
-
-        # Data storage
-        self.individuals_df: Optional[pd.DataFrame] = None
-        self.phenotypes_df: Optional[pd.DataFrame] = None
-        self.publications_df: Optional[pd.DataFrame] = None
         self.modifier_vocabulary: ModifierVocabulary | None = None
+        self.individual_rows: list[tuple[int, dict[str, str]]] | None = None
         self._source_manifest: SourceManifest | None = None
 
     async def load_data(self) -> None:
@@ -214,31 +192,33 @@ class DirectSheetsToPhenopackets:
         if self.source_adapter is None:
             raise RuntimeError("a pinned source snapshot adapter is required")
         snapshot = await self.source_adapter.load()
-        self._source_manifest = snapshot.manifest
-        self.individuals_df = pd.read_csv(BytesIO(snapshot.raw_sheets["Individuals"]))
-
-        logger.info(f"Loaded {len(self.individuals_df)} rows from individuals sheet")
-
-        self.phenotypes_df = pd.read_csv(BytesIO(snapshot.raw_sheets["Phenotypes"]))
-        modifier_df = pd.read_csv(
-            BytesIO(snapshot.raw_sheets["Phenotype_modifier"]), dtype=str
-        ).fillna("")
+        sheets = {
+            name: read_sheet_rows(name, raw)
+            for name, raw in snapshot.raw_sheets.items()
+        }
+        # The observations use pinned term definitions, but a vocabulary sheet
+        # that names a wrong term means its cells were curated against it.
+        HPOMapper().build_from_rows(row for _, row in sheets["Phenotypes"])
         self.modifier_vocabulary = modifier_vocabulary_from_rows(
-            modifier_df.to_dict(orient="records"),
+            [row for _, row in sheets["Phenotype_modifier"]],
             version_sha256=snapshot.manifest.sheets["Phenotype_modifier"].sha256,
         )
-        self.publications_df = pd.read_csv(
-            BytesIO(snapshot.raw_sheets["Publications"]), dtype=str
-        ).fillna("")
         self.publication_mapping = publication_mapping_from_rows(
-            self.publications_df.to_dict(orient="records")
+            row for _, row in sheets["Publications"]
         )
+        self.individual_rows = sheets["Individuals"]
+        self._source_manifest = snapshot.manifest
+        logger.info("Loaded %d individuals rows", len(self.individual_rows))
 
     def _build_typed_observations(
         self, *, limit: int | None = None
-    ) -> dict[str, list[Any]]:
-        """Extract the complete source ledger before any projection or apply."""
-        if self.individuals_df is None or self._source_manifest is None:
+    ) -> dict[str, list[ReportObservation]]:
+        """Extract the complete source ledger before any projection or apply.
+
+        Every rejected row is reported at once, by row number and reason only,
+        so one attempt tells a curator everything that needs fixing.
+        """
+        if self.individual_rows is None or self._source_manifest is None:
             raise RuntimeError("source snapshot has not been loaded")
         if self.modifier_vocabulary is None:
             raise RuntimeError("source modifier vocabulary has not been loaded")
@@ -249,22 +229,45 @@ class DirectSheetsToPhenopackets:
                 "approved reviewer mapping and row HMAC key are required"
             )
 
-        observations_by_subject: dict[str, list[Any]] = {}
-        for row_number, (_, row) in enumerate(self.individuals_df.iterrows(), start=2):
-            observation = extract_observation(
-                row.to_dict(),
-                row_number=row_number,
-                source_system=self._source_manifest.source_system,
-                dataset_key=self._source_manifest.dataset_key,
-                manifest_sha256=self._source_manifest.sha256,
-                row_hmac_key=self.row_hmac_key,
-                reviewer_mapping=self.reviewer_mapping,
-                modifier_vocabulary=self.modifier_vocabulary,
-                publication_mapping=self.publication_mapping,
+        observations_by_subject: dict[str, list[ReportObservation]] = {}
+        problems: list[str] = []
+        first_row_by_report: dict[str, int] = {}
+        for row_number, row in self.individual_rows:
+            try:
+                observation = extract_observation(
+                    row,
+                    row_number=row_number,
+                    source_system=self._source_manifest.source_system,
+                    dataset_key=self._source_manifest.dataset_key,
+                    manifest_sha256=self._source_manifest.sha256,
+                    row_hmac_key=self.row_hmac_key,
+                    reviewer_mapping=self.reviewer_mapping,
+                    modifier_vocabulary=self.modifier_vocabulary,
+                    publication_mapping=self.publication_mapping,
+                )
+            except ObservationExtractionError as exc:
+                problems.append(f"row {row_number}: {exc}")
+                continue
+            except ValidationError:
+                # Its message quotes the offending cell, which must not be logged.
+                problems.append(f"row {row_number}: breaks the observation contract")
+                continue
+            first_row = first_row_by_report.setdefault(
+                observation.identifiers.report_id, row_number
             )
+            if first_row != row_number:
+                problems.append(
+                    f"row {row_number}: repeats the report_id of row {first_row}"
+                )
+                continue
             observations_by_subject.setdefault(
                 observation.identifiers.source_subject_id, []
             ).append(observation)
+        if problems:
+            raise ObservationExtractionError(
+                f"{len(problems)} Individuals rows cannot be imported:\n"
+                + "\n".join(problems)
+            )
 
         if limit is None:
             return observations_by_subject
@@ -276,20 +279,32 @@ class DirectSheetsToPhenopackets:
         self, *, limit: int | None = None
     ) -> list[dict[str, Any]]:
         """Project validated observations without exporting source-ledger fields."""
-        observations_by_subject = self._build_typed_observations(limit=limit)
-        return self._project_typed_observations(observations_by_subject)
+        return self._project_typed_observations(
+            self._build_typed_observations(limit=limit)
+        )
 
     @staticmethod
     def _project_typed_observations(
-        observations_by_subject: Mapping[str, list[Any]],
+        observations_by_subject: Mapping[str, list[ReportObservation]],
     ) -> list[dict[str, Any]]:
-        """Project a validated ledger without using the legacy builder."""
+        """Project every subject, reporting contradictions between its reports.
+
+        Contradicting reports are a finding for a curator, not a broken
+        source: the disputed field stays out of the projection and the state
+        service refuses to publish the draft until it is resolved.
+        """
         output: list[dict[str, Any]] = []
+        conflicted = 0
         for observations in observations_by_subject.values():
             projection = project_individual(observations, [], algorithm_version="1.0")
-            if projection.blocking_conflicts:
-                raise RuntimeError("source projection has unresolved conflicts")
+            conflicted += bool(projection.blocking_conflicts)
             output.append(projection.phenopacket)
+        if conflicted:
+            logger.warning(
+                "%d individuals have contradicting reports; their drafts need a "
+                "curator resolution before publication",
+                conflicted,
+            )
         return output
 
     async def apply_typed(
@@ -297,7 +312,7 @@ class DirectSheetsToPhenopackets:
         db: AsyncSession,
         *,
         actor: User,
-        observations_by_subject: Mapping[str, list[Any]] | None = None,
+        observations_by_subject: Mapping[str, list[ReportObservation]] | None = None,
     ) -> None:
         """Apply typed observations through the transactional import service."""
         from migration.typed_import_service import TypedObservationImportService
@@ -313,77 +328,7 @@ class DirectSheetsToPhenopackets:
             ),
         )
 
-    def _is_valid_id(self, value: Any) -> bool:
-        """Check if an ID value is valid (not NaN, empty, or whitespace)."""
-        if pd.isna(value):
-            return False
-        str_value = str(value).strip()
-        return str_value != "" and str_value != "NaN"
-
-    def build_phenopackets(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        """Build phenopackets from loaded data.
-
-        Args:
-            limit: Optional limit on number of individuals to process
-
-        Returns:
-            List of phenopacket dictionaries
-        """
-        # The legacy builder stores raw reviewer metadata and cannot participate
-        # in the typed, privacy-safe import pipeline.
-        raise RuntimeError("legacy phenopacket builder is disabled")
-
-        # Ensure data has been loaded (must call load_data() first)
-        assert self.individuals_df is not None, (
-            "Must call load_data() before building phenopackets"
-        )
-        assert self.phenopacket_builder is not None, (
-            "Phenopacket builder not initialized"
-        )
-
-        # Normalize column names
-        self.individuals_df.columns = [
-            col.strip() for col in self.individuals_df.columns
-        ]
-
-        # Group rows by individual_id
-        individual_groups = self.individuals_df.groupby("individual_id", dropna=False)
-
-        phenopackets = []
-        individual_count = 0
-
-        logger.info(f"Processing {len(individual_groups)} individuals...")
-
-        errors: list[str] = []
-        for individual_id, group_df in tqdm(
-            individual_groups, desc="Building phenopackets"
-        ):
-            if not self._is_valid_id(individual_id):
-                errors.append("invalid source individual identifier")
-                continue
-            if limit:
-                raise RuntimeError(
-                    "limited source imports are forbidden outside fixture mode"
-                )
-
-            try:
-                # Build phenopacket for this individual
-                phenopacket = self.phenopacket_builder.build_phenopacket(
-                    str(individual_id), group_df
-                )
-                phenopackets.append(phenopacket)
-                individual_count += 1
-
-            except Exception:
-                errors.append("individual build failed")
-
-        if errors:
-            raise RuntimeError("source build failed; no partial output")
-
-        logger.info(f"Built {len(phenopackets)} phenopackets")
-        return phenopackets
-
-    def generate_summary(self, phenopackets: List[Dict[str, Any]]) -> None:
+    def generate_summary(self, phenopackets: list[dict[str, Any]]) -> None:
         """Generate migration summary statistics.
 
         Args:
@@ -394,7 +339,7 @@ class DirectSheetsToPhenopackets:
         with_variants = sum(1 for p in phenopackets if p.get("interpretations"))
         with_diseases = sum(1 for p in phenopackets if p.get("diseases"))
 
-        sex_distribution: Dict[str, int] = {}
+        sex_distribution: dict[str, int] = {}
         for p in phenopackets:
             sex = p.get("subject", {}).get("sex", "UNKNOWN")
             sex_distribution[sex] = sex_distribution.get(sex, 0) + 1
@@ -417,7 +362,7 @@ class DirectSheetsToPhenopackets:
 
     async def migrate(
         self,
-        limit: Optional[int] = None,
+        limit: int | None = None,
         test_mode: bool = False,
         dry_run: bool = False,
         db: AsyncSession | None = None,
@@ -433,13 +378,11 @@ class DirectSheetsToPhenopackets:
             actor: Accountable import actor used only for a non-dry apply.
         """
         try:
-            if not settings.SOURCE_IMPORT_ENABLED:
-                raise RuntimeError("source import is disabled by configuration")
-            # Load all data
-            await self.load_data()
-
+            # A partial snapshot would retire every subject it leaves out.
             if limit is not None and not (test_mode and dry_run):
                 raise RuntimeError("limited imports require test dry-run mode")
+            await self.load_data()
+
             observations_by_subject = self._build_typed_observations(limit=limit)
             phenopackets = self._project_typed_observations(observations_by_subject)
 
@@ -465,9 +408,6 @@ class DirectSheetsToPhenopackets:
         except Exception:
             logger.error("Migration failed")
             raise
-        finally:
-            # Clean up database connection
-            await self.storage.close()
 
 
 async def main():
@@ -505,7 +445,6 @@ async def main():
 
     # Run migration
     migration = DirectSheetsToPhenopackets(
-        configuration.target_db_url,
         source_adapter=configuration.adapter,
         reviewer_mapping=configuration.reviewer_mapping,
         row_hmac_key=configuration.row_hmac_key,

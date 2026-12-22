@@ -1,35 +1,56 @@
-"""Token-bucket rate limiter for the HNF1B MCP server.
+"""Layered rate limiter for the HNF1B MCP server.
 
-Provides a layered rate limiter with:
-- A global requests-per-second ceiling (token bucket).
-- Per-tool cost budgets so heavy tools get a smaller individual allowance.
+Every tool call is checked, in this order, against:
 
-The in-process implementation requires no external dependencies and is fully
-deterministic when a custom clock is injected (useful for unit tests).
+1. the calling **client's** requests-per-second budget,
+2. that client's burst budget for the **tool** (smaller for heavy tools),
+3. the **global** requests-per-second ceiling of the whole server.
 
-If ``settings.redis_url`` is set, a thin Redis backend is used instead,
-keyed on global / per-tool counters with INCR+EXPIRE semantics.  The Redis
-path is optional — the in-process path is always available and is the
-default.
+The global budget comes last on purpose: a call that is refused for its own
+client never uses up capacity that belongs to everybody.
+
+All budgets are in-process token buckets, deterministic when a clock is
+injected. With a Redis URL the client and global budgets are counted in Redis
+instead, so several server processes share them; whenever Redis does not answer
+in time the in-process buckets take over.
 """
 
 from __future__ import annotations
 
-import json
+import asyncio
+import hashlib
+import logging
 import time
+from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
-# Heavy tools that carry a smaller per-tool burst budget.
+logger = logging.getLogger(__name__)
+
+#: Heavy tools that carry a smaller per-tool burst budget.
 HEAVY_TOOLS: frozenset[str] = frozenset(
     {"hnf1b_get_statistics", "hnf1b_get_individuals"}
 )
 
-# Default per-tool budgets (tokens refilled at 1 token/second each)
-# These are deliberately generous to avoid throttling in normal interactive
-# or test use.  Production deployments can lower them via Settings.
-DEFAULT_TOOL_CAPACITY: float = 30.0  # standard tool burst budget
-HEAVY_TOOL_CAPACITY: float = 10.0  # heavy tool burst budget
+DEFAULT_CLIENT_RPS: float = 5.0
+DEFAULT_TOOL_CAPACITY: float = 30.0  # standard tool burst budget, per client
+HEAVY_TOOL_CAPACITY: float = 10.0  # heavy tool burst budget, per client
+
+#: A client may briefly exceed its rate by this many seconds' worth of calls, so
+#: an agent firing a batch of parallel calls is not throttled.
+_CLIENT_BURST_SECONDS = 4.0
+_GLOBAL_BURST_SECONDS = 2.0
+
+#: Clients whose buckets are kept; the least recently seen are forgotten first.
+MAX_TRACKED_CLIENTS = 10_000
+
+_REDIS_TIMEOUT_SECONDS = 0.25
+#: After a Redis failure, stay in-process this long instead of waiting again.
+_REDIS_RETRY_SECONDS = 15.0
+_REDIS_WINDOW_SECONDS = 10
+
+#: Which budget refused a call; ``None`` means the call is allowed.
+Refusal = Literal["client", "tool", "global"]
 
 
 class _TokenBucket:
@@ -44,6 +65,8 @@ class _TokenBucket:
         rate: Refill rate in tokens per second.
         clock: Monotonic clock callable (injectable for deterministic tests).
     """
+
+    __slots__ = ("_capacity", "_rate", "_clock", "_tokens", "_last_refill")
 
     def __init__(
         self,
@@ -90,35 +113,28 @@ class _TokenBucket:
         return self._tokens
 
 
+class _ClientBuckets:
+    """The buckets of one client: its overall rate and one per tool used."""
+
+    __slots__ = ("rate", "tools")
+
+    def __init__(self, rate: _TokenBucket) -> None:
+        self.rate = rate
+        self.tools: dict[str, _TokenBucket] = {}
+
+
 class RateLimiter:
-    """Layered token-bucket rate limiter.
-
-    Checks two buckets in sequence:
-
-    1. A **global** bucket that enforces a server-wide requests/second ceiling.
-    2. A **per-tool** bucket that enforces a per-tool burst budget.
-
-    :meth:`allow` returns ``False`` as soon as either bucket is exhausted.
-
-    Args:
-        global_rps: Global ceiling in requests per second.  A generous default
-            (100 rps) is used so normal use is never throttled.
-        tool_capacity: Burst budget for standard tools.
-        heavy_tool_capacity: Burst budget for heavy tools
-            (``hnf1b_get_statistics``, ``hnf1b_get_individuals``).
-        heavy_tools: Set of tool names considered "heavy".
-        clock: Monotonic clock callable injected for deterministic testing.
-        redis_url: Optional Redis URL.  When supplied, :class:`RateLimiter`
-            uses a Redis INCR+EXPIRE backend for the global bucket instead of
-            the in-process bucket.  Per-tool budgets remain in-process.
-    """
+    """Per-client, per-tool and global rate limiter (see the module docstring)."""
 
     def __init__(
         self,
         global_rps: float = 100.0,
+        client_rps: float = DEFAULT_CLIENT_RPS,
         tool_capacity: float = DEFAULT_TOOL_CAPACITY,
         heavy_tool_capacity: float = HEAVY_TOOL_CAPACITY,
         heavy_tools: frozenset[str] = HEAVY_TOOLS,
+        known_tools: frozenset[str] | None = None,
+        max_clients: int = MAX_TRACKED_CLIENTS,
         clock: Callable[[], float] = time.monotonic,
         redis_url: str | None = None,
     ) -> None:
@@ -126,174 +142,155 @@ class RateLimiter:
 
         Args:
             global_rps: Server-wide requests-per-second ceiling.
-            tool_capacity: Burst budget for standard tools.
-            heavy_tool_capacity: Burst budget for heavy tools.
+            client_rps: Requests-per-second budget of a single client.
+            tool_capacity: Burst budget for standard tools, per client.
+            heavy_tool_capacity: Burst budget for heavy tools, per client.
             heavy_tools: Set of tool names treated as heavy.
+            known_tools: Tool names that get a bucket of their own. A caller can
+                send any string as a tool name, so other names only count
+                towards the client and global budgets. ``None`` accepts all.
+            max_clients: Number of clients whose buckets are kept.
             clock: Monotonic clock callable (injectable for tests).
-            redis_url: Optional Redis URL for the global bucket backend.
+            redis_url: Optional Redis URL to share client and global counters.
         """
         self._global_rps = global_rps
+        self._client_rps = client_rps
         self._tool_capacity = tool_capacity
         self._heavy_tool_capacity = heavy_tool_capacity
         self._heavy_tools = heavy_tools
+        self._known_tools = known_tools
+        self._max_clients = max(max_clients, 1)
         self._clock = clock
-        self._redis_url = redis_url
 
-        # In-process global bucket (capacity = 2 × rps for burst headroom).
         self._global_bucket = _TokenBucket(
-            capacity=max(global_rps * 2, 1.0),
+            capacity=max(global_rps * _GLOBAL_BURST_SECONDS, 1.0),
             rate=global_rps,
             clock=clock,
         )
+        self._clients: OrderedDict[str, _ClientBuckets] = OrderedDict()
 
-        # Per-tool buckets created on first use.
-        self._tool_buckets: dict[str, _TokenBucket] = {}
-
-        # Lazy Redis client (only when redis_url is provided).
-        self._redis: Any = None
-        if redis_url:
-            self._redis = self._try_connect_redis(redis_url)
+        self._redis: Any = self._create_redis(redis_url) if redis_url else None
+        self._redis_retry_at: float = 0.0
 
     # ------------------------------------------------------------------
-    # Redis helpers (optional path)
+    # Redis counters (optional)
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _try_connect_redis(url: str) -> Any:
-        """Attempt to create a Redis client; return None on failure."""
+    def _create_redis(url: str) -> Any:
+        """Create the async Redis client (connects lazily), or ``None``."""
         try:
-            import redis as _redis
+            from redis.asyncio import Redis
+            from redis.asyncio.retry import Retry
+            from redis.backoff import NoBackoff
 
-            client = _redis.from_url(url, decode_responses=True)
-            return client
-        except Exception:  # noqa: BLE001
+            return Redis.from_url(
+                url,
+                socket_timeout=_REDIS_TIMEOUT_SECONDS,
+                socket_connect_timeout=_REDIS_TIMEOUT_SECONDS,
+                # The default retries with a growing delay inside every call.
+                retry=Retry(NoBackoff(), 0),
+            )
+        except Exception:  # noqa: BLE001 - e.g. a malformed URL
+            logger.exception("Redis rate limiting disabled; using in-process limits")
             return None
 
-    def _redis_allow_global(self) -> bool:
-        """Check global rate limit via Redis INCR+EXPIRE (1-second window)."""
-        if self._redis is None:
-            return True
+    async def _redis_within(self, scope: str, rps: float) -> bool | None:
+        """Count one call in the current Redis window.
+
+        Returns:
+            Whether the count is within *rps*, or ``None`` when Redis did not
+            answer and the in-process bucket has to decide.
+        """
+        if self._redis is None or self._clock() < self._redis_retry_at:
+            return None
+        window = int(time.time()) // _REDIS_WINDOW_SECONDS
+        key = f"hnf1b_mcp:ratelimit:{scope}:{window}"
         try:
-            import time as _time
+            async with asyncio.timeout(2 * _REDIS_TIMEOUT_SECONDS):
+                async with self._redis.pipeline(transaction=False) as pipe:
+                    pipe.incr(key)
+                    pipe.expire(key, 2 * _REDIS_WINDOW_SECONDS)
+                    count, _ = await pipe.execute()
+        except Exception as exc:  # noqa: BLE001 - any failure means "fall back"
+            self._redis_retry_at = self._clock() + _REDIS_RETRY_SECONDS
+            logger.warning("Redis rate limiting unavailable, using in-process: %r", exc)
+            return None
+        return int(count) <= max(int(rps * _REDIS_WINDOW_SECONDS), 1)
 
-            window_key = f"hnf1b_mcp:ratelimit:global:{int(_time.time())}"
-            current = self._redis.incr(window_key)
-            if current == 1:
-                # First request in this window — set TTL.
-                self._redis.expire(window_key, 2)
-            return int(current) <= int(self._global_rps)
-        except Exception:  # noqa: BLE001
-            # If Redis is unavailable, fall through to in-process bucket.
+    # ------------------------------------------------------------------
+    # In-process buckets
+    # ------------------------------------------------------------------
+
+    def _buckets_for(self, client: str) -> _ClientBuckets:
+        """Return (or create) the buckets of *client*, evicting the oldest."""
+        buckets = self._clients.get(client)
+        if buckets is None:
+            buckets = _ClientBuckets(
+                _TokenBucket(
+                    capacity=max(self._client_rps * _CLIENT_BURST_SECONDS, 1.0),
+                    rate=self._client_rps,
+                    clock=self._clock,
+                )
+            )
+            self._clients[client] = buckets
+            if len(self._clients) > self._max_clients:
+                self._clients.popitem(last=False)
+        else:
+            self._clients.move_to_end(client)
+        return buckets
+
+    def _tool_within(self, buckets: _ClientBuckets, tool_name: str) -> bool:
+        """Consume from the client's bucket for *tool_name* (if it has one)."""
+        if self._known_tools is not None and tool_name not in self._known_tools:
             return True
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
-    def _get_tool_bucket(self, tool_name: str) -> _TokenBucket:
-        """Return (or create) the per-tool bucket for *tool_name*."""
-        if tool_name not in self._tool_buckets:
+        bucket = buckets.tools.get(tool_name)
+        if bucket is None:
             capacity = (
                 self._heavy_tool_capacity
                 if tool_name in self._heavy_tools
                 else self._tool_capacity
             )
-            self._tool_buckets[tool_name] = _TokenBucket(
+            bucket = buckets.tools[tool_name] = _TokenBucket(
                 capacity=capacity,
                 rate=capacity / 2.0,  # refill at half-capacity per second
                 clock=self._clock,
             )
-        return self._tool_buckets[tool_name]
+        return bucket.consume()
 
-    def allow(self, tool_name: str) -> bool:
-        """Return whether this request is within rate limits.
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
 
-        Checks:
-        1. Global bucket (in-process or Redis).
-        2. Per-tool bucket (always in-process).
+    async def check(self, tool_name: str, client: str = "local") -> Refusal | None:
+        """Count one call and say which budget, if any, refuses it.
 
         Args:
             tool_name: The MCP tool name being invoked.
+            client: Key of the calling client (its address).
 
         Returns:
-            ``True`` when the request is allowed, ``False`` when it should
-            be rejected with a ``temporarily_unavailable`` error.
+            ``None`` when the call is allowed, else the exhausted budget.
         """
-        # 1. Global check.
+        buckets = self._buckets_for(client)
+
+        # The address itself is not needed in Redis, only a stable key for it.
+        digest = hashlib.sha256(client.encode()).hexdigest()[:16]
+        within = await self._redis_within(f"client:{digest}", self._client_rps)
+        if within is None:
+            within = buckets.rate.consume()
+        if not within:
+            return "client"
+
+        if not self._tool_within(buckets, tool_name):
+            return "tool"
+
+        within = await self._redis_within("global", self._global_rps)
+        if within is None:
+            within = self._global_bucket.consume()
+        return None if within else "global"
+
+    async def aclose(self) -> None:
+        """Close the Redis connections, if any."""
         if self._redis is not None:
-            # Redis path for global: use Redis INCR window.
-            if not self._redis_allow_global():
-                return False
-        else:
-            # In-process global bucket.
-            if not self._global_bucket.consume():
-                return False
-
-        # 2. Per-tool check.
-        tool_bucket = self._get_tool_bucket(tool_name)
-        if not tool_bucket.consume():
-            return False
-
-        return True
-
-    def stats(self) -> dict[str, Any]:
-        """Return a snapshot of current bucket states for observability.
-
-        Returns:
-            A dict with ``global_available`` and ``tools`` sub-dict.
-        """
-        return {
-            "global_available": round(self._global_bucket.available, 2),
-            "tools": {
-                name: round(bucket.available, 2)
-                for name, bucket in self._tool_buckets.items()
-            },
-        }
-
-    @classmethod
-    def from_settings_params(
-        cls,
-        global_rps: float,
-        redis_url: str | None = None,
-    ) -> "RateLimiter":
-        """Construct a :class:`RateLimiter` from server settings parameters.
-
-        Uses generous per-tool budgets appropriate for production use while
-        ensuring the test suite is never throttled at default limits.
-
-        Args:
-            global_rps: Global requests-per-second ceiling from settings.
-            redis_url: Optional Redis URL from settings.
-
-        Returns:
-            A configured :class:`RateLimiter` instance.
-        """
-        return cls(
-            global_rps=global_rps,
-            tool_capacity=DEFAULT_TOOL_CAPACITY,
-            heavy_tool_capacity=HEAVY_TOOL_CAPACITY,
-            redis_url=redis_url,
-        )
-
-
-# Module-level singleton — populated by build_app(); None until then.
-_limiter: RateLimiter | None = None
-
-
-def get_limiter() -> RateLimiter | None:
-    """Return the module-level singleton limiter, or None if not initialised."""
-    return _limiter
-
-
-def set_limiter(limiter: RateLimiter | None) -> None:
-    """Set the module-level singleton limiter (called by ``build_app``)."""
-    global _limiter  # noqa: PLW0603
-    _limiter = limiter
-
-
-def rate_limit_info_json() -> str:
-    """Return a JSON string with current limiter stats (for /health or debug)."""
-    lim = get_limiter()
-    if lim is None:
-        return json.dumps({"rate_limiter": "not_initialised"})
-    return json.dumps({"rate_limiter": lim.stats()})
+            await self._redis.aclose()

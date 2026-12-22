@@ -11,6 +11,7 @@ from hnf1b_mcp.contract import (
     MolecularConsequence,
     ProteinDomain,
     VariantClassification,
+    VariantType,
 )
 from hnf1b_mcp.services import variants as variants_service
 from hnf1b_mcp.services.dataclass import DataClass
@@ -40,12 +41,13 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     )
     async def hnf1b_search_variants(
         query: str | None = None,
-        variant_type: str | None = None,
+        variant_type: VariantType | None = None,
         classification: VariantClassification | None = None,
         gene: str | None = None,
         consequence: MolecularConsequence | None = None,
         domain: ProteinDomain | None = None,
         page: int = 1,
+        offset: int | None = None,
         page_size: int = 25,
         sort: VariantSort | None = None,
         response_mode: ResponseMode | None = None,
@@ -60,8 +62,8 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
 
         Args:
             query: Free-text search string forwarded to the API.
-            variant_type: Free-form variant type filter (e.g. ``"SNV"``,
-                ``"DEL"``).
+            variant_type: Variant type filter; one of the ``VariantType``
+                values listed in the input schema.
             classification: Pathogenicity classification filter.  Must be one
                 of ``PATHOGENIC``, ``LIKELY_PATHOGENIC``,
                 ``UNCERTAIN_SIGNIFICANCE``, ``LIKELY_BENIGN``, or ``BENIGN``.
@@ -72,7 +74,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             domain: Protein domain filter.  Must be one of
                 ``"Dimerization Domain"``, ``"POU-Specific Domain"``,
                 ``"POU Homeodomain"``, or ``"Transactivation Domain"``.
-            page: 1-based page number (default 1).
+            page: 1-based page number (default 1); ignored with ``offset``.
+            offset: 0-based index of the first result; pass the returned
+                ``next_offset`` to read on without gaps.
             page_size: Number of results per page (default 25, capped at 500).
             sort: Sort the result set by one of the sortable fields:
                 ``carrier_count``, ``classification``, ``structural_type``,
@@ -89,11 +93,15 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 ``compact``.
 
         Returns:
-            A dict with keys ``variants``, ``total``, ``total_pages``,
-            ``has_more``, ``page``, ``page_size``, ``data_class``, and
-            ``meta``.  In ``minimal``/``compact`` the invariant gene symbol is
-            hoisted to ``gene_symbol_all`` and dropped from each row, while the
-            friendly ``simple_id`` is retained alongside ``variant_id``.  When a
+            A dict with keys ``variants``, ``total``, ``total_pages``, ``page``,
+            ``page_size``, ``offset``, ``returned``, ``has_more``,
+            ``next_offset``, ``data_class``, and ``meta``.  Rows are trimmed to
+            the mode's char budget (``meta.truncated``).  A row whose reports
+            disagree on the classification shows the most severe one plus
+            ``classification_conflict: true``.  In ``minimal``/``compact`` the
+            invariant gene symbol is hoisted to ``gene_symbol_all`` and dropped
+            from each row, while the friendly ``simple_id`` is retained
+            alongside ``variant_id``.  When a
             ``consequence`` filter is supplied it is applied server-side and a
             ``filtered_count`` (== ``total``) is included.
         """
@@ -108,6 +116,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 consequence=consequence,
                 domain=domain,
                 page=page,
+                offset=offset,
                 page_size=page_size,
                 sort=sort,
                 response_mode=mode,
@@ -149,8 +158,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         and a ``carriers_note`` naming how to get the rest. Set
         ``include_carriers=True`` to return the full list (still bounded by the
         response-mode char budget, with the same truncation signal if it must be
-        trimmed). For the matched cohort WITH phenotype detail, use
-        ``hnf1b_find_individuals_by_phenotype`` instead.
+        trimmed).
 
         Args:
             variant_id: The variant identifier as returned by

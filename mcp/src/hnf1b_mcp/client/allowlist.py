@@ -12,6 +12,7 @@ allow/deny decision whenever the backend adds a route.
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote
 
 # (regex, discovery_only). discovery_only paths must be used for IDs/counts only.
 _RULES: list[tuple[re.Pattern[str], bool]] = [
@@ -83,7 +84,7 @@ _DENY = [
         r"^/phenopackets/review-queue$",
         r"^/phenopackets/import-batch$",
         # Per-phenopacket workflow/audit/revision routes — curation internals.
-        r"^/phenopackets/[^/]+/(audit|curation|reports|review-context|revisions|timeline|transitions)(/|$)",
+        r"^/phenopackets/[^/]+/(audit|curation|discard-draft|reports|restore|review-context|revisions|timeline|transitions)(/|$)",
         # Statistical-comparison endpoint — not in the curated metric set.
         r"^/phenopackets/compare/",
         # SEO sitemaps — XML, not data.
@@ -99,6 +100,17 @@ ALLOWED = [r.pattern for r, _ in _RULES]
 
 
 def _match(path: str) -> tuple[re.Pattern[str], bool] | None:
+    # The server routes on the DECODED path, so check that one, and refuse any
+    # path whose decoding adds a separator or a dot segment. A query or fragment
+    # never belongs in ``path`` and would slip past the ``$``-anchored rules.
+    if "?" in path or "#" in path:
+        return None
+    decoded = unquote(path)
+    if decoded.count("/") != path.count("/"):
+        return None
+    if any(segment in (".", "..") for segment in decoded.split("/")):
+        return None
+    path = decoded
     if any(d.search(path) for d in _DENY):
         return None
     for rule, disc in _RULES:
@@ -113,12 +125,12 @@ def is_allowed(path: str) -> bool:
 
 
 def is_denied(path: str) -> bool:
-    """Return True if the path matches an explicit deny rule.
+    """Return True if the (decoded) path matches an explicit deny rule.
 
     Used by the contract test to confirm that every generated backend path is
     either allowed or *explicitly* denied (no silent gaps).
     """
-    return any(d.search(path) for d in _DENY)
+    return any(d.search(unquote(path)) for d in _DENY)
 
 
 def is_discovery_only(path: str) -> bool:

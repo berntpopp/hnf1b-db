@@ -64,7 +64,9 @@ describe('transport session expiry navigation', () => {
     vi.clearAllMocks();
     authState.accessToken = 'expired-token';
     currentRoute.value.fullPath = '/user';
-    mockRefreshAccessToken.mockRejectedValue(new Error('Refresh failed'));
+    mockRefreshAccessToken.mockRejectedValue(
+      Object.assign(new Error('Refresh failed'), { response: { status: 401 } })
+    );
     globalThis.window = globalThis.window || {};
     globalThis.window.logService = {
       warn: vi.fn(),
@@ -138,5 +140,30 @@ describe('transport session expiry navigation', () => {
     expect(mockClearTokens).toHaveBeenCalledOnce();
     expect(mockRouterPush).not.toHaveBeenCalled();
     expect(globalThis.window.location.href).not.toContain('/login');
+  });
+
+  it.each([
+    ['a timeout', new Error('timeout of 10000ms exceeded')],
+    ['a 502', Object.assign(new Error('Bad gateway'), { response: { status: 502 } })],
+    [
+      'a lost refresh race',
+      Object.assign(new Error('race'), {
+        response: { status: 401, data: { detail: { code: 'refresh_race' } } },
+      }),
+    ],
+  ])('keeps the session and stays on the page after %s', async (_name, refreshError) => {
+    mockRefreshAccessToken.mockRejectedValue(refreshError);
+    await import('@/api/transport');
+
+    await expect(
+      responseInterceptorReject({
+        config: { url: '/phenopackets/42', headers: {}, _retry: false },
+        response: { status: 401, data: { detail: 'Token expired' } },
+        message: 'Request failed with status code 401',
+      })
+    ).rejects.toBe(refreshError);
+
+    expect(mockClearTokens).not.toHaveBeenCalled();
+    expect(mockRouterPush).not.toHaveBeenCalled();
   });
 });

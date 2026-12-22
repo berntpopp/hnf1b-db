@@ -268,13 +268,15 @@ describe('Auth Store', () => {
       expect(getAccessToken()).toBe('new_access_token');
     });
 
-    it('clears the in-memory session when refresh fails', async () => {
+    it('clears the in-memory session when the server rejects the refresh', async () => {
       const authStore = useAuthStore();
       authStore.accessToken = 'old_token';
       authStore.user = { username: 'test' };
       persistTokens({ accessToken: 'old_token' });
 
-      apiClient.post.mockRejectedValueOnce(new Error('Invalid refresh token'));
+      apiClient.post.mockRejectedValueOnce(
+        Object.assign(new Error('Invalid refresh token'), { response: { status: 401 } })
+      );
 
       await expect(authStore.refreshAccessToken()).rejects.toThrow('Invalid refresh token');
 

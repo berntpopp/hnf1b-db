@@ -8,7 +8,7 @@ from app.publications.fulltext.abstract_client import (
     fetch_abstracts,
     parse_efetch_xml,
 )
-from app.publications.fulltext.types import AbstractResult
+from app.publications.fulltext.types import AbstractResult, UpstreamFetchError
 
 FIX = Path(__file__).parent / "fixtures" / "publications"
 
@@ -206,16 +206,30 @@ async def test_fetch_abstracts_empty_input_skips_io():
 
 
 @pytest.mark.asyncio
-async def test_fetch_abstracts_skips_batch_on_http_error():
-    """A 429/5xx response must NOT be parsed as XML (which would silently mark
-    every PMID in the batch as having no abstract); the batch is skipped.
-    """
-    session = _FakeSession("Too Many Requests", status=429)
-    results = await fetch_abstracts(
-        ["30791938", "10484768"],
-        session=session,
-        base_url="https://example.test/efetch.fcgi",
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ("Too Many Requests", 429),
+        ("", 503),
+        ('{"error":"API rate limit exceeded"}', 200),
+        ("<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>30791938", 200),
+    ],
+)
+async def test_fetch_abstracts_raises_when_efetch_gives_no_answer(body, status):
+    """An error body, also a truncated one, must not mean "no abstract"."""
+    with pytest.raises(UpstreamFetchError):
+        await fetch_abstracts(
+            ["30791938", "10484768"],
+            session=_FakeSession(body, status=status),
+            base_url="https://example.test/efetch.fcgi",
+        )
+
+
+def test_book_chapter_is_parsed():
+    """GeneReviews chapters are cited too and have an element of their own."""
+    xml = (
+        "<PubmedArticleSet><PubmedBookArticle><BookDocument><PMID>5</PMID>"
+        "<Abstract><AbstractText>A chapter.</AbstractText></Abstract>"
+        "</BookDocument></PubmedBookArticle></PubmedArticleSet>"
     )
-    assert results == {}
-    # The request was still attempted (one batch), just not parsed.
-    assert len(session.calls) == 1
+    assert parse_efetch_xml(xml)["PMID:5"].text == "A chapter."

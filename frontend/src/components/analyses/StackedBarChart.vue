@@ -8,6 +8,10 @@
       :columns="exportColumns"
       :chart-name="chartName"
     />
+    <p v-if="ckdSummaryMissing" class="chart-note" role="status">
+      The combined count for chronic kidney disease could not be loaded. Its terms are shown
+      separately; one individual can appear in more than one of them.
+    </p>
     <div ref="chart" aria-hidden="true" />
     <details class="chart-data-table">
       <summary>View data as table</summary>
@@ -32,24 +36,16 @@ import { ref, computed } from 'vue';
 import * as d3 from 'd3';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { combineCkdFeatures, isCkdFeature } from '@/utils/aggregationConfig';
+import { em, renderLines, strong } from '@/utils/tooltip';
 
-/**
- * CKD stage HPO IDs to aggregate into a single "Chronic Kidney Disease" entry.
- * HP:0012622 - Chronic kidney disease (parent term)
- * HP:0012623 - Stage 1 chronic kidney disease
- * HP:0012624 - Stage 2 chronic kidney disease
- * HP:0012625 - Stage 3 chronic kidney disease
- * HP:0012626 - Stage 4 chronic kidney disease
- * HP:0003774 - Stage 5 chronic kidney disease (ESRD)
- */
-const CKD_HPO_IDS = [
-  'HP:0012622', // Chronic kidney disease
-  'HP:0012623', // Stage 1
-  'HP:0012624', // Stage 2
-  'HP:0012625', // Stage 3
-  'HP:0012626', // Stage 4
-  'HP:0003774', // Stage 5 (ESRD)
-];
+const toRow = (feature) => ({
+  feature: feature.label,
+  hpo_id: feature.details?.hpo_id ?? '',
+  present: feature.details?.present_count ?? 0,
+  absent: feature.details?.absent_count ?? 0,
+  not_reported: feature.details?.not_reported_count ?? 0,
+});
 
 export default {
   name: 'StackedBarChart',
@@ -76,6 +72,15 @@ export default {
       type: Array,
       default: () => [],
     },
+    /**
+     * Distinct individuals with any CKD term, from /aggregate/ckd-summary:
+     * { present, absent, not_reported, total }. Null if it could not be loaded;
+     * the chart then shows the CKD terms separately and says why.
+     */
+    ckdSummary: {
+      type: Object,
+      default: null,
+    },
     displayLimit: {
       type: Number,
       default: 20,
@@ -101,15 +106,13 @@ export default {
   },
   setup(props) {
     const svgEl = ref(null);
-    const exportRows = computed(() => {
-      const limited = (props.chartData || []).slice(0, props.displayLimit);
-      return limited.map((row) => ({
-        feature: row.label,
-        present: row.details?.present_count ?? 0,
-        absent: row.details?.absent_count ?? 0,
-        not_reported: row.details?.not_reported_count ?? 0,
-      }));
-    });
+    const shownFeatures = computed(() =>
+      combineCkdFeatures(props.chartData ?? [], props.ckdSummary).slice(0, props.displayLimit)
+    );
+    const exportRows = computed(() => shownFeatures.value.map(toRow));
+    const ckdSummaryMissing = computed(
+      () => !props.ckdSummary && shownFeatures.value.some(isCkdFeature)
+    );
     const exportColumns = [
       { key: 'feature', label: 'Feature' },
       { key: 'present', label: 'Present' },
@@ -127,7 +130,7 @@ export default {
       return `${props.chartName} across ${rows.length} entries. ${top.join('; ')}${tail}.`;
     });
     const a11y = useChartAccessibility({ chartName: props.chartName, summary });
-    return { svgEl, exportRows, exportColumns, ...a11y };
+    return { svgEl, exportRows, exportColumns, ckdSummaryMissing, ...a11y };
   },
   watch: {
     chartData: {
@@ -135,6 +138,9 @@ export default {
         this.renderChart();
       },
       deep: true,
+    },
+    ckdSummary() {
+      this.renderChart();
     },
     displayLimit() {
       this.renderChart();
@@ -155,76 +161,6 @@ export default {
     window.removeEventListener('resize', this.renderChart);
   },
   methods: {
-    /**
-     * Aggregate CKD stages into a single entry.
-     * - Present: any CKD stage reported as present
-     * - Absent: CKD explicitly reported as absent (and no stage present)
-     * - Not Reported: no CKD data at all
-     */
-    aggregateCKDStages(data) {
-      const ckdEntries = [];
-      const nonCkdEntries = [];
-
-      // Separate CKD and non-CKD entries
-      data.forEach((d) => {
-        if (CKD_HPO_IDS.includes(d.details?.hpo_id)) {
-          ckdEntries.push(d);
-        } else {
-          nonCkdEntries.push(d);
-        }
-      });
-
-      // If no CKD entries, return original data
-      if (ckdEntries.length === 0) {
-        return data;
-      }
-
-      // Calculate total phenopackets from one of the entries
-      // (present + absent + not_reported should equal total)
-      const sampleEntry = ckdEntries[0];
-      const totalPhenopackets =
-        (sampleEntry.details?.present_count || 0) +
-        (sampleEntry.details?.absent_count || 0) +
-        (sampleEntry.details?.not_reported_count || 0);
-
-      // Find unique phenopackets with any CKD stage present
-      // Since we don't have phenopacket-level data, we use max present count
-      // as a conservative estimate (accounts for patients with multiple stages)
-      const maxPresent = Math.max(...ckdEntries.map((d) => d.details?.present_count || 0));
-
-      // For absent: sum up all absent counts from CKD entries
-      // Note: There may be multiple entries with same HPO ID but different labels
-      // (e.g., "chronic kidney disease, not specified" vs "Chronic kidney disease")
-      const ckdAbsent = ckdEntries.reduce((sum, d) => sum + (d.details?.absent_count || 0), 0);
-
-      // Not reported: total minus those with any CKD data
-      const ckdNotReported = totalPhenopackets - maxPresent - ckdAbsent;
-
-      // Create aggregated CKD entry
-      const aggregatedCkd = {
-        label: 'Chronic Kidney Disease',
-        count: maxPresent,
-        percentage: totalPhenopackets > 0 ? (maxPresent / totalPhenopackets) * 100 : 0,
-        details: {
-          hpo_id: 'HP:0012622 (aggregated)',
-          present_count: maxPresent,
-          absent_count: ckdAbsent,
-          not_reported_count: Math.max(0, ckdNotReported),
-        },
-      };
-
-      // Insert aggregated CKD entry in sorted position based on present count
-      const result = [...nonCkdEntries];
-      const insertIndex = result.findIndex((d) => (d.details?.present_count || 0) < maxPresent);
-      if (insertIndex === -1) {
-        result.push(aggregatedCkd);
-      } else {
-        result.splice(insertIndex, 0, aggregatedCkd);
-      }
-
-      return result;
-    },
-
     renderChart() {
       // Remove any existing chart content.
       d3.select(this.$refs.chart).selectAll('*').remove();
@@ -263,25 +199,13 @@ export default {
       this.svgEl = svgRoot.node();
       const svg = svgRoot.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
 
-      // Aggregate CKD stages into a single entry
-      const aggregatedData = this.aggregateCKDStages(this.chartData);
-
-      // Transform the API data into horizontal bar chart format (flip x/y)
-      // Take only the top N features
-      const limitedData = aggregatedData.slice(0, this.displayLimit);
-
-      const data = limitedData.map((d) => ({
-        group: d.label,
-        hpo_id: d.details?.hpo_id || '',
-        present: d.details?.present_count || 0,
-        absent: d.details?.absent_count || 0,
-        not_reported: d.details?.not_reported_count || 0,
-      }));
+      // Same rows as the data table and the export.
+      const data = this.exportRows;
 
       // Define subgroups and groups.
       const subgroups = ['present', 'absent', 'not_reported'];
       const subgroupLabels = { present: 'Present', absent: 'Absent', not_reported: 'Not Reported' };
-      const groups = data.map((d) => d.group);
+      const groups = data.map((d) => d.feature);
 
       // HORIZONTAL BAR CHART: Y axis for phenotypes, X axis for counts
       const y = d3.scaleBand().domain(groups).range([0, svgHeight]).padding(0.2);
@@ -343,7 +267,7 @@ export default {
         .selectAll('rect')
         .data((d) => d)
         .join('rect')
-        .attr('y', (d) => y(d.data.group))
+        .attr('y', (d) => y(d.data.feature))
         .attr('x', (d) => x(d[0]))
         .attr('width', (d) => x(d[1]) - x(d[0]))
         .attr('height', y.bandwidth())
@@ -359,15 +283,20 @@ export default {
           const absent = d.data.absent;
           const totalReported = present + absent;
           const penetrance =
-            totalReported > 0 ? ((present / totalReported) * 100).toFixed(1) : 'N/A';
+            totalReported > 0
+              ? [
+                  strong(`${((present / totalReported) * 100).toFixed(1)}%`),
+                  ` (${present}/${totalReported} reported)`,
+                ]
+              : ['not assessed'];
 
-          tooltip
-            .html(
-              `<strong>${d.data.group}</strong><br/>${subgroupLabel}: <strong>${subgroupValue}</strong><br/>Penetrance: <strong>${penetrance}%</strong> (${present}/${totalReported} reported)<br/><em>${d.data.hpo_id}</em>`
-            )
-            .transition()
-            .duration(200)
-            .style('opacity', 1);
+          renderLines(tooltip.node(), [
+            [strong(d.data.feature)],
+            [`${subgroupLabel}: `, strong(subgroupValue)],
+            ['Penetrance: ', ...penetrance],
+            [em(d.data.hpo_id)],
+          ]);
+          tooltip.transition().duration(200).style('opacity', 1);
           d3.select(this).style('stroke', 'currentColor').style('stroke-width', 2);
         })
         .on('mousemove', (event) => {
@@ -446,7 +375,13 @@ export default {
 .tooltip {
   pointer-events: none;
   font-size: 14px;
-  color: #333;
+}
+
+.chart-note {
+  margin: 0 0 8px;
+  padding-right: 48px; /* clear of the export button */
+  font-size: 14px;
+  color: rgba(var(--v-theme-on-surface), 0.8);
 }
 
 .chart-data-table {

@@ -176,28 +176,6 @@ class TestProgressUpdates:
         result = await store.update_counts("missing", processed=1)
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_increment_processed_advances_progress(self, store: SyncTaskStore):
-        """Each ``increment_processed`` bumps the counter and progress."""
-        state = await store.create(TaskKind.PUBLICATION, total=2)
-        await store.increment_processed(state.task_id)
-        first = await store.get(state.task_id)
-        assert first.processed == 1
-        assert first.progress == pytest.approx(50.0)
-        await store.increment_processed(state.task_id)
-        second = await store.get(state.task_id)
-        assert second.processed == 2
-        assert second.progress == pytest.approx(100.0)
-
-    @pytest.mark.asyncio
-    async def test_increment_errors_accumulates(self, store: SyncTaskStore):
-        """``increment_errors`` accepts an explicit batch count."""
-        state = await store.create(TaskKind.VARIANT, total=10)
-        await store.increment_errors(state.task_id, count=3)
-        await store.increment_errors(state.task_id, count=2)
-        updated = await store.get(state.task_id)
-        assert updated.errors == 5
-
 
 class TestTerminalStates:
     """Cover ``complete`` and ``fail``."""

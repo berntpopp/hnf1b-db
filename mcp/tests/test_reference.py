@@ -56,22 +56,22 @@ _EXONS = [
         "id": "213003b6-2b0c-4d1d-b123-354f18afa16b",
         "exon_number": 1,
         "chromosome": "17",
-        "start": 36098063,
-        "end": 36098372,
+        "start": 37744541,
+        "end": 37745059,
     },
     {
         "id": "833ce028-0309-4086-a53d-950cdcba5289",
         "exon_number": 2,
         "chromosome": "17",
-        "start": 36099035,
-        "end": 36099371,
+        "start": 37739440,
+        "end": 37739639,
     },
 ]
 
 _TX_CANONICAL = {
     "id": "799a1ceb-38a3-4f81-a158-1c086e7ee07a",
     "transcript_id": "ENST00000372566",
-    "protein_id": "NP_000449.3",
+    "protein_id": "NP_000449.1",
     "is_canonical": True,
     "exon_count": 2,
     "source": "RefSeq",

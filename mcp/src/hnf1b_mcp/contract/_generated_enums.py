@@ -40,8 +40,12 @@ MolecularConsequence = Literal[
     "Splice Acceptor",
     "In-frame Deletion",
     "In-frame Insertion",
+    "Start Lost",
+    "Stop Lost",
     "Synonymous",
     "Intronic Variant",
+    "5' UTR Variant",
+    "3' UTR Variant",
     "Coding Sequence Variant",
 ]
 MOLECULAR_CONSEQUENCE_VALUES: tuple[str, ...] = (
@@ -52,8 +56,12 @@ MOLECULAR_CONSEQUENCE_VALUES: tuple[str, ...] = (
     "Splice Acceptor",
     "In-frame Deletion",
     "In-frame Insertion",
+    "Start Lost",
+    "Stop Lost",
     "Synonymous",
     "Intronic Variant",
+    "5' UTR Variant",
+    "3' UTR Variant",
     "Coding Sequence Variant",
 )
 
@@ -128,9 +136,6 @@ COMPARISON_VALUES: tuple[str, ...] = (
     "cnv_deletion_vs_duplication",
 )
 
-DiabetesType = Literal["Type 1", "Type 2", "MODY"]
-DIABETES_TYPE_VALUES: tuple[str, ...] = ("Type 1", "Type 2", "MODY")
-
 FilterEligibility = Literal["reviewable_by_me", "all"]
 FILTER_ELIGIBILITY_VALUES: tuple[str, ...] = ("reviewable_by_me", "all")
 
@@ -147,9 +152,6 @@ FILTER_STATE_VALUES: tuple[str, ...] = (
 
 ReportingMode = Literal["all_cases", "reported_only"]
 REPORTING_MODE_VALUES: tuple[str, ...] = ("all_cases", "reported_only")
-
-SexFilter = Literal["FEMALE", "MALE"]
-SEX_FILTER_VALUES: tuple[str, ...] = ("FEMALE", "MALE")
 
 SortBy = Literal["p_value", "effect_size", "prevalence_diff"]
 SORT_BY_VALUES: tuple[str, ...] = ("p_value", "effect_size", "prevalence_diff")

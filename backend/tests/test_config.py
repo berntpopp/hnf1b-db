@@ -176,7 +176,7 @@ class TestRedisFallbackConfiguration:
             lambda: build_yaml_config(email_backend="smtp"),
         ):
             settings = Settings(
-                JWT_SECRET="test-secret",
+                JWT_SECRET="0123456789abcdef" * 4,
                 ADMIN_PASSWORD="test-admin-password",
                 environment="production",
                 AUTH_COOKIE_SECURE=True,
@@ -196,7 +196,7 @@ class TestRedisFallbackConfiguration:
         ):
             with pytest.raises(ValidationError, match="ALLOW_REDIS_FALLBACK"):
                 Settings(
-                    JWT_SECRET="test-secret",
+                    JWT_SECRET="0123456789abcdef" * 4,
                     ADMIN_PASSWORD="test-admin-password",
                     environment="production",
                     AUTH_COOKIE_SECURE=True,
@@ -207,3 +207,72 @@ class TestRedisFallbackConfiguration:
                     enable_dev_auth=False,
                     _env_file=None,
                 )
+
+
+def _production_settings(**overrides) -> Settings:
+    """Build otherwise valid production settings."""
+    values = {
+        "JWT_SECRET": "0123456789abcdef" * 4,
+        "ADMIN_PASSWORD": "a-strong-unique-password",
+        "environment": "production",
+        "AUTH_COOKIE_SECURE": True,
+        "SMTP_HOST": "smtp.example.test",
+        "SMTP_USERNAME": "smtp-user",
+        "SMTP_PASSWORD": "smtp-password",
+        "enable_dev_auth": False,
+        "_env_file": None,
+    }
+    with patch(
+        "app.core.config.load_yaml_config",
+        lambda: build_yaml_config(email_backend="smtp"),
+    ):
+        return Settings(**(values | overrides))
+
+
+class TestProductionSecrets:
+    """Values published in this repository must not protect a real site."""
+
+    @pytest.mark.parametrize("environment", ["staging", "production"])
+    @pytest.mark.parametrize(
+        ("overrides", "message"),
+        [
+            (
+                {"JWT_SECRET": "CHANGE_ME_GENERATE_WITH_OPENSSL_RAND_HEX_32"},
+                "placeholder",
+            ),
+            ({"JWT_SECRET": "change_me_" + "x" * 40}, "placeholder"),
+            ({"JWT_SECRET": "x" * 31}, "at least 32"),
+            ({"ADMIN_PASSWORD": "CHANGE_ME_IMMEDIATELY"}, "ADMIN_PASSWORD"),
+            ({"ADMIN_PASSWORD": "Admin"}, "ADMIN_PASSWORD"),
+        ],
+    )
+    def test_placeholder_is_refused(self, environment, overrides, message):
+        """The app does not start, and says why."""
+        with pytest.raises(ValidationError, match=message):
+            _production_settings(environment=environment, **overrides)
+
+    def test_strong_values_are_accepted(self):
+        """The guard does not get in the way of a correct setup."""
+        assert _production_settings().environment == "production"
+
+    def test_development_accepts_the_example_file(self):
+        """Copying the example must still work for local development."""
+        settings = _production_settings(
+            environment="development",
+            JWT_SECRET="CHANGE_ME_TO_SECURE_RANDOM_STRING",
+            ADMIN_PASSWORD="admin",
+        )
+        assert settings.environment == "development"
+
+    def test_rejected_secret_is_not_printed(self):
+        """The error ends up in container logs."""
+        with pytest.raises(ValidationError) as error:
+            _production_settings(JWT_SECRET="my-real-but-short-secret")
+        assert "my-real-but-short-secret" not in str(error.value)
+
+
+def test_blank_csrf_cookie_domain_is_unset():
+    """Compose passes unset variables as empty strings."""
+    assert _production_settings(CSRF_COOKIE_DOMAIN="").CSRF_COOKIE_DOMAIN is None
+    domain = _production_settings(CSRF_COOKIE_DOMAIN="hnf1b.org").CSRF_COOKIE_DOMAIN
+    assert domain == "hnf1b.org"

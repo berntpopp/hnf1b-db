@@ -98,7 +98,7 @@ class TestBuildWhereClauses:
             q="renal",
         )
         assert len(clauses) == 1
-        assert "pc.pmid ILIKE :search_query" in clauses[0]
+        assert "pc.pmid ILIKE :pmid_query" in clauses[0]
         assert "pm.title ILIKE :search_query" in clauses[0]
         assert "pm.journal ILIKE :search_query" in clauses[0]
         assert "pm.authors::text ILIKE :search_query" in clauses[0]
@@ -119,6 +119,7 @@ class TestBuildWhereClauses:
             "filter_year_gte",
             "filter_year_lte",
             "search_query",
+            "pmid_query",
         }
 
 

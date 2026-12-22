@@ -135,7 +135,6 @@
       <DistanceStatsCard
         v-if="!loading && !error"
         :active-variant-distance-info="activeVariantInStructure ? activeVariantDistanceInfo : null"
-        :protein-domains="proteinDomains"
         :color-by-domain="colorByDomain"
       />
 
@@ -203,39 +202,6 @@ import VariantPanel from '@/components/gene/protein-structure/VariantPanel.vue';
 import DistanceStatsCard from '@/components/gene/protein-structure/DistanceStatsCard.vue';
 import VariantPlotControls from '@/components/gene/VariantPlotControls.vue';
 
-// HNF1B protein domains (from UniProt P35680)
-// Note: PDB 2H8R only covers residues 90-308 (with gap 187-230)
-const PROTEIN_DOMAINS = [
-  {
-    name: 'Dimerization',
-    shortName: 'Dim',
-    start: 1,
-    end: 31,
-    color: 0xffb74d, // Orange - not visible in structure (before res 90)
-  },
-  {
-    name: 'POU-Specific',
-    shortName: 'POU-S',
-    start: 88,
-    end: 173,
-    color: 0xab47bc, // Purple - partially visible (90-173)
-  },
-  {
-    name: 'POU-Homeodomain',
-    shortName: 'POU-H',
-    start: 232,
-    end: 305,
-    color: 0x26a69a, // Teal - fully visible
-  },
-  {
-    name: 'Transactivation',
-    shortName: 'TAD',
-    start: 314,
-    end: 557,
-    color: 0x81c784, // Green - not visible in structure (after res 308)
-  },
-];
-
 export default {
   name: 'ProteinStructure3D',
   components: {
@@ -270,7 +236,6 @@ export default {
       showDistanceLine: false,
       colorByDomain: false,
       currentVariantDistanceInfo: null,
-      proteinDomains: PROTEIN_DOMAINS,
       // For showAllVariants mode
       selectedVariantId: null,
       hoveredVariantId: null,

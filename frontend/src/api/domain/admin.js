@@ -81,10 +81,3 @@ export const getGenesSyncStatus = (taskId = null) =>
   apiClient.get('/admin/sync/genes/status', {
     params: taskId ? { task_id: taskId } : {},
   });
-
-/**
- * Get reference data status.
- * Requires admin authentication.
- * @returns {Promise} Axios promise with reference data status
- */
-export const getReferenceDataStatus = () => apiClient.get('/admin/reference/status');

@@ -4,22 +4,17 @@ Handles creation, verification, consumption, and invalidation of
 single-use tokens for invite, password reset, and email verification.
 """
 
-import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import CursorResult, update
+from sqlalchemy import CursorResult, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.tokens import hash_token
 from app.models.credential_token import CredentialToken
 
 DEFAULT_EXPIRY = timedelta(hours=24)
-
-
-def _hash_token(raw_token: str) -> str:
-    """Compute SHA-256 hex hash of a raw token."""
-    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 class CredentialTokenService:
@@ -45,7 +40,7 @@ class CredentialTokenService:
             db_token has the SHA-256 hash.
         """
         raw_token = secrets.token_urlsafe(32)
-        token_hash = _hash_token(raw_token)
+        token_hash = hash_token(raw_token)
         now = datetime.now(timezone.utc)
 
         db_token = CredentialToken(
@@ -73,7 +68,7 @@ class CredentialTokenService:
 
         Returns the consumed token row, or None if invalid/expired/used.
         """
-        token_hash = _hash_token(raw_token)
+        token_hash = hash_token(raw_token)
         now = datetime.now(timezone.utc)
 
         result = await self.db.execute(
@@ -107,7 +102,7 @@ class CredentialTokenService:
         result: CursorResult = await self.db.execute(  # type: ignore[assignment]
             update(CredentialToken)
             .where(
-                CredentialToken.email == email,
+                func.lower(CredentialToken.email) == email.lower(),
                 CredentialToken.purpose == purpose,
                 CredentialToken.used_at.is_(None),
             )

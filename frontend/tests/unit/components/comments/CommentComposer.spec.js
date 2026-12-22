@@ -174,4 +174,14 @@ describe('CommentComposer', () => {
     expect(counter.exists()).toBe(true);
     expect(counter.text()).toMatch(/\d+\s*\/\s*10000/);
   });
+
+  it('cannot be submitted again after the parent cleared it', async () => {
+    const wrapper = mountComposer({ editingComment: { id: 1, body_markdown: 'Stored text' } });
+    const submit = () => wrapper.findAll('button').find((b) => b.text() === 'Save');
+    expect(submit().attributes('disabled')).toBeUndefined();
+    wrapper.vm.clear();
+    await wrapper.vm.$nextTick();
+    expect(submit().attributes('disabled')).toBeDefined();
+    expect(wrapper.text()).toContain('0 / 10000');
+  });
 });

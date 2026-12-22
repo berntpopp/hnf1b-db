@@ -32,6 +32,20 @@ VALID_MODES = ("full", "brief", "ids_only")
 #: Reranking strategies.
 VALID_RERANK = ("rrf", "lexical", "off")
 
+#: Papers that a public record cites. Any other paper is known only through an
+#: unpublished or withdrawn record, so its passages would reveal that record.
+_CITED_BY_PUBLISHED_RECORD = """ AND f.pmid IN (
+    SELECT cited #>> '{}'
+    FROM phenopackets p
+    JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
+    CROSS JOIN LATERAL jsonb_path_query(
+        r.content_jsonb, '$.metaData.externalReferences[*].id'
+    ) AS cited
+    WHERE p.deleted_at IS NULL
+      AND p.state = 'published'
+      AND p.head_published_revision_id IS NOT NULL
+)"""
+
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]+")
 #: Approximate characters per token, used to size ``ts_headline`` snippets.
 _CHARS_PER_WORD = 6
@@ -65,6 +79,7 @@ async def _lexical_candidates(
     *,
     pmids: Optional[Sequence[str]],
     sections: Optional[Sequence[str]],
+    include_uncited: bool,
     limit: int,
 ) -> list[Any]:
     """Run the three-tsquery lexical candidate query, ranked best-first."""
@@ -86,7 +101,9 @@ async def _lexical_candidates(
         params["qor"] = or_text
     where.append(")")
 
-    filter_sql, params = _apply_filters(params, pmids, sections)
+    filter_sql, params = _apply_filters(
+        params, pmids, sections, include_uncited=include_uncited
+    )
 
     # Lexical relevance floor (recall fix): the OR-recall ``to_tsquery`` leg
     # matches any passage sharing one English token with the query, so without a
@@ -118,6 +135,7 @@ async def _dense_candidates(
     model_name: str,
     pmids: Optional[Sequence[str]],
     sections: Optional[Sequence[str]],
+    include_uncited: bool,
     limit: int,
 ) -> list[Any]:
     """Return rows (passage_id, section) ordered by cosine distance (best-first).
@@ -126,12 +144,20 @@ async def _dense_candidates(
     dense-only passages too (those not present in the lexical leg), before the
     full passage rows are materialized.
     """
+    # An HNSW scan returns at most ``ef_search`` rows (default 40), whatever the
+    # LIMIT is. The setting ends with this transaction.
+    await db.execute(
+        text("SELECT set_config('hnsw.ef_search', :ef_search, true)"),
+        {"ef_search": str(min(1000, max(40, limit)))},
+    )
     params: dict[str, Any] = {
         "model": model_name,
         "qvec": to_vector_literal(qvec),
         "dense_limit": limit,
     }
-    filter_sql, params = _apply_filters(params, pmids, sections)
+    filter_sql, params = _apply_filters(
+        params, pmids, sections, include_uncited=include_uncited
+    )
     sql = (
         "SELECT e.passage_id, f.section "
         "FROM publication_fulltext_embeddings e "
@@ -150,9 +176,11 @@ def _apply_filters(
     params: dict[str, Any],
     pmids: Optional[Sequence[str]],
     sections: Optional[Sequence[str]],
+    *,
+    include_uncited: bool,
 ) -> tuple[str, dict[str, Any]]:
-    """Append pmid/section filter SQL + params (expanding IN bindparams)."""
-    sql = ""
+    """Return the visibility and pmid/section filter SQL, and its params."""
+    sql = "" if include_uncited else _CITED_BY_PUBLISHED_RECORD
     if pmids:
         sql += " AND f.pmid IN :pmids"
         params["pmids"] = [f"PMID:{p.replace('PMID:', '')}" for p in pmids]
@@ -250,6 +278,7 @@ async def search_passages(
     *,
     pmids: Optional[Sequence[str]] = None,
     sections: Optional[Sequence[str]] = None,
+    include_uncited: bool = False,
     rerank: str = "rrf",
     mode: str = "full",
     limit: int = 10,
@@ -269,6 +298,8 @@ async def search_passages(
         query: Free-text search query.
         pmids: Optional PMID filter (prefixed or bare); ``None`` = all.
         sections: Optional canonical-section filter; ``None`` = all.
+        include_uncited: Also search papers that no published record cites. For
+            curators only: such a paper points to an unpublished record.
         rerank: ``rrf`` (fuse lexical + dense when available), ``lexical``
             (lexical-only with section boosts), or ``off`` (raw ts_rank order).
         mode: ``full`` (passage text, budgeted by ``max_chars``), ``brief``
@@ -315,11 +346,23 @@ async def search_passages(
     notes: list[str] = []
 
     lexical_rows = await _lexical_candidates(
-        db, query, pmids=pmids, sections=sections, limit=lex_limit
+        db,
+        query,
+        pmids=pmids,
+        sections=sections,
+        include_uncited=include_uncited,
+        limit=lex_limit,
     )
     lexical_ids = [r.passage_id for r in lexical_rows]
     rows_by_id: dict[str, Any] = {r.passage_id: r for r in lexical_rows}
     lexical_rank = {pid: i + 1 for i, pid in enumerate(lexical_ids)}
+    # Equal lexical scores share the best rank for fusion; the row order among
+    # them is only by PMID and must not beat a section boost.
+    first_rank_of_score: dict[float, int] = {}
+    fusion_rank = {
+        r.passage_id: first_rank_of_score.setdefault(r.lex_score, i)
+        for i, r in enumerate(lexical_rows, start=1)
+    }
 
     # --- dense leg (optional) ---
     dense_ids: list[str] = []
@@ -367,6 +410,7 @@ async def search_passages(
             model_name=model_name,
             pmids=pmids,
             sections=sections,
+            include_uncited=include_uncited,
             limit=dense_limit,
         )
         dense_ids = [r.passage_id for r in dense_rows]
@@ -385,6 +429,7 @@ async def search_passages(
             k=rrf_k,
             section_by_id=section_by_id or None,
             section_boosts=section_boosts or None,
+            lexical_ranks=fusion_rank,
         )
         ordered_ids = [pid for pid, _ in fused]
         scores = dict(fused)

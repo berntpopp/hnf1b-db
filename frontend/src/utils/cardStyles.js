@@ -73,18 +73,17 @@ export const INTERPRETATION_STATUS_LABELS = {
   CAUSATIVE: 'Causative',
   CONTRIBUTORY: 'Contributory',
   CANDIDATE: 'Candidate',
+  NOT_PROVIDED: 'Not provided',
 };
 
-/**
- * Subject field colors for consistent styling.
- */
-export const SUBJECT_FIELD_COLORS = {
-  subjectId: 'teal-lighten-4',
-  alternateId: 'blue-lighten-4',
-  reportId: 'grey-lighten-2',
-  age: 'amber-lighten-4',
-  karyotype: 'purple-lighten-4',
-};
+/** The ACMG classes; anything else stored in their place is not a classification. */
+const ACMG_CLASSES = [
+  'PATHOGENIC',
+  'LIKELY_PATHOGENIC',
+  'UNCERTAIN_SIGNIFICANCE',
+  'LIKELY_BENIGN',
+  'BENIGN',
+];
 
 /**
  * Sex-specific colors (imported from sex.js for reference).
@@ -114,39 +113,6 @@ export const PHENOTYPE_STYLES = {
     moderate: 'warning',
     mild: 'success',
     unknown: 'grey',
-  },
-};
-
-/**
- * Onset category icons.
- */
-export const ONSET_ICONS = {
-  prenatal: 'mdi-baby-carriage',
-  congenital: 'mdi-baby',
-  postnatal: 'mdi-calendar',
-};
-
-/**
- * Shared spacing tokens for card layouts.
- */
-export const CARD_SPACING = {
-  cardPadding: 'pa-3',
-  titlePadding: 'py-2',
-  chipGap: '6px',
-  gridGap: '12px 16px',
-};
-
-/**
- * Grid layout configurations for card content.
- */
-export const GRID_LAYOUTS = {
-  subjectGrid: {
-    templateColumns: 'repeat(auto-fill, minmax(140px, 1fr))',
-    gap: '12px 16px',
-  },
-  detailGrid: {
-    templateColumns: 'repeat(auto-fill, minmax(160px, 1fr))',
-    gap: '12px 16px',
   },
 };
 
@@ -223,56 +189,6 @@ export const CHIP_SIZES = {
 };
 
 /**
- * CSS class generators for consistent typography styling.
- * Use these to generate inline styles or CSS classes.
- */
-export const getTypographyStyles = {
-  /**
-   * Label styling (uppercase, small, muted)
-   */
-  label: () => ({
-    fontSize: TYPOGRAPHY.sizes.sm,
-    fontWeight: TYPOGRAPHY.weights.medium,
-    textTransform: 'uppercase',
-    letterSpacing: '0.5px',
-    color: COLORS.text.secondary,
-  }),
-  /**
-   * Value styling (primary emphasis)
-   */
-  value: () => ({
-    fontSize: TYPOGRAPHY.sizes.md,
-    fontWeight: TYPOGRAPHY.weights.medium,
-    color: COLORS.text.primary,
-  }),
-  /**
-   * Monospace code styling
-   */
-  code: (variant = 'default') => ({
-    fontFamily: TYPOGRAPHY.fontFamilyMono,
-    fontSize: TYPOGRAPHY.sizes.sm,
-    padding: '2px 6px',
-    borderRadius: '4px',
-    backgroundColor: COLORS.codeBg[variant] || COLORS.codeBg.default,
-  }),
-  /**
-   * Gene symbol styling
-   */
-  geneSymbol: () => ({
-    fontSize: TYPOGRAPHY.sizes.md,
-    fontWeight: TYPOGRAPHY.weights.semibold,
-    color: 'var(--v-theme-deep-purple)',
-  }),
-  /**
-   * Secondary/detail text
-   */
-  secondary: () => ({
-    fontSize: TYPOGRAPHY.sizes.sm,
-    color: COLORS.text.secondary,
-  }),
-};
-
-/**
  * Get color for interpretation status.
  *
  * @param {string} status - Interpretation status key
@@ -290,6 +206,23 @@ export function getInterpretationStatusColor(status) {
  */
 export function getInterpretationStatusLabel(status) {
   return INTERPRETATION_STATUS_LABELS[status] || status;
+}
+
+/**
+ * ACMG class of a genomicInterpretation, or 'NOT_PROVIDED'.
+ *
+ * Same precedence as the backend's pathogenicity_sql(): records built from
+ * report observations state the class in acmgPathogenicityClassification and
+ * use interpretationStatus for the contribution (CAUSATIVE, ...), older records
+ * keep the class in interpretationStatus.
+ *
+ * @param {object|null|undefined} genomicInterpretation - GA4GH genomicInterpretation
+ * @returns {string} One of the five ACMG classes or 'NOT_PROVIDED'
+ */
+export function getAcmgClass(genomicInterpretation) {
+  const stated = genomicInterpretation?.variantInterpretation?.acmgPathogenicityClassification;
+  const legacy = genomicInterpretation?.interpretationStatus;
+  return [stated, legacy].find((value) => ACMG_CLASSES.includes(value)) ?? 'NOT_PROVIDED';
 }
 
 /**

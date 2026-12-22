@@ -199,18 +199,43 @@ class VrsTextVariation(CurationModel):
     text: VrsText
 
 
+class GeneDescriptor(CurationModel):
+    """GA4GH gene reference attached to a variation descriptor."""
+
+    value_id: str
+    symbol: str
+
+
+class VariationExpression(CurationModel):
+    """One syntax-tagged rendering of the described variation."""
+
+    syntax: Literal["hgvs.c", "hgvs.g", "hgvs.p", "vcf", "spdi", "ga4gh", "iscn"]
+    value: str = Field(min_length=1)
+
+
 class VrsDescriptor(CurationModel):
-    """A stable VRS descriptor whose GA4GH identifier names its exact variation."""
+    """A stable GA4GH descriptor whose identifier names its exact variation.
+
+    Alleles with literal sequence carry a computed ``ga4gh:VA`` digest.
+    Symbolic copy-number events and variants known only by coding notation have
+    no such digest and use the corpus-wide ``var:HNF1B:<notation>`` form.
+    """
 
     id: str
+    label: str | None = None
+    description: str | None = None
+    gene_context: GeneDescriptor | None = None
+    expressions: tuple[VariationExpression, ...] = ()
+    structural_type: OntologyTerm | None = None
+    molecule_context: Literal["genomic", "transcript", "protein"] | None = None
     variation: VrsTextVariation
 
     @field_validator("id")
     @classmethod
     def validate_vrs_id(cls, value: str) -> str:
-        """Require canonical GA4GH VRS allele identity syntax."""
-        if not re.fullmatch(r"ga4gh:VA\.[A-Za-z0-9_-]+", value):
-            raise ValueError("VRS descriptor id must be a ga4gh:VA identifier")
+        """Require a computed VRS allele id or a local HNF1B notation id."""
+        if not re.fullmatch(r"ga4gh:VA\.[A-Za-z0-9_-]+|var:HNF1B:\S+", value):
+            raise ValueError("descriptor id must be a ga4gh:VA or var:HNF1B identifier")
         return value
 
 

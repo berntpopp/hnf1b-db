@@ -78,6 +78,67 @@ def _conflict(
     )
 
 
+def _merged_descriptor(descriptors: list[Any]) -> dict[str, Any]:
+    """Merge reports of one variant; only the variation itself must be identical.
+
+    Reports of the same allele legitimately differ in their label, wording and
+    the notations they quote. Descriptive fields come from the first report
+    that states them (callers pass reports in observation order, so input
+    permutations cannot change the result) and expressions are united.
+    """
+    merged: dict[str, Any] = {}
+    expressions: list[dict[str, Any]] = []
+    for descriptor in descriptors:
+        value = descriptor.model_dump(by_alias=True, mode="json", exclude_none=True)
+        for expression in value.pop("expressions", []):
+            if expression not in expressions:
+                expressions.append(expression)
+        if merged and merged["variation"] != value["variation"]:
+            raise ValueError("VRS descriptor id maps to non-identical variations")
+        for key, item in value.items():
+            merged.setdefault(key, item)
+    if expressions:
+        merged["expressions"] = expressions
+    return merged
+
+
+def _external_references(ordered: list[ReportObservation]) -> list[dict[str, str]]:
+    """Return cited identifiers with the publication type their reports agree on.
+
+    The type is carried in ``reference``, where the stored corpus and the
+    publication statistics keep it; disagreeing reports leave it unstated.
+    """
+    types_by_id: dict[str, set[str]] = {}
+    for observation in ordered:
+        publication = observation.publication
+        if publication is None:
+            continue
+        cited = [
+            f"{prefix}:{identifier}"
+            for prefix, identifier in (
+                ("PMID", publication.pmid),
+                ("DOI", publication.doi),
+            )
+            if identifier
+        ]
+        for identifier in cited:
+            stated = types_by_id.setdefault(identifier, set())
+            publication_type = publication.publication_type
+            if (
+                publication_type is not None
+                and publication_type.source_status.value == "stated"
+                and publication_type.value
+            ):
+                stated.add(publication_type.value)
+    return [
+        {
+            "id": identifier,
+            **({"reference": next(iter(types))} if len(types) == 1 else {}),
+        }
+        for identifier, types in sorted(types_by_id.items())
+    ]
+
+
 def _validate_resolutions(
     conflicts: tuple[ProjectionConflict, ...],
     resolutions: Iterable[ProjectionResolution],
@@ -314,19 +375,23 @@ def project_individual(
                 diseases_by_term.setdefault(
                     (disease.term.id, disease.term.label), disease
                 )
-    descriptors_by_id: dict[str, dict[str, Any]] = {}
     descriptor_observations: dict[str, list[ReportObservation]] = {}
     for observation in ordered:
         if observation.variant is None or observation.variant.normalized is None:
             continue
-        typed_descriptor = observation.variant.normalized
-        descriptor = typed_descriptor.model_dump(by_alias=True, mode="json")
-        descriptor_id = typed_descriptor.id
-        previous = descriptors_by_id.get(descriptor_id)
-        if previous is not None and previous != descriptor:
-            raise ValueError("VRS descriptor id maps to non-identical variations")
-        descriptors_by_id[descriptor_id] = descriptor
-        descriptor_observations.setdefault(descriptor_id, []).append(observation)
+        descriptor_observations.setdefault(
+            observation.variant.normalized.id, []
+        ).append(observation)
+    descriptors_by_id = {
+        descriptor_id: _merged_descriptor(
+            [
+                item.variant.normalized
+                for item in items
+                if item.variant is not None and item.variant.normalized is not None
+            ]
+        )
+        for descriptor_id, items in descriptor_observations.items()
+    }
 
     interpretations = []
     for descriptor_id in sorted(descriptors_by_id):
@@ -421,10 +486,14 @@ def project_individual(
             "CAUSATIVE",
         }:
             raise ValueError("contribution must be a GA4GH interpretation status")
-        acmg = resolved_values["acmg"]
-        variant_interpretation: dict[str, Any] = {"variationDescriptor": descriptor}
-        if acmg is not None:
-            variant_interpretation["acmgPathogenicityClassification"] = acmg
+        # Stating NOT_PROVIDED keeps readers that fall back to
+        # interpretationStatus from presenting a causal contribution as an
+        # ACMG pathogenicity class.
+        variant_interpretation: dict[str, Any] = {
+            "variationDescriptor": descriptor,
+            "acmgPathogenicityClassification": resolved_values["acmg"]
+            or "NOT_PROVIDED",
+        }
         interpretations.append(
             {
                 "id": f"interpretation-{descriptor_id}",
@@ -440,25 +509,6 @@ def project_individual(
                 },
             }
         )
-    references = sorted(
-        {
-            reference
-            for observation in ordered
-            if observation.publication
-            for reference in (
-                (
-                    [f"PMID:{observation.publication.pmid}"]
-                    if observation.publication.pmid
-                    else []
-                )
-                + (
-                    [f"DOI:{observation.publication.doi}"]
-                    if observation.publication.doi
-                    else []
-                )
-            )
-        }
-    )
     phenopacket: dict[str, Any] = {
         "id": f"phenopacket-{subject_id}",
         "subject": subject,
@@ -482,7 +532,7 @@ def project_individual(
             "createdBy": "HNF1B-DB deterministic projection",
             "resources": [],
             "phenopacketSchemaVersion": "2.0",
-            "externalReferences": [{"id": reference} for reference in references],
+            "externalReferences": _external_references(ordered),
         },
     }
     comparable_reported_ages = [

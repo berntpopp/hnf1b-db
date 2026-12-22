@@ -59,7 +59,9 @@ run_migrations() {
     fi
 }
 
-# Create admin user if not exists
+# Create the admin user if it does not exist. An existing account is never
+# changed; to recover a lost login run, inside the container:
+#   python scripts/create_admin_user.py --reset
 create_admin_user() {
     if [ -n "$ADMIN_USERNAME" ] && [ -n "$ADMIN_PASSWORD" ]; then
         log_info "Checking/creating admin user..."
@@ -77,21 +79,13 @@ run_data_import() {
         # Reference data is already ensured in main() on every start (idempotent),
         # so it is not repeated here.
 
-        # Note: GOOGLE_SHEETS_ID is optional - the migration script has a default value
-        # If set, it will override the default. If not set, the hardcoded default is used.
-        if [ -n "$GOOGLE_SHEETS_ID" ]; then
-            log_info "Using GOOGLE_SHEETS_ID from environment: ${GOOGLE_SHEETS_ID:0:10}..."
-        else
-            log_info "Using default Google Sheets ID (set GOOGLE_SHEETS_ID to override)"
-        fi
-
         log_info "Checking if database is empty..."
 
         # Check if phenopackets table has data
         local count=$(get_count phenopackets)
 
         if [ "$count" = "0" ]; then
-            # Step 2: Import phenopackets from Google Sheets
+            # Step 2: Import the pinned source snapshot (needs SOURCE_IMPORT_*)
             log_info "Database is empty, running initial data import..."
             if python -m migration.direct_sheets_to_phenopackets; then
                 log_info "Data import completed successfully!"

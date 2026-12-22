@@ -72,6 +72,9 @@
           Are you sure you want to delete user
           <strong>{{ deleteTarget?.username }}</strong
           >? This action cannot be undone.
+          <v-alert v-if="deleteError" type="error" variant="tonal" class="mt-3">
+            {{ deleteError }}
+          </v-alert>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
@@ -106,6 +109,7 @@ const editTarget = ref(null);
 const showDeleteConfirm = ref(false);
 const deleteTarget = ref(null);
 const deleting = ref(false);
+const deleteError = ref(null);
 
 const fetchUsers = async () => {
   try {
@@ -125,11 +129,13 @@ const openEdit = (user) => {
 
 const confirmDelete = (user) => {
   deleteTarget.value = user;
+  deleteError.value = null;
   showDeleteConfirm.value = true;
 };
 
 const handleDelete = async () => {
   deleting.value = true;
+  deleteError.value = null;
   try {
     await deleteUser(deleteTarget.value.id);
     window.logService.info('User deleted', { userId: deleteTarget.value.id });
@@ -138,7 +144,7 @@ const handleDelete = async () => {
     await fetchUsers();
   } catch (err) {
     window.logService.error('Failed to delete user', { error: err.message });
-    error.value = formatApiError(err, 'Failed to delete user');
+    deleteError.value = formatApiError(err, 'Failed to delete user');
   } finally {
     deleting.value = false;
   }

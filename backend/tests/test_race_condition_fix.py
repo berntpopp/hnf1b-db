@@ -110,28 +110,25 @@ class TestSequentialDuplicates:
         await db_session.commit()
 
     async def test_database_constraint_is_unique(self, db_session: AsyncSession):
-        """Verify that phenopacket_id has UNIQUE constraint in database."""
+        """Verify that the database itself keeps phenopacket_id unique."""
         from sqlalchemy import inspect
 
         # Get table metadata using run_sync properly
-        def get_constraints(sync_conn):
-            inspector = inspect(sync_conn)
-            return inspector.get_unique_constraints("phenopackets")
+        def get_indexes(sync_conn):
+            return inspect(sync_conn).get_indexes("phenopackets")
 
         # Await connection first, then call run_sync
         conn = await db_session.connection()
-        constraints = await conn.run_sync(get_constraints)
+        indexes = await conn.run_sync(get_indexes)
 
-        # Check for unique constraint on phenopacket_id
-        phenopacket_id_unique = False
-        for constraint in constraints:
-            if "phenopacket_id" in constraint.get("column_names", []):
-                phenopacket_id_unique = True
-                break
-
-        assert phenopacket_id_unique, (
-            "phenopacket_id must have UNIQUE constraint in database"
-        )
+        # A unique index enforces the same as a constraint, which would only
+        # add a second identical index. A partial one would not be enough.
+        assert any(
+            index["unique"]
+            and index["column_names"] == ["phenopacket_id"]
+            and not index.get("dialect_options", {}).get("postgresql_where")
+            for index in indexes
+        ), "phenopacket_id must be unique in the database"
 
 
 class TestConcurrentDuplicates:

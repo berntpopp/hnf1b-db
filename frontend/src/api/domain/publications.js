@@ -1,5 +1,5 @@
 // src/api/domain/publications.js — Publication endpoints
-import { apiClient } from '../transport';
+import { apiClient, SLOW_REQUEST_TIMEOUT_MS } from '../transport';
 
 /**
  * Get a list of publications with JSON:API pagination, filtering, and search.
@@ -40,14 +40,16 @@ export const getPublications = (params = {}) => apiClient.get('/publications/', 
  *   - data_source: "PubMed"
  *   - fetched_at: ISO timestamp
  */
-export const getPublicationMetadata = (pmid) => apiClient.get(`/publications/${pmid}/metadata`);
+export const getPublicationMetadata = (pmid) =>
+  apiClient.get(`/publications/${pmid}/metadata`, { timeout: SLOW_REQUEST_TIMEOUT_MS });
 
 /**
  * Curated medical specialty plus rule-based suggestions (curator-only).
  * @param {string} pmid - PubMed ID (with or without PMID: prefix)
  * @returns {Promise} { pmid, medical_specialty, vocabulary, suggestions: [{specialty, score, evidence}], suggestion_error }
  */
-export const getPublicationSpecialty = (pmid) => apiClient.get(`/publications/${pmid}/specialty`);
+export const getPublicationSpecialty = (pmid) =>
+  apiClient.get(`/publications/${pmid}/specialty`, { timeout: SLOW_REQUEST_TIMEOUT_MS });
 
 /**
  * Save the curated medical specialty (curator-only). Empty array clears it.

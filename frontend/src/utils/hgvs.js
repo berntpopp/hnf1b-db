@@ -2,7 +2,7 @@
  * HGVS (Human Genome Variation Society) notation utility functions.
  *
  * These functions extract components from HGVS-formatted variant strings.
- * HGVS format: NM_000458.4:c.544+1G>T or NP_000449.3:p.Arg177Ter
+ * HGVS format: NM_000458.4:c.544+1G>T or NP_000449.1:p.Arg177Ter
  *
  * @module utils/hgvs
  */
@@ -33,14 +33,14 @@ export function extractCNotation(transcript) {
  * @returns {string} The p. notation or '-' if not available
  *
  * @example
- * extractPNotation('NP_000449.3:p.Arg177Ter') // Returns: 'p.Arg177Ter'
+ * extractPNotation('NP_000449.1:p.Arg177Ter') // Returns: 'p.Arg177Ter'
  * extractPNotation('p.Arg177Ter') // Returns: 'p.Arg177Ter'
  * extractPNotation(null) // Returns: '-'
  */
 export function extractPNotation(protein) {
   if (!protein) return '-';
 
-  // Match everything after the colon (NP_000449.3:p.Arg177Ter → p.Arg177Ter)
+  // Match everything after the colon (NP_000449.1:p.Arg177Ter → p.Arg177Ter)
   const match = protein.match(/:(.+)$/);
   return match?.[1] ?? protein;
 }
@@ -64,13 +64,13 @@ export function extractTranscriptId(transcript) {
 }
 
 /**
- * Extract the protein ID (e.g., NP_000449.3) from a protein HGVS string.
+ * Extract the protein ID (e.g., NP_000449.1) from a protein HGVS string.
  *
  * @param {string|null|undefined} protein - Full HGVS protein notation
  * @returns {string|null} The protein ID or null if not found
  *
  * @example
- * extractProteinId('NP_000449.3:p.Arg177Ter') // Returns: 'NP_000449.3'
+ * extractProteinId('NP_000449.1:p.Arg177Ter') // Returns: 'NP_000449.1'
  * extractProteinId('p.Arg177Ter') // Returns: null
  */
 export function extractProteinId(protein) {

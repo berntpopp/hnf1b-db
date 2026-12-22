@@ -206,13 +206,10 @@ class TestByFeaturePublishedHeadPath:
 
         from app.database import get_db
 
-        total_result = MagicMock()
-        total_result.scalar.return_value = 864
-
         async def _override_get_db():
             session = AsyncMock()
             session.execute = AsyncMock(
-                side_effect=[total_result, _mock_db_execute_returning_mappings(mv_rows)]
+                return_value=_mock_db_execute_returning_mappings(mv_rows)
             )
             yield session
 

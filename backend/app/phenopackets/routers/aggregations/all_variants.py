@@ -32,19 +32,11 @@ from app.phenopackets.variant_vocab import (
 from app.utils.audit_logger import log_variant_search
 from app.utils.pagination import build_offset_response
 
+from .sql_fragments import DOMAIN_RANGES
 from .variant_query_builder import VariantQueryBuilder
 
 router = APIRouter()
 
-
-# HNF1B protein domain boundaries from UniProt P35680.
-# Keyed by ProteinDomain member values so the domain vocabulary is single-sourced.
-DOMAIN_BOUNDARIES = {
-    ProteinDomain.DIMERIZATION.value: (1, 31),
-    ProteinDomain.POU_SPECIFIC.value: (8, 173),
-    ProteinDomain.POU_HOMEODOMAIN.value: (232, 305),
-    ProteinDomain.TRANSACTIVATION.value: (314, 557),
-}
 
 # Map frontend field names to SQL column names for sorting
 SORT_FIELD_MAP = {
@@ -64,7 +56,12 @@ async def aggregate_all_variants(
     request: Request,
     response: Response,
     page_number: int = Query(
-        1, alias="page[number]", ge=1, description="Page number (1-indexed)"
+        1,
+        alias="page[number]",
+        ge=1,
+        # Keeps the SQL offset far below the bigint limit.
+        le=1_000_000,
+        description="Page number (1-indexed)",
     ),
     page_size: int = Query(
         100, alias="page[size]", ge=1, le=500, description="Page size"
@@ -103,11 +100,12 @@ async def aggregate_all_variants(
     - Transcript (c. notation): e.g., "c.1654-2A>T"
     - Protein (p. notation): e.g., "p.Arg177Ter"
     - Variant ID: e.g., "Var1", "ga4gh:VA.xxx"
-    - HG38 Coordinates: e.g., "chr17:36098063"
+    - HG38 Coordinates: e.g., "chr17:37739439"
 
     **Filters:**
     - variant_type: SNV, deletion, duplication, insertion, CNV
-    - classification: PATHOGENIC, LIKELY_PATHOGENIC, etc.
+    - classification: PATHOGENIC, LIKELY_PATHOGENIC, etc. When reports disagree the
+      most severe class counts and ``classification_conflict`` is true
     - gene: HNF1B
     - consequence: Frameshift, Nonsense, Missense, etc.
     - domain: POU-Specific Domain, POU Homeodomain, etc.
@@ -146,18 +144,8 @@ async def aggregate_all_variants(
         builder.with_classification(validated_classification)
     if validated_gene:
         builder.with_gene_filter(validated_gene)
-    # NOTE: ``consequence`` is intentionally NOT pushed into the SQL builder.
-    # The displayed ``molecular_consequence`` is derived at serialization time by
-    # ``compute_molecular_consequence`` (VEP-first, HGVS fallback). The builder's
-    # ``with_consequence`` keys (lof/missense/splicing/...) are a separate,
-    # lower-fidelity SQL heuristic whose categories do not match the display
-    # vocabulary (Missense/Frameshift/Splice Donor/...), so filtering there
-    # silently disagreed with the value shown to the user. Instead we post-filter
-    # the computed consequence below so every returned row matches the request and
-    # ``meta.page.totalRecords`` reflects the true filtered count.
-    if domain_value and domain_value in DOMAIN_BOUNDARIES:
-        start_pos, end_pos = DOMAIN_BOUNDARIES[domain_value]
-        builder.with_domain_filter(start_pos, end_pos)
+    if domain_value:
+        builder.with_domain_filter(*DOMAIN_RANGES[domain_value])
 
     # Build ORDER BY clause
     sort_field = "phenopacket_count"
@@ -175,25 +163,14 @@ async def aggregate_all_variants(
 
     offset = (page_number - 1) * page_size
 
-    # When a molecular-consequence filter is active we cannot paginate in SQL,
-    # because the consequence is computed in Python at serialization time. We
-    # therefore fetch the full ordered result set (the variant dataset is small,
-    # ~200 rows), compute the consequence per row, post-filter, then paginate the
-    # filtered list in Python so ``meta.page.totalRecords`` and the returned page
-    # both reflect the true filtered count. Without a consequence filter we keep
-    # the original SQL LIMIT/OFFSET fast path unchanged.
-    if validated_consequence:
-        query_sql, params = builder.build(
-            order_by=order_by,
-            limit=10000,
-            offset=0,
-        )
-    else:
-        query_sql, params = builder.build(
-            order_by=order_by,
-            limit=page_size,
-            offset=offset,
-        )
+    # The molecular consequence is computed in Python, so filtering by it needs every
+    # row (a few hundred variants). Filtering on the displayed value guarantees that
+    # each returned row matches and that totalRecords is the filtered count.
+    query_sql, params = builder.build(
+        order_by=order_by,
+        limit=None if validated_consequence else page_size,
+        offset=0 if validated_consequence else offset,
+    )
     result = await db.execute(text(query_sql), params)
     rows = list(result.fetchall())
 
@@ -207,6 +184,7 @@ async def aggregate_all_variants(
             "gene_id": row.gene_id,
             "structural_type": row.structural_type,
             "pathogenicity": row.pathogenicity,
+            "classification_conflict": row.classification_conflict,
             "phenopacket_count": row.phenopacket_count,
             "hg38": row.hg38,
             "transcript": row.transcript,
@@ -215,7 +193,7 @@ async def aggregate_all_variants(
                 transcript=row.transcript,
                 protein=row.protein,
                 variant_type=row.structural_type,
-                vep_extensions=row.vep_extensions if row.vep_extensions else None,
+                vep_extensions=row.vep_extensions,
             ),
         }
         for row in rows
@@ -233,14 +211,20 @@ async def aggregate_all_variants(
         # Paginate the filtered list in Python (SQL already applied ORDER BY).
         variants = all_variants[offset : offset + page_size]
     else:
-        # Total comes from the SQL window function (same for all rows).
-        total_count = rows[0].total_count if rows else 0
+        # The window total comes with the rows; a page past the end has none.
+        if rows:
+            total_count = rows[0].total_count
+        elif offset:
+            count_sql, count_params = builder.build_count()
+            total_count = (await db.execute(text(count_sql), count_params)).scalar_one()
+        else:
+            total_count = 0
         variants = all_variants
 
     # Audit logging (GDPR compliance)
     log_variant_search(
         client_ip=get_client_ip(request),
-        user_id=user.email if user else None,
+        user_id=str(user.id) if user else None,
         query=validated_query,
         variant_type=validated_variant_type,
         classification=validated_classification,

@@ -21,6 +21,8 @@ def structural_capabilities(
     actor: User,
     effective_state: str,
     owner_id: int | None,
+    *,
+    has_published_head: bool,
 ) -> list[ActionCapability]:
     """Adapt the pure transition guard projection to the public DTO."""
     if not actor.is_active or actor.role not in ("curator", "admin"):
@@ -29,6 +31,7 @@ def structural_capabilities(
         cast(State, effective_state),
         role=cast(Role, actor.role),
         is_owner=owner_id is not None and actor.id == owner_id,
+        has_published_head=has_published_head,
     )
     return [
         ActionCapability(

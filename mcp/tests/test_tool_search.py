@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 import respx
 from fastmcp import FastMCP
 
 from hnf1b_mcp.client.api_client import ApiClient
 from hnf1b_mcp.tools.search import register
+
+from .backend_shapes import global_search
 
 BASE = "http://api.test/api/v2"
 
@@ -60,7 +61,7 @@ async def test_registered_not_open_world():
 @respx.mock
 async def test_search_returns_hits():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
@@ -77,7 +78,7 @@ async def test_search_returns_hits():
 @respx.mock
 async def test_search_hit_fields():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
@@ -96,7 +97,7 @@ async def test_search_hit_fields():
 @respx.mock
 async def test_search_types_filter():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
@@ -110,9 +111,7 @@ async def test_search_types_filter():
 @pytest.mark.asyncio
 @respx.mock
 async def test_search_limit_forwarded():
-    route = respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json={"results": []})
-    )
+    route = respx.get(f"{BASE}/search/global").mock(side_effect=global_search([]))
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
     register(mcp, c)
@@ -126,9 +125,7 @@ async def test_search_limit_forwarded():
 @pytest.mark.asyncio
 @respx.mock
 async def test_search_empty_results():
-    respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json={"results": []})
-    )
+    respx.get(f"{BASE}/search/global").mock(side_effect=global_search([]))
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
     register(mcp, c)
@@ -168,9 +165,7 @@ async def test_search_invalid_type_returns_error_envelope():
 @pytest.mark.asyncio
 @respx.mock
 async def test_search_query_echoed_in_result():
-    respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json={"results": []})
-    )
+    respx.get(f"{BASE}/search/global").mock(side_effect=global_search([]))
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
     register(mcp, c)
@@ -186,7 +181,7 @@ async def test_search_query_echoed_in_result():
 async def test_search_score_survives_response_mode(mode):
     """The relevance score forwards through the tool in every response mode."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
@@ -203,9 +198,7 @@ async def test_search_score_survives_response_mode(mode):
 @pytest.mark.asyncio
 @respx.mock
 async def test_search_guidance_present():
-    respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json={"results": []})
-    )
+    respx.get(f"{BASE}/search/global").mock(side_effect=global_search([]))
     c = ApiClient(base_url=BASE)
     mcp: FastMCP = FastMCP("test")  # type: ignore[type-arg]
     register(mcp, c)

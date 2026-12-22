@@ -4,12 +4,18 @@
 
 import axios from 'axios';
 import { clearTokens, getAccessToken, getCsrfToken } from './session';
+import { isSessionRejected } from './refreshErrors';
 import { formatApiError } from '@/utils/apiError';
+
+const DEFAULT_TIMEOUT_MS = 10000;
+// The backend allows a write (save, batch import, VEP annotation) up to 60 s.
+// Giving up earlier would report a failure for a write that then completes.
+export const SLOW_REQUEST_TIMEOUT_MS = 65000;
 
 export const apiClient = axios.create({
   // Use Vite proxy in development (avoids CORS), direct URL in production
   baseURL: import.meta.env.VITE_API_URL || '/api/v2',
-  timeout: 10000,
+  timeout: DEFAULT_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -53,10 +59,17 @@ apiClient.interceptors.request.use(
       config.headers['X-CSRF-Token'] = csrfToken;
     }
 
+    // Requests that set their own timeout keep it.
+    const isAuthRequest = config.url?.includes('/auth/');
+    if (isUnsafeMethod && !isAuthRequest && config.timeout === DEFAULT_TIMEOUT_MS) {
+      config.timeout = SLOW_REQUEST_TIMEOUT_MS;
+    }
+
     if (
       config.url?.includes('/auth/login') ||
       config.url?.includes('/auth/refresh') ||
-      config.url?.includes('/auth/logout')
+      config.url?.includes('/auth/logout') ||
+      config.url?.includes('/auth/change-password')
     ) {
       config.withCredentials = true;
     }
@@ -136,11 +149,14 @@ apiClient.interceptors.response.use(
 
     // If 401 and not already retrying, attempt token refresh
     if (error.response?.status === 401 && !originalRequest._retry) {
-      // Skip refresh for auth endpoints to prevent infinite loops
+      // Skip refresh for auth endpoints to prevent infinite loops. On
+      // change-password a 401 means a wrong current password; a retry would
+      // count as a second attempt against its limit.
       if (
         originalRequest.url?.includes('/auth/login') ||
         originalRequest.url?.includes('/auth/refresh') ||
-        originalRequest.url?.includes('/auth/logout')
+        originalRequest.url?.includes('/auth/logout') ||
+        originalRequest.url?.includes('/auth/change-password')
       ) {
         return Promise.reject(error);
       }
@@ -180,9 +196,12 @@ apiClient.interceptors.response.use(
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return apiClient(originalRequest);
       } catch (refreshError) {
-        // Refresh failed - clear queue and redirect to login
+        // Refresh failed - reject the queued requests
         processQueue(refreshError, null);
         isRefreshing = false;
+
+        // A timeout or 5xx does not end the session: keep it and let the caller retry.
+        if (!isSessionRejected(refreshError)) return Promise.reject(refreshError);
 
         // Clear auth state and preserve return intent only for active sessions.
         window.logService.warn('Token refresh failed, redirecting to login');

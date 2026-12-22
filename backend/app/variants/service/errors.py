@@ -1,9 +1,6 @@
-"""VEP-related exception classes for the variants service.
+"""Exceptions of the Ensembl REST clients."""
 
-Extracted from the monolithic ``variants/service.py`` during Wave 4.
-Re-exported by the package ``__init__`` so existing imports keep
-working unchanged.
-"""
+from typing import Optional
 
 
 class VEPError(Exception):
@@ -12,6 +9,11 @@ class VEPError(Exception):
 
 class VEPRateLimitError(VEPError):
     """Rate limit exceeded (429)."""
+
+    def __init__(self, message: str, retry_after: Optional[float] = None) -> None:
+        """Store how many seconds the upstream asked to wait."""
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class VEPNotFoundError(VEPError):

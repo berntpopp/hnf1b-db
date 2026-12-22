@@ -3,7 +3,7 @@
 **Status:** Accepted — **amended 2026-07-30, see "Amendment 1" below**
 **Date:** 2026-07-30
 **Context:** Adversarial review of the curation data model design
-([spec](../superpowers/specs/2026-07-30-curation-data-model-design.md)) surfaced five
+([spec](../../.planning/archive/specs/2026-07-30-curation-data-model-design.md)) surfaced five
 pre-existing nonconformances in the migrated corpus.
 
 ## Context
@@ -53,8 +53,8 @@ ParseDict({"extensions":[{"name":"coordinates","value":{"assembly":"GRCh38"}}]},
 Every extension in the corpus carries an object: `coordinates` (440),
 `external_reference` (440), `classification_criteria` (864), `copy_number` (13),
 `zygosity` (13). `vep_annotation` — written by
-`scripts/enrich_phenopackets_with_vep.py:167`, asserted by
-`tests/test_classification_validation.py`, present in 0 records today — is the same
+`scripts/enrich_phenopackets_with_vep.py` (since removed), read by
+`app/phenopackets/routers/comparisons/variant_sql.py`, present in 0 records today — is the same
 shape.
 
 ### D4 — `timeAtLastEncounter` omits the `age` wrapper
@@ -140,7 +140,7 @@ Two debts get partial relief because it costs nothing:
 
 The "Decision" section above states, for D5, that *"The ~400 legacy annotations are not
 restored."* Task 4 of
-[`docs/superpowers/plans/2026-07-30-ontology-data-quality.md`](../superpowers/plans/2026-07-30-ontology-data-quality.md)
+[`.planning/archive/plans/2026-07-30-ontology-data-quality.md`](../../.planning/archive/plans/2026-07-30-ontology-data-quality.md)
 is titled "Restore the 408 laterality annotations" and does exactly that. Executing that plan
 while claiming this ADR is out of scope would leave an accepted ADR contradicted by shipped
 work — the same drift between the written record and reality that produced the defect class

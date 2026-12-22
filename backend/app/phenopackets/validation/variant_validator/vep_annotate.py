@@ -1,42 +1,39 @@
 """Ensembl VEP annotation client used by :class:`VariantValidator`.
 
-Extracted during Wave 4 from ``variant_validator.py``. Owns the
-retry + cache + rate-limit logic for the two synchronous endpoints
-we hit: ``/vep/human/hgvs`` (for HGVS input) and ``/vep/human/region``
-(for VCF input, which needs to be converted to VEP's whitespace-
-delimited region format first).
+HGVS input goes to ``/vep/human/hgvs``, rsIDs to ``/vep/human/id`` and
+VCF-style input to ``/vep/human/region``.
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
-import httpx
-
-# Cache + settings are looked up dynamically through the package
-# namespace so that the regression test suite can mock them with
-# ``patch("app.phenopackets.validation.variant_validator.cache")``
-# and ``patch("app.phenopackets.validation.variant_validator.settings")``.
-# The package ``__init__.py`` re-exports both symbols before loading
-# this module, so the lookup resolves at call time.
+# Cache + settings are looked up through the package so that tests can patch
+# ``app.phenopackets.validation.variant_validator.cache`` and ``.settings``.
 from app.phenopackets.validation import variant_validator as _vv_pkg
 from app.phenopackets.validation.variant_validator.format_validators import (
     fallback_validation,
+    is_safe_notation,
     is_vcf_format,
     vcf_to_vep_format,
-)
-from app.phenopackets.validation.variant_validator.rate_limiter import (
-    RateLimiter,
-    check_rate_limit_headers,
 )
 from app.phenopackets.validation.variant_validator.suggestions import (
     get_notation_suggestions,
 )
+from app.services.rate_limiter import RateLimiter
+from app.variants.service.ensembl import VEP_PARAMS, request_ensembl
+from app.variants.service.errors import VEPAPIError, VEPError, VEPNotFoundError
 
 logger = logging.getLogger(__name__)
+
+_RSID_PATTERN = re.compile(r"rs\d+", re.IGNORECASE)
+_CHROMOSOME_PATTERN = re.compile(r"[1-9]|1\d|2[0-2]|X|Y|MT")
+
+#: Shown when a notation could only be checked by its format.
+VEP_UNAVAILABLE = "VEP service temporarily unavailable"
 
 
 class VEPAnnotator:
@@ -54,193 +51,87 @@ class VEPAnnotator:
     ) -> Tuple[bool, Optional[Dict], List[str]]:
         """Validate an HGVS notation via Ensembl VEP.
 
-        Returns ``(is_valid, vep_data, suggestions)`` — ``vep_data`` is
-        the first VEP response dict when 200, ``None`` otherwise. The
-        caller uses the suggestions list to build a useful 400 response.
+        Returns ``(is_valid, vep_data, suggestions)``. When Ensembl gives no
+        answer, only the format is checked and a suggestion says so.
         """
         try:
-            vep_base_url = _vv_pkg.settings.external_apis.vep.base_url
-            vep_timeout = _vv_pkg.settings.external_apis.vep.timeout_seconds
-            vep_url = f"{vep_base_url}/vep/human/hgvs/{hgvs_notation}"
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    vep_url,
-                    headers={"Content-Type": "application/json"},
-                    timeout=vep_timeout,
-                )
-                if response.status_code == 200:
-                    vep_data = response.json()
-                    return True, vep_data[0] if vep_data else None, []
-                if response.status_code == 400:
-                    return False, None, get_notation_suggestions(hgvs_notation)
-                return False, None, ["VEP service temporarily unavailable"]
-        except (
-            httpx.HTTPError,
-            httpx.TimeoutException,
-            httpx.RequestError,
-            json.JSONDecodeError,
-            ValueError,
-        ) as exc:
-            logger.debug(
-                "VEP validation request failed, falling back to local validation: %s",
-                exc,
-            )
-            return fallback_validation(hgvs_notation), None, []
+            vep_data = await self.annotate(hgvs_notation)
+        except VEPError as exc:
+            logger.warning("VEP validation fell back to the format check: %s", exc)
+            return fallback_validation(hgvs_notation), None, [VEP_UNAVAILABLE]
+        if vep_data is None:
+            return False, None, get_notation_suggestions(hgvs_notation)
+        return True, vep_data, []
 
     async def annotate(
         self,
         variant: str,
         include_annotations: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """Annotate a variant via VEP with retry + cache + rate limit.
+        """Annotate one variant, using the cache.
 
-        Supports both VCF and HGVS input; the VCF path goes through
-        the POST ``/vep/human/region`` endpoint while the HGVS path
-        goes through GET ``/vep/human/hgvs``. See the module docstring
-        for the full contract.
+        Returns:
+            The VEP result, or ``None`` when Ensembl does not accept the variant.
+
+        Raises:
+            VEPError: When Ensembl gives no answer.
         """
+        if not is_safe_notation(variant):
+            return None
+
         cache_key = f"vep:annotate:{variant}:{include_annotations}"
         if _vv_pkg.settings.external_apis.vep.cache_enabled:
             cached = await _vv_pkg.cache.get_json(cache_key)
             if cached:
-                logger.debug("VEP cache hit for %s", variant)
                 return cached
 
-        await self._rate_limiter.acquire()
-
-        is_vcf = is_vcf_format(variant)
-        vep_base_url = _vv_pkg.settings.external_apis.vep.base_url
-        vep_timeout = _vv_pkg.settings.external_apis.vep.timeout_seconds
-
-        if is_vcf:
+        json_body: Optional[Dict[str, Any]] = None
+        if is_vcf_format(variant):
             vep_input = vcf_to_vep_format(variant)
             if not vep_input:
-                logger.error("Failed to convert VCF variant: %s", variant)
                 return None
-            endpoint = f"{vep_base_url}/vep/human/region"
-            method = "POST"
-            json_data: Optional[Dict[str, Any]] = {"variants": [vep_input]}
+            path = "/vep/human/region"
+            json_body = {"variants": [vep_input]}
+        elif _RSID_PATTERN.fullmatch(variant):
+            path = f"/vep/human/id/{quote(variant, safe='')}"
         else:
-            endpoint = f"{vep_base_url}/vep/human/hgvs/{variant}"
-            method = "GET"
-            json_data = None
+            path = f"/vep/human/hgvs/{quote(variant, safe=':')}"
 
-        params: Dict[str, Any] = {}
-        if include_annotations:
-            params.update(
-                {
-                    "CADD": "1",
-                    "hgvs": "1",
-                    "mane": "1",
-                    "gencode_primary": "1",
-                }
+        try:
+            results = await request_ensembl(
+                path,
+                params=VEP_PARAMS if include_annotations else None,
+                json_body=json_body,
+                max_attempts=self._max_retries,
+                backoff=self._backoff_factor,
+                limiter=self._rate_limiter,
             )
+        except VEPNotFoundError:
+            logger.info("VEP rejected variant %s", variant)
+            return None
+        if not isinstance(results, list):
+            raise VEPAPIError("VEP response is not a list")
+        if not results:
+            # VEP drops lines that it cannot parse and still answers 200.
+            return None
 
-        for attempt in range(self._max_retries):
-            try:
-                async with httpx.AsyncClient() as client:
-                    if method == "POST":
-                        response = await client.post(
-                            endpoint,
-                            json=json_data,
-                            params=params,
-                            headers={"Content-Type": "application/json"},
-                            timeout=vep_timeout,
-                        )
-                    else:
-                        response = await client.get(
-                            endpoint,
-                            params=params,
-                            headers={"Content-Type": "application/json"},
-                            timeout=vep_timeout,
-                        )
+        usable = [
+            result
+            for result in results
+            if isinstance(result, dict) and result.get("most_severe_consequence")
+        ]
+        if not usable:
+            raise VEPAPIError("VEP sent an incomplete result")
 
-                    check_rate_limit_headers(response.headers)
+        annotation = _prefer_chromosome(usable)
+        if _vv_pkg.settings.external_apis.vep.cache_enabled:
+            await _vv_pkg.cache.set_json(cache_key, annotation, ttl=self._cache_ttl)
+        return annotation
 
-                    if response.status_code == 200:
-                        result = response.json()
-                        annotation = result[0] if isinstance(result, list) else result
-                        if _vv_pkg.settings.external_apis.vep.cache_enabled:
-                            await _vv_pkg.cache.set_json(
-                                cache_key, annotation, ttl=self._cache_ttl
-                            )
-                        logger.info("VEP annotation successful for %s", variant)
-                        return annotation
 
-                    if response.status_code == 429:
-                        retry_after = int(response.headers.get("Retry-After", 60))
-                        logger.warning("Rate limited, waiting %ss", retry_after)
-                        await asyncio.sleep(retry_after)
-                        continue
-
-                    if response.status_code == 400:
-                        logger.error("Invalid variant format: %s", variant)
-                        return None
-
-                    if response.status_code in (500, 502, 503, 504):
-                        if attempt < self._max_retries - 1:
-                            backoff_time = self._backoff_factor**attempt
-                            logger.warning(
-                                "VEP API error %s, retrying in %ss (attempt %s/%s)",
-                                response.status_code,
-                                backoff_time,
-                                attempt + 1,
-                                self._max_retries,
-                            )
-                            await asyncio.sleep(backoff_time)
-                            continue
-                        logger.error(
-                            "VEP API error %s after %s retries",
-                            response.status_code,
-                            self._max_retries,
-                        )
-                        return None
-
-                    logger.error("Unexpected VEP API error %s", response.status_code)
-                    return None
-
-            except httpx.TimeoutException:
-                if attempt < self._max_retries - 1:
-                    backoff_time = self._backoff_factor**attempt
-                    logger.warning(
-                        "VEP API timeout, retrying in %ss (attempt %s/%s)",
-                        backoff_time,
-                        attempt + 1,
-                        self._max_retries,
-                    )
-                    await asyncio.sleep(backoff_time)
-                    continue
-                logger.error("VEP API timeout after %s retries", self._max_retries)
-                return None
-
-            except httpx.NetworkError as exc:
-                if attempt < self._max_retries - 1:
-                    backoff_time = self._backoff_factor**attempt
-                    logger.warning(
-                        "VEP API network error: %s, retrying in %ss (attempt %s/%s)",
-                        exc,
-                        backoff_time,
-                        attempt + 1,
-                        self._max_retries,
-                    )
-                    await asyncio.sleep(backoff_time)
-                    continue
-                logger.error(
-                    "VEP API network error after %s retries: %s",
-                    self._max_retries,
-                    exc,
-                )
-                return None
-
-            except (
-                ValueError,
-                KeyError,
-                AttributeError,
-                IndexError,
-                TypeError,
-                json.JSONDecodeError,
-            ) as exc:
-                logger.error("Unexpected VEP annotation error: %s", exc, exc_info=True)
-                return None
-
-        return None
+def _prefer_chromosome(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return the result on a chromosome; rsIDs also map to patch sequences."""
+    for result in results:
+        if _CHROMOSOME_PATTERN.fullmatch(str(result.get("seq_region_name"))):
+            return result
+    return results[0]

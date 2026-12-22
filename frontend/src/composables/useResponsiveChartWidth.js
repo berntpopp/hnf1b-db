@@ -23,7 +23,7 @@
  * @param {number} [options.minHeight=240] - lower bound for the derived height
  * @returns {{ width: import('vue').Ref<number>, height: import('vue').ComputedRef<number>, measure: () => void }}
  */
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
 
 export function useResponsiveChartWidth(containerRef, options = {}) {
   const { maxWidth = 900, minWidth = 0, aspect = 0.75, maxHeight = 500, minHeight = 240 } = options;
@@ -68,13 +68,22 @@ export function useResponsiveChartWidth(containerRef, options = {}) {
     });
   }
 
-  onMounted(() => {
-    measure();
-    if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
-      observer = new ResizeObserver(() => measure());
-      observer.observe(containerRef.value);
-    }
-  });
+  // The container may appear after mount (behind v-if while data loads), so
+  // follow the ref instead of looking once.
+  watch(
+    containerRef,
+    (el) => {
+      observer?.disconnect();
+      observer = null;
+      if (!el) return;
+      measure();
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(() => measure());
+        observer.observe(el);
+      }
+    },
+    { immediate: true, flush: 'post' }
+  );
 
   onBeforeUnmount(() => {
     if (observer) {

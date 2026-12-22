@@ -77,8 +77,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 ``"allelic-state"``, ``"evidence-code"``, ``"cohort"``,
                 ``"detection-method"``, ``"segregation"``,
                 ``"family-history"``.  Defaults to ``"hpo"``.
-            limit: Maximum number of matches to return (≥ 1).  Defaults to 10.
-                A value below 1 returns an ``invalid_input`` error.
+            limit: Maximum number of matches to return.  Defaults to 10.
+                A value below 1, or above 50 for ``"hpo"``, returns an
+                ``invalid_input`` error.
             response_mode: Response verbosity — one of ``minimal``, ``compact``,
                 ``standard``, ``full``.  Defaults to ``compact``.
 

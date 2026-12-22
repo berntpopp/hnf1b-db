@@ -9,8 +9,8 @@ Submodules:
 
 - ``schemas``     — Pydantic request/response models
 - ``statistics``  — Fisher's exact test + FDR + Cohen's h helpers
-- ``variant_sql`` — per-comparison-mode SQL classification fragments
-- ``query``       — phenotype distribution CTE assembly
+- ``variant_sql`` — which people form the two groups of each comparison
+- ``query``       — phenotype counts per person and group
 - ``router``      — thin FastAPI router delegating to the above
 
 The three statistics helpers (``calculate_fisher_exact_test``,

@@ -2,7 +2,8 @@
 FROM node:22-alpine AS builder
 
 # Build-time argument for API URL (Vite embeds this at build time)
-ARG VITE_API_URL=http://localhost:8000/api/v2
+# Same-origin by default: nginx.conf forwards /api/ to the API.
+ARG VITE_API_URL=/api/v2
 ENV VITE_API_URL=${VITE_API_URL}
 
 WORKDIR /app

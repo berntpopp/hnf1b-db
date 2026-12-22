@@ -12,9 +12,13 @@ import re
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, case, func
+from sqlalchemy import Numeric, case, cast, func
 
 from app.phenopackets.models import Phenopacket
+
+# PostgreSQL reads OFFSET as a 64-bit integer and fails the query beyond that.
+# This turns an absurd offset into a 422 and stays far above any real one.
+MAX_OFFSET = 1_000_000_000
 
 ALLOWED_SORT_FIELDS = {
     "created_at": Phenopacket.created_at,
@@ -31,14 +35,13 @@ def get_natural_sort_clauses(column, descending: bool = False) -> list:
     Natural sorting ensures ``Var2`` comes before ``Var10`` by:
 
     1. Sorting by the text prefix (e.g., ``Var``)
-    2. Sorting by the numeric suffix as an integer (e.g., 2, 10)
+    2. Sorting by the numeric suffix as a number (e.g., 2, 10). NUMERIC has no
+       practical size limit; a date-based id overflows INTEGER and would fail
+       the whole query.
     """
     text_prefix = func.regexp_replace(column, r"[0-9]+$", "", "g")
     numeric_suffix = func.coalesce(
-        func.cast(
-            func.substring(column, r"([0-9]+)$"),
-            Integer,
-        ),
+        cast(func.substring(column, r"([0-9]+)$"), Numeric),
         0,
     )
     if descending:

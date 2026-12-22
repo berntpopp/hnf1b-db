@@ -7,7 +7,6 @@ This module implements GA4GH Phenopackets v2 API endpoints and services for the 
 The phenopackets module provides RESTful API endpoints for:
 - Phenopacket CRUD operations
 - Variant aggregation and search
-- Clinical feature queries
 - Disease and publication aggregation
 
 ## Directory Structure
@@ -15,12 +14,10 @@ The phenopackets module provides RESTful API endpoints for:
 ```
 app/phenopackets/
 ├── endpoints.py                      # Main API endpoints
-├── clinical_endpoints.py             # Clinical feature queries
 ├── models.py                         # Pydantic models
 ├── validator.py                      # Phenopacket validation
 ├── variant_search_validation.py     # Variant search input validation
 ├── molecular_consequence.py         # Molecular consequence computation
-├── clinical_queries.py              # Clinical query helpers
 └── age_utils.py                     # Age/temporal utilities
 ```
 
@@ -34,7 +31,8 @@ app/phenopackets/
 - `PUT /phenopackets/{id}` - Update phenopacket (auth required)
 - `DELETE /phenopackets/{id}` - Delete phenopacket (auth required)
 - `GET /phenopackets/batch` - Batch fetch by IDs (prevents N+1)
-- `POST /phenopackets/search` - Advanced search with filters
+- `GET /phenopackets/search` - Full-text and filtered search (cursor or `page[number]` paging)
+- `GET /phenopackets/search/facets` - Facet counts for the same filters
 
 ### Variant Endpoints
 
@@ -52,15 +50,8 @@ app/phenopackets/
 - `GET /phenopackets/aggregate/by-feature` - HPO term frequencies
 - `GET /phenopackets/aggregate/by-disease` - Disease frequencies
 - `GET /phenopackets/aggregate/kidney-stages` - Kidney disease stages
+- `GET /phenopackets/aggregate/ckd-summary` - People with / without / not assessed for CKD
 - `GET /phenopackets/aggregate/publications` - Publication statistics
-
-### Clinical Query Endpoints
-
-See `clinical_endpoints.py`:
-- `GET /clinical/renal-insufficiency` - Kidney disease cases
-- `GET /clinical/genital-abnormalities` - Genital tract abnormalities
-- `GET /clinical/diabetes` - Diabetes cases
-- `GET /clinical/hypomagnesemia` - Hypomagnesemia cases
 
 ## Variant Search Feature
 
@@ -71,7 +62,7 @@ The variant search endpoint (`/aggregate/all-variants`) supports comprehensive s
 1. **Transcript (c. notation)** - e.g., `c.1654-2A>T`
 2. **Protein (p. notation)** - e.g., `p.Arg177Ter`
 3. **Variant ID** - e.g., `Var1`, `ga4gh:VA.xxx`
-4. **HG38 Coordinates** - e.g., `chr17:36098063`
+4. **HG38 Coordinates** - e.g., `chr17:37739439`
 5. **Variant Type** - SNV, deletion, duplication, etc.
 6. **Classification** - PATHOGENIC, LIKELY_PATHOGENIC, etc.
 7. **Gene Symbol** - HNF1B
@@ -177,16 +168,13 @@ All user inputs are validated before database queries:
 
 ### Database Indexes
 
-GIN indexes on JSONB paths (see `alembic/versions/003_add_variant_search_indexes.py`):
-- `idx_variant_descriptor_id` - Fast variant ID lookups
-- `idx_variant_expressions` - Fast HGVS notation search
-- `idx_variant_structural_type` - Fast type filtering
-- `idx_variant_classification` - Fast classification filtering
-
-**Performance Impact:**
-- Before indexes: ~500ms (sequential scan)
-- After indexes: ~50ms (index scan)
-- **10x faster** variant searches
+Public reads go through the published revision, so the GIN indexes that serve
+them are on `phenopacket_revisions` (see `models.py`), partial on
+`state = 'published'`. A query must repeat that predicate to use them:
+- `idx_phenopacket_revisions_search_vector` - Full-text search
+- `idx_phenopacket_revisions_features_gin` - Filter by HPO term
+- `idx_phenopacket_revisions_interpretations_gin` - Filter by gene
+- `idx_phenopacket_revisions_external_refs_gin` - Filter by publication
 
 ### Batch Endpoints
 
@@ -242,16 +230,17 @@ See [tests/README.md](../../tests/README.md) for detailed testing documentation.
     {
         "simple_id": "Var1",
         "variant_id": "ga4gh:VA.xxx",
-        "label": "HNF1B:c.1654-2A>T",
+        "label": "HNF1B:c.544+1G>A",
         "gene_symbol": "HNF1B",
-        "gene_id": "HGNC:5024",
+        "gene_id": "HGNC:11630",
         "structural_type": "SNV",
         "pathogenicity": "PATHOGENIC",
+        "classification_conflict": False,
         "phenopacket_count": 15,
-        "hg38": "chr17:36098063",
-        "transcript": "NM_000458.4:c.1654-2A>T",
-        "protein": "NP_000449.3:p.Ser552Ter",
-        "molecular_consequence": "Splice Acceptor",
+        "hg38": "17-37739439-C-T",
+        "transcript": "NM_000458.4:c.544+1G>A",
+        "protein": None,
+        "molecular_consequence": "Splice Donor",
     }
 ]
 ```
@@ -260,7 +249,7 @@ See [tests/README.md](../../tests/README.md) for detailed testing documentation.
 
 ### Adding New Endpoints
 
-1. Define endpoint in `endpoints.py` or `clinical_endpoints.py`
+1. Define endpoint in a router under `routers/`
 2. Add Pydantic models to `models.py`
 3. Add validation logic if needed
 4. Write tests in `tests/test_*.py`

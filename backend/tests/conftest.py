@@ -37,6 +37,7 @@ from app.core.cache import cache
 from app.core.config import settings
 from app.main import app
 from app.models.user import User
+from app.services.rate_limiter import reset_limiters
 
 # Suppress known harmless asyncpg warning that occurs during interpreter shutdown
 # This is a known issue: https://github.com/sqlalchemy/sqlalchemy/issues/8145
@@ -137,6 +138,7 @@ _MUTABLE_TABLES: tuple[str, ...] = (
     "phenopacket_revisions",
     "phenopackets",
     "variant_annotations",
+    "variant_public_numbers",
     # publication full-text RAG (children before parent for CASCADE order)
     "publication_fulltext_embeddings",
     "publication_fulltext",
@@ -192,6 +194,14 @@ def _isolate_cache_between_tests():
     cache.clear_fallback()
     yield
     cache.clear_fallback()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_outbound_limiters_between_tests():
+    """Give every test a full outbound budget (the limiters are process-wide)."""
+    reset_limiters()
+    yield
+    reset_limiters()
 
 
 @pytest_asyncio.fixture
@@ -316,6 +326,19 @@ async def async_client(db_session):
         yield client
 
     app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def concurrent_client():
+    """HTTP client whose requests each get their own database session.
+
+    ``async_client`` shares one session between all requests, so it cannot
+    show what truly parallel requests do to each other. Do not combine it with
+    ``async_client`` or the ``*_headers`` fixtures, which install that session.
+    """
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
 
 
 @pytest_asyncio.fixture

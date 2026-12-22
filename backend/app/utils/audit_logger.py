@@ -1,16 +1,16 @@
-"""Audit logging for variant search queries (GDPR compliance).
+"""Audit logging for variant searches, authentication and user administration.
 
-This module provides structured logging for all variant search queries,
-capturing user actions, filters applied, and results returned for audit
-trail and compliance purposes.
+Records go to the ``audit`` logger with their fields in ``extra=``;
+:mod:`app.core.logging_config` renders those fields as JSON.
 """
 
 import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-# Create dedicated audit logger
-# In production, configure this to write to a separate log file
+from app.core.logging_config import mask_email
+
+# Own level: audit events are emitted whatever LOG_LEVEL is.
 audit_logger = logging.getLogger("audit")
 audit_logger.setLevel(logging.INFO)
 
@@ -29,8 +29,10 @@ def log_variant_search(
     """Log variant search query for audit trail.
 
     Args:
-        client_ip: Client IP address
-        user_id: Authenticated user ID (if available, otherwise "anonymous")
+        client_ip: Client IP address; recorded for signed-in users only, because
+            a visitor's address next to a variant can point to their own health
+        user_id: Authenticated user ID (if available, otherwise "anonymous");
+            an email address is masked
         query: Search query text (HGVS notation, variant ID, etc.)
         variant_type: Variant type filter applied
         classification: Classification filter applied
@@ -54,7 +56,7 @@ def log_variant_search(
             "event": "VARIANT_SEARCH",
             "timestamp": "2025-10-27T12:34:56.789Z",
             "client_ip": "192.168.1.100",
-            "user_id": "user@example.com",
+            "user_id": "u***@example.com",
             "search_criteria": {
                 "query": "c.1654-2A>T",
                 "variant_type": "SNV",
@@ -83,8 +85,10 @@ def log_variant_search(
     log_entry = {
         "event": "VARIANT_SEARCH",
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "client_ip": client_ip,
-        "user_id": user_id or "anonymous",
+        "client_ip": client_ip if user_id else None,
+        "user_id": mask_email(user_id)
+        if user_id and "@" in user_id
+        else user_id or "anonymous",
         "search_criteria": search_criteria,
         "result_count": result_count,
         "request_path": request_path,
@@ -123,108 +127,43 @@ def log_rate_limit_exceeded(
     audit_logger.warning("RATE_LIMIT_EXCEEDED", extra=log_entry)
 
 
-def log_validation_error(
-    client_ip: str,
-    user_id: Optional[str],
-    error_type: str,
-    invalid_input: str,
-    error_message: str,
-    request_path: str,
-) -> None:
-    """Log input validation failures for security monitoring.
+def log_user_action(*, user_id: int, action: str, details: str) -> None:
+    """Log an authentication or user-management action.
 
     Args:
-        client_ip: Client IP address
-        user_id: Authenticated user ID (if available)
-        error_type: Type of validation error
-            (e.g., "SQL_INJECTION_ATTEMPT", "INVALID_HGVS")
-        invalid_input: The invalid input that was rejected
-        error_message: Error message returned to user
-        request_path: Request path
-
-    Use Case:
-        - Detect SQL injection attempts
-        - Monitor for malicious inputs
-        - Track repeated validation failures
-    """
-    log_entry = {
-        "event": "VALIDATION_ERROR",
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "client_ip": client_ip,
-        "user_id": user_id or "anonymous",
-        "error_type": error_type,
-        "invalid_input": invalid_input,
-        "error_message": error_message,
-        "request_path": request_path,
-        "severity": "WARNING",
-    }
-
-    audit_logger.warning("VALIDATION_ERROR", extra=log_entry)
-
-
-def configure_audit_logger(log_file_path: Optional[str] = None) -> None:
-    """Configure audit logger with file handler.
-
-    Args:
-        log_file_path: Path to audit log file (default: logs/audit.log)
-
-    Production Setup:
-        - Log to dedicated audit log file
-        - Rotate logs daily
-        - Retain logs for compliance period (e.g., 7 years for GDPR)
-        - Send to centralized logging system (ELK, Splunk, etc.)
-
-    Example:
-        configure_audit_logger("/var/log/hnf1b/audit.log")
-    """
-    if log_file_path is None:
-        log_file_path = "logs/audit.log"
-
-    # Create file handler
-    try:
-        import os
-
-        os.makedirs(os.path.dirname(log_file_path), exist_ok=True)
-
-        file_handler = logging.FileHandler(log_file_path)
-        file_handler.setLevel(logging.INFO)
-
-        # JSON formatter for structured logging
-        formatter = logging.Formatter(
-            '{"timestamp": "%(asctime)s", "level": "%(levelname)s", '
-            '"message": "%(message)s", %(extra)s}'
-        )
-        file_handler.setFormatter(formatter)
-
-        # Add handler to audit logger
-        audit_logger.addHandler(file_handler)
-
-        audit_logger.info("AUDIT_LOGGER_CONFIGURED", extra={"log_file": log_file_path})
-    except (OSError, ValueError, TypeError) as e:
-        # Best-effort: if file logging setup fails (missing permissions,
-        # invalid path, etc.), fall back to console logging at warning level
-        # so misconfigurations are visible without crashing the app.
-        audit_logger.warning(
-            f"Failed to configure audit logger file handler: {e}",
-            extra={"error": str(e)},
-        )
-
-
-async def log_user_action(
-    db,  # AsyncSession, but avoiding circular import
-    user_id: int,
-    action: str,
-    details: str,
-) -> None:
-    """Log user management action.
-
-    Args:
-        db: Database session
-        user_id: User ID
+        user_id: User the action applies to
         action: Action type (LOGIN, LOGOUT, PASSWORD_CHANGE, etc.)
-        details: Action details
+        details: Action details; must not contain secrets or raw emails
     """
-    # For now, just log to console
-    # Future: Store in audit_log table
-    logger = logging.getLogger(__name__)
-    logger.info(f"User action: user_id={user_id}, action={action}, details={details}")
+    audit_logger.info(
+        "USER_ACTION",
+        extra={
+            "event": "USER_ACTION",
+            "action": action,
+            "user_id": user_id,
+            "details": details,
+        },
+    )
+
+
+def log_auth_failure(*, reason: str, client_ip: str, user_id: int | None) -> None:
+    """Log a rejected credential.
+
+    The submitted username is not logged for unknown accounts: people type
+    passwords into the wrong field.
+
+    Args:
+        reason: BAD_PASSWORD, UNKNOWN_USER, LOCKED_OUT, ACCOUNT_LOCKED,
+            INACTIVE, BAD_CURRENT_PASSWORD or REFRESH_TOKEN_REUSED
+        client_ip: Client IP address
+        user_id: Account concerned, if it exists
+    """
+    audit_logger.warning(
+        "AUTH_FAILURE",
+        extra={
+            "event": "AUTH_FAILURE",
+            "reason": reason,
+            "client_ip": client_ip,
+            "user_id": user_id,
+        },
+    )

@@ -235,7 +235,7 @@ CREATE INDEX idx_genes_extra_data ON genes USING GIN (extra_data);
 **Sample Data:**
 ```sql
 INSERT INTO genes (symbol, name, chromosome, start, end, strand, genome_id, source)
-VALUES ('HNF1B', 'HNF1 homeobox B', '17', 36098063, 36112306, '-',
+VALUES ('HNF1B', 'HNF1 homeobox B', '17', 37686431, 37745059, '-',
         (SELECT id FROM reference_genomes WHERE name = 'GRCh38'), 'NCBI Gene');
 ```
 
@@ -249,7 +249,7 @@ Stores transcript isoforms (RefSeq IDs, CDS boundaries, exon counts).
 CREATE TABLE transcripts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     transcript_id VARCHAR(50) NOT NULL UNIQUE,     -- RefSeq ID (e.g., "NM_000458.4")
-    protein_id VARCHAR(50),                        -- RefSeq protein ID (e.g., "NP_000449.3")
+    protein_id VARCHAR(50),                        -- RefSeq protein ID (e.g., "NP_000449.1")
     is_canonical BOOLEAN DEFAULT FALSE,            -- Is this the MANE/canonical transcript?
     cds_start INTEGER,                             -- CDS start position
     cds_end INTEGER,                               -- CDS end position
@@ -273,7 +273,7 @@ CREATE INDEX idx_transcripts_is_canonical ON transcripts(is_canonical) WHERE is_
 **Sample Data:**
 ```sql
 INSERT INTO transcripts (transcript_id, protein_id, is_canonical, exon_count, gene_id, source)
-VALUES ('NM_000458.4', 'NP_000449.3', TRUE, 9,
+VALUES ('NM_000458.4', 'NP_000449.1', TRUE, 9,
         (SELECT id FROM genes WHERE symbol = 'HNF1B'), 'RefSeq');
 ```
 
@@ -309,7 +309,7 @@ CREATE INDEX idx_exons_coordinates ON exons(chromosome, start, end);
 **Sample Data:**
 ```sql
 INSERT INTO exons (exon_number, chromosome, start, end, strand, transcript_id, source)
-VALUES (1, '17', 36098063, 36098372, '-',
+VALUES (1, '17', 37744541, 37745059, '-',
         (SELECT id FROM transcripts WHERE transcript_id = 'NM_000458.4'), 'NCBI RefSeq');
 ```
 
@@ -351,7 +351,7 @@ CREATE INDEX idx_protein_domains_uniprot_id ON protein_domains(uniprot_id) WHERE
 **Sample Data:**
 ```sql
 INSERT INTO protein_domains (name, short_name, start, end, pfam_id, interpro_id, transcript_id, source)
-VALUES ('POU-Specific Domain', 'POU-S', 8, 173, 'PF00157', 'IPR000327',
+VALUES ('POU-Specific Domain', 'POU-S', 90, 173, 'PF00157', 'IPR000327',
         (SELECT id FROM transcripts WHERE transcript_id = 'NM_000458.4'), 'UniProt');
 ```
 

@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin._common import progress_response_from_state
 from app.api.admin.schemas import SyncProgressResponse, SyncTaskResponse
-from app.api.admin.sync_service import run_genes_sync, run_reference_init
+from app.api.admin.sync_service import (
+    already_running_response,
+    run_genes_sync,
+    run_reference_init,
+)
 from app.api.admin.task_state import TaskKind, get_sync_task_store
 from app.auth import get_current_user
 from app.database import get_db
@@ -63,6 +67,9 @@ async def start_reference_init(
         )
 
     store = get_sync_task_store()
+    active = await store.get_active(TaskKind.REFERENCE)
+    if active is not None:
+        return already_running_response(active)
     # genome + gene + transcript + 9 exons + 4 domains
     state = await store.create(TaskKind.REFERENCE, total=15)
 
@@ -125,6 +132,9 @@ async def start_genes_sync(
         )
 
     store = get_sync_task_store()
+    active = await store.get_active(TaskKind.GENES)
+    if active is not None:
+        return already_running_response(active)
     state = await store.create(TaskKind.GENES, total=70)
 
     background_tasks.add_task(run_genes_sync, state.task_id, store)

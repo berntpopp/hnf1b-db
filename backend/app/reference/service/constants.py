@@ -8,7 +8,6 @@ from __future__ import annotations
 # Ensembl REST API settings
 ENSEMBL_API_BASE = "https://rest.ensembl.org"
 CHR17Q12_REGION = "17:36000000-39900000"
-ENSEMBL_RATE_LIMIT_DELAY = 0.1  # 10 req/sec
 
 # Valid biotypes to import (exclude pseudogenes)
 VALID_BIOTYPES = ["protein_coding", "lncRNA", "miRNA", "snRNA", "snoRNA"]
@@ -59,15 +58,24 @@ HNF1B_DOMAINS = [
     },
 ]
 
-# HNF1B exon data (fallback if chr17q12_genes.json not found)
+# HNF1B on GRCh38, minus strand, positions 1-based and inclusive. The values are
+# those of the MANE Select transcript NM_000458.4 (Ensembl ENST00000617811.5).
+HNF1B_TRANSCRIPT_ID = "NM_000458.4"
+HNF1B_PROTEIN_ID = "NP_000449.1"
+HNF1B_START = 37686431
+HNF1B_END = 37745059
+HNF1B_CDS_START = 37687372
+HNF1B_CDS_END = 37744884
+
+# Exons in transcript order: exon 1 has the highest coordinates.
 HNF1B_EXONS = [
-    {"number": 1, "start": 36098063, "end": 36098372},
-    {"number": 2, "start": 36099035, "end": 36099371},
-    {"number": 3, "start": 36102283, "end": 36102437},
-    {"number": 4, "start": 36103407, "end": 36103619},
-    {"number": 5, "start": 36104458, "end": 36104588},
-    {"number": 6, "start": 36105361, "end": 36105505},
-    {"number": 7, "start": 36106626, "end": 36106784},
-    {"number": 8, "start": 36108060, "end": 36108311},
-    {"number": 9, "start": 36111731, "end": 36112306},
+    {"number": 1, "start": 37744541, "end": 37745059},
+    {"number": 2, "start": 37739440, "end": 37739639},
+    {"number": 3, "start": 37733557, "end": 37733821},
+    {"number": 4, "start": 37731595, "end": 37731830},
+    {"number": 5, "start": 37710503, "end": 37710663},
+    {"number": 6, "start": 37704917, "end": 37705049},
+    {"number": 7, "start": 37700983, "end": 37701177},
+    {"number": 8, "start": 37699076, "end": 37699194},
+    {"number": 9, "start": 37686431, "end": 37687392},
 ]

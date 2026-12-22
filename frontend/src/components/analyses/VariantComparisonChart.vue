@@ -32,6 +32,35 @@ import { ref, computed } from 'vue';
 import * as d3 from 'd3';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { renderLines, strong } from '@/utils/tooltip';
+
+/**
+ * Wording for the denominator of the percentages. It depends on the reporting
+ * mode of the response, so it is never assumed.
+ */
+const DENOMINATORS = {
+  reported_only: {
+    axis: ['Prevalence among people', 'with the phenotype recorded (%)'],
+    note: 'Percentages count only people for whom the phenotype was recorded as present or absent',
+    total: 'with phenotype recorded',
+    percent: '% present of recorded',
+    tooltip: ' with the phenotype recorded',
+  },
+  all_cases: {
+    axis: ['Prevalence among', 'all people in the group (%)'],
+    note: 'Percentages count everybody in the group; a phenotype that was not recorded counts as absent',
+    total: 'in group',
+    percent: '% present of group',
+    tooltip: ' in the group',
+  },
+};
+const UNKNOWN_DENOMINATOR = {
+  axis: ['Prevalence (%)'],
+  note: '',
+  total: 'total',
+  percent: '%',
+  tooltip: '',
+};
 
 export default {
   name: 'VariantComparisonChart',
@@ -66,6 +95,10 @@ export default {
   setup(props) {
     const svgEl = ref(null);
 
+    const denominator = computed(
+      () => DENOMINATORS[props.comparisonData?.metadata?.reporting_mode] ?? UNKNOWN_DENOMINATOR
+    );
+
     const exportRows = computed(() => {
       const data = props.comparisonData;
       if (!data || !Array.isArray(data.phenotypes)) return [];
@@ -90,15 +123,16 @@ export default {
     const exportColumns = computed(() => {
       const g1 = props.comparisonData?.group1_name ?? 'Group 1';
       const g2 = props.comparisonData?.group2_name ?? 'Group 2';
+      const { total, percent } = denominator.value;
       return [
         { key: 'phenotype', label: 'Phenotype' },
         { key: 'hpo_id', label: 'HPO ID' },
         { key: 'group1_present', label: `${g1} present` },
-        { key: 'group1_total', label: `${g1} total` },
-        { key: 'group1_percent', label: `${g1} %` },
+        { key: 'group1_total', label: `${g1} ${total}` },
+        { key: 'group1_percent', label: `${g1} ${percent}` },
         { key: 'group2_present', label: `${g2} present` },
-        { key: 'group2_total', label: `${g2} total` },
-        { key: 'group2_percent', label: `${g2} %` },
+        { key: 'group2_total', label: `${g2} ${total}` },
+        { key: 'group2_percent', label: `${g2} ${percent}` },
         { key: 'p_value', label: 'p (Fisher)' },
         { key: 'p_value_fdr', label: 'p (FDR)' },
         { key: 'effect_size', label: "Cohen's h" },
@@ -115,6 +149,7 @@ export default {
       const g2 = data.group2_name ?? 'Group 2';
       const total1 = data.group1_count ?? '';
       const total2 = data.group2_count ?? '';
+      const note = denominator.value.note ? `${denominator.value.note}. ` : '';
       const sig = data.phenotypes.filter((p) => p.significant);
       const sigText = sig.length
         ? `${sig.length} of ${data.phenotypes.length} phenotypes show significant differences (FDR p < 0.05): ${sig
@@ -122,11 +157,11 @@ export default {
             .map((p) => p.hpo_label)
             .join(', ')}${sig.length > 5 ? ` and ${sig.length - 5} more` : ''}`
         : `No phenotypes reach FDR p < 0.05 across ${data.phenotypes.length} tested`;
-      return `${props.chartName}. ${g1} (n=${total1}) vs ${g2} (n=${total2}). ${sigText}.`;
+      return `${props.chartName}. ${g1} (n=${total1}) vs ${g2} (n=${total2}). ${note}${sigText}.`;
     });
 
     const a11y = useChartAccessibility({ chartName: props.chartName, summary });
-    return { svgEl, exportRows, exportColumns, ...a11y };
+    return { svgEl, denominator, exportRows, exportColumns, ...a11y };
   },
   watch: {
     comparisonData: {
@@ -296,6 +331,25 @@ export default {
         .style('z-index', 10000)
         .style('max-width', '250px');
 
+      const showTooltip = (event, d, group, status) => {
+        const present = status === 'Present';
+        const count = d[`${group}_${present ? 'present' : 'absent'}`];
+        const percentage = present ? d[`${group}_percentage`] : 100 - d[`${group}_percentage`];
+        renderLines(tooltip.node(), [
+          [strong(this.comparisonData[`${group}_name`])],
+          [strong(d.hpo_label)],
+          ['Phenotype: ', strong(status)],
+          ['Count: ', strong(count), ` / ${d[`${group}_total`]}${this.denominator.tooltip}`],
+          ['Percentage: ', strong(`${percentage.toFixed(1)}%`)],
+        ]);
+        tooltip
+          .style('left', event.clientX + 15 + 'px')
+          .style('top', event.clientY - 10 + 'px')
+          .transition()
+          .duration(200)
+          .style('opacity', 0.95);
+      };
+
       // Color scale for yes/no only
       const colorYes = '#FF9800'; // Orange for phenotype present
       const colorNo = '#1976D2'; // Dark blue for phenotype absent
@@ -329,17 +383,7 @@ export default {
           .attr('fill', colorYes)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group1Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Present</strong><br/>` +
-                  `Count: <strong>${d.group1_present}</strong> / ${d.group1_total}<br/>` +
-                  `Percentage: <strong>${d.group1_percentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group1', 'Present');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -356,19 +400,7 @@ export default {
           .attr('fill', colorNo)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            const noCount = d.group1_absent;
-            const noPercentage = 100 - d.group1_percentage;
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group1Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Absent</strong><br/>` +
-                  `Count: <strong>${noCount}</strong> / ${d.group1_total}<br/>` +
-                  `Percentage: <strong>${noPercentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group1', 'Absent');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -385,17 +417,7 @@ export default {
           .attr('fill', colorYes)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group2Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Present</strong><br/>` +
-                  `Count: <strong>${d.group2_present}</strong> / ${d.group2_total}<br/>` +
-                  `Percentage: <strong>${d.group2_percentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group2', 'Present');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -412,19 +434,7 @@ export default {
           .attr('fill', colorNo)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            const noCount = d.group2_absent;
-            const noPercentage = 100 - d.group2_percentage;
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group2Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Absent</strong><br/>` +
-                  `Count: <strong>${noCount}</strong> / ${d.group2_total}<br/>` +
-                  `Percentage: <strong>${noPercentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group2', 'Absent');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -584,7 +594,7 @@ export default {
       svg
         .append('text')
         .attr('x', svgWidth / 2)
-        .attr('y', -90)
+        .attr('y', -100)
         .attr('text-anchor', 'middle')
         .style('font-size', '20px')
         .style('font-weight', 'bold')
@@ -594,7 +604,7 @@ export default {
       svg
         .append('text')
         .attr('x', svgWidth / 2)
-        .attr('y', -70)
+        .attr('y', -82)
         .attr('text-anchor', 'middle')
         .style('font-size', '14px')
         .style('fill', 'currentColor')
@@ -603,16 +613,32 @@ export default {
           `${group1Name}: n=${this.comparisonData.group1_count} | ${group2Name}: n=${this.comparisonData.group2_count}`
         );
 
-      // Y-axis label
+      // What the percentages refer to
       svg
         .append('text')
-        .attr('transform', 'rotate(-90)')
-        .attr('x', -svgHeight / 2)
-        .attr('y', -50)
+        .attr('class', 'denominator-note')
+        .attr('x', svgWidth / 2)
+        .attr('y', -65)
         .attr('text-anchor', 'middle')
-        .style('font-size', '14px')
-        .style('font-weight', 'bold')
-        .text('Prevalence (%)');
+        .style('font-size', '12px')
+        .style('fill', 'currentColor')
+        .style('fill-opacity', 0.7)
+        .text(this.denominator.note);
+
+      // Y-axis label, one element per line; the last one is next to the axis
+      const axisLines = this.denominator.axis;
+      axisLines.forEach((line, index) => {
+        svg
+          .append('text')
+          .attr('class', 'y-axis-label')
+          .attr('transform', 'rotate(-90)')
+          .attr('x', -svgHeight / 2)
+          .attr('y', -48 - 16 * (axisLines.length - 1 - index))
+          .attr('text-anchor', 'middle')
+          .style('font-size', '13px')
+          .style('font-weight', 'bold')
+          .text(line);
+      });
 
       // Legend - two-row layout above the chart (below subtitle)
       const legend = svg.append('g').attr('transform', `translate(${svgWidth / 2 - 150}, -50)`);

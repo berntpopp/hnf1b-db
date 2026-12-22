@@ -5,7 +5,7 @@ rows atomically. After any sequence of edits the live mention set must equal
 exactly the mention_user_ids from the most recent update_body call.
 
 Spec reference:
-  docs/superpowers/specs/
+  .planning/archive/specs/
   2026-04-14-wave-7-d2-comments-and-clone-advancement-design.md §5.2 C2.
 """
 

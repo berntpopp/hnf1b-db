@@ -141,4 +141,69 @@ describe('useSyncTask', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(statusFn.mock.calls.length).toBe(countAfterStop);
   });
+
+  const pending = async () => ({
+    data: { task_id: 't1', status: 'pending', items_to_process: 10 },
+  });
+
+  it('ends on completed_with_errors and hands over the error count', async () => {
+    const onComplete = vi.fn();
+    const result = { task_id: 't1', status: 'completed_with_errors', processed: 10, errors: 3 };
+    const sync = useSyncTask({
+      startFn: pending,
+      statusFn: vi.fn(async () => ({ data: result })),
+      onComplete,
+      pollIntervalMs: 100,
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onComplete).toHaveBeenCalledExactlyOnceWith(result);
+    expect(sync.inProgress.value).toBe(false);
+  });
+
+  it('never has two polls in flight', async () => {
+    const statusFn = vi.fn(() => new Promise(() => {}));
+    const sync = useSyncTask({ startFn: pending, statusFn, pollIntervalMs: 100 });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(statusFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after repeated failures, but not after a single one', async () => {
+    const onError = vi.fn();
+    const statusFn = vi.fn().mockRejectedValue(new Error('offline'));
+    statusFn.mockRejectedValueOnce(new Error('offline'));
+    statusFn.mockResolvedValueOnce({ data: { task_id: 't1', status: 'running' } });
+    const sync = useSyncTask({
+      startFn: pending,
+      statusFn,
+      onError,
+      pollIntervalMs: 100,
+      maxFailedPolls: 3,
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(sync.inProgress.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(statusFn).toHaveBeenCalledTimes(5);
+    expect(sync.inProgress.value).toBe(false);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('offline'));
+  });
+
+  it('ignores an answer that arrives after stop()', async () => {
+    let answer;
+    const onComplete = vi.fn();
+    const sync = useSyncTask({
+      startFn: pending,
+      statusFn: () => new Promise((resolve) => (answer = resolve)),
+      onComplete,
+      pollIntervalMs: 100,
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(100);
+    sync.stop();
+    answer({ data: { task_id: 't1', status: 'completed' } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onComplete).not.toHaveBeenCalled();
+  });
 });

@@ -12,7 +12,6 @@ References:
 """
 
 import asyncio
-import functools
 import logging
 import random
 from dataclasses import dataclass
@@ -151,37 +150,6 @@ async def retry_async(
     if last_exception:
         raise last_exception
     raise RuntimeError("Retry logic error: no result and no exception")
-
-
-def async_retry(
-    config: Optional[RetryConfig] = None,
-    on_retry: Optional[Callable[[Exception, int, float], None]] = None,
-) -> Callable[[F], F]:
-    """Decorator for async functions with retry logic.
-
-    Args:
-        config: Retry configuration
-        on_retry: Optional callback for retry events
-
-    Returns:
-        Decorator function
-
-    Example:
-        @async_retry(RetryConfig(max_attempts=3))
-        async def fetch_data():
-            ...
-    """
-
-    def decorator(func: F) -> F:
-        @functools.wraps(func)
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            return await retry_async(
-                func, *args, config=config, on_retry=on_retry, **kwargs
-            )
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
 
 
 # Pre-configured retry configs for common use cases

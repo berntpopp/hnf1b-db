@@ -188,46 +188,32 @@ class TestPaginationWorkflows:
 
         # Follow next link
         next_url = page1_data["links"]["next"]
-        if next_url:
-            # Remove base URL if present
-            next_url = next_url.replace("http://test", "")
+        assert next_url, "100 records on pages of 15 must have a next page"
 
-            response = await async_client.get(next_url, headers=auth_headers)
-            assert response.status_code == 200
-            page2_data = response.json()
+        response = await async_client.get(
+            next_url.replace("http://test", ""), headers=auth_headers
+        )
+        assert response.status_code == 200
+        page2_data = response.json()
+        assert page2_data["meta"]["page"]["currentPage"] == 2
 
-            # Should be on page 2
-            assert page2_data["meta"]["page"]["currentPage"] == 2
+        page1_ids = {p["id"] for p in page1_data["data"]}
+        page2_ids = {p["id"] for p in page2_data["data"]}
+        assert len(page1_ids) == len(page2_ids) == 15
+        assert page1_ids.isdisjoint(page2_ids), "Pages should not overlap"
 
-            # Check that records are different (test data only)
-            page1_test_ids = {
-                p["id"]
-                for p in page1_data["data"]
-                if p["id"].startswith("test_integration_")
-            }
-            page2_test_ids = {
-                p["id"]
-                for p in page2_data["data"]
-                if p["id"].startswith("test_integration_")
-            }
-
-            # Only check if we have test data on both pages
-            if page1_test_ids and page2_test_ids:
-                assert page1_test_ids.isdisjoint(page2_test_ids), (
-                    "Pages should not have overlapping test records"
-                )
-
-            # Follow prev link back to page 1
-            prev_url = page2_data["links"]["prev"]
-            if prev_url:
-                prev_url = prev_url.replace("http://test", "")
-
-                response = await async_client.get(prev_url, headers=auth_headers)
-                assert response.status_code == 200
-                page1_again = response.json()
-
-                # Should be back on page 1
-                assert page1_again["meta"]["page"]["currentPage"] == 1
+        # Follow prev link back to page 1
+        prev_url = page2_data["links"]["prev"]
+        assert prev_url, "Page 2 must link back to page 1"
+        response = await async_client.get(
+            prev_url.replace("http://test", ""), headers=auth_headers
+        )
+        assert response.status_code == 200
+        page1_again = response.json()
+        assert page1_again["meta"]["page"]["currentPage"] == 1
+        assert [p["id"] for p in page1_again["data"]] == [
+            p["id"] for p in page1_data["data"]
+        ]
 
     @pytest.mark.asyncio
     async def test_last_link_goes_to_last_page(
@@ -287,6 +273,8 @@ class TestDataConsistency:
                         f"Duplicate ID {phenopacket_id} found on page {page}"
                     )
                     all_ids.add(phenopacket_id)
+
+        assert len(all_ids) == 100, "Every seeded record should appear once"
 
     @pytest.mark.asyncio
     async def test_data_consistency_with_filters(
@@ -349,16 +337,7 @@ class TestDataConsistency:
 
         # Combine and check global sort order for test data only
         all_ids = page1_ids + page2_ids
-        if all_ids:
-            assert all_ids == sorted(all_ids), (
-                "Test records should be in ascending order across pages"
-            )
-
-        # Last test ID of page 1 should be < first test ID of page 2
-        if page1_ids and page2_ids:
-            assert page1_ids[-1] < page2_ids[0], (
-                "Page boundaries should maintain sort order for test data"
-            )
+        assert all_ids == [f"integration_patient_{i:03d}" for i in range(40)]
 
 
 class TestFilteringConsistency:
@@ -372,6 +351,7 @@ class TestFilteringConsistency:
         filter_params = "filter[sex]=FEMALE&filter[has_variants]=true"
         page = 1
         max_pages = 10
+        seen = set()
 
         while page <= max_pages:
             response = await async_client.get(
@@ -386,11 +366,15 @@ class TestFilteringConsistency:
             for phenopacket in data["data"]:
                 assert phenopacket["subject"]["sex"] == "FEMALE"
                 assert "interpretations" in phenopacket
+                seen.add(phenopacket["id"])
 
             if not data["links"]["next"]:
                 break
 
             page += 1
+
+        # The fixture gives every sixth record this combination (4, 10, ... 94).
+        assert len(seen) == 16
 
     @pytest.mark.asyncio
     async def test_combined_filters_pagination(
@@ -461,10 +445,7 @@ class TestSortingConsistency:
             page += 1
 
         # All test IDs should be in ascending order
-        if all_ids:
-            assert all_ids == sorted(all_ids), (
-                "Test IDs should be in ascending order across all pages"
-            )
+        assert all_ids == [f"integration_patient_{i:03d}" for i in range(60)]
 
     @pytest.mark.asyncio
     async def test_descending_sort_across_pages(
@@ -499,10 +480,7 @@ class TestSortingConsistency:
             page += 1
 
         # All test IDs should be in descending order
-        if all_ids:
-            assert all_ids == sorted(all_ids, reverse=True), (
-                "Test IDs should be in descending order across all pages"
-            )
+        assert all_ids == [f"integration_patient_{i:03d}" for i in range(99, 39, -1)]
 
 
 class TestComplexScenarios:
@@ -541,8 +519,7 @@ class TestComplexScenarios:
 
         # Check sort order for test data only - the API uses natural sorting
         # which differs from Python's lexicographic sort
-        if all_ids:
-            assert all_ids == sorted(all_ids), "Test results should be sorted"
+        assert all_ids == [f"integration_patient_{i:03d}" for i in range(0, 100, 3)]
 
     @pytest.mark.asyncio
     async def test_pagination_metadata_consistency(
@@ -580,8 +557,7 @@ class TestComplexScenarios:
             # Current page should match request
             assert page_meta["currentPage"] == page
 
-            if not data["links"]["next"]:
-                break
+        assert (total_pages_expected, total_records_expected) == (5, 100)
 
     @pytest.mark.asyncio
     async def test_page_boundary_accuracy(
@@ -616,7 +592,7 @@ class TestComplexScenarios:
         page1_subject_ids = [p["subject"]["id"] for p in page1_data["data"]]
         page2_subject_ids = [p["subject"]["id"] for p in page2_data["data"]]
 
-        if page1_subject_ids and page2_subject_ids:
-            assert page1_subject_ids[-1] < page2_subject_ids[0], (
-                "Page boundary should maintain sort order"
-            )
+        assert len(page1_subject_ids) == len(page2_subject_ids) == page_size
+        assert page1_subject_ids[-1] < page2_subject_ids[0], (
+            "Page boundary should maintain sort order"
+        )

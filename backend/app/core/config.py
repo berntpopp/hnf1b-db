@@ -20,6 +20,7 @@ Usage:
 import logging
 import os
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -83,17 +84,7 @@ class VepApiConfig(BaseModel):
     retry_backoff_factor: float = 2.0
     batch_size: int = 50  # VEP recommends max 200, but 50 is more reliable
     cache_enabled: bool = True
-    cache_size_limit: int = 1000
     cache_ttl_seconds: int = 86400
-
-
-class OlsApiConfig(BaseModel):
-    """OLS API configuration for HPO terms."""
-
-    base_url: str = "https://www.ebi.ac.uk/ols4/api"
-    timeout_seconds: int = 10
-    cache_size_limit: int = 100
-    cache_ttl_seconds: int = 3600  # 1 hour
 
 
 class PubmedApiConfig(BaseModel):
@@ -155,7 +146,6 @@ class ExternalApisConfig(BaseModel):
     """External API configurations."""
 
     vep: VepApiConfig = VepApiConfig()
-    ols: OlsApiConfig = OlsApiConfig()
     pubmed: PubmedApiConfig = PubmedApiConfig()
     efetch: EfetchApiConfig = EfetchApiConfig()
     pubtator3: PubTator3ApiConfig = PubTator3ApiConfig()
@@ -183,12 +173,10 @@ class MaterializedViewsConfig(BaseModel):
     """Materialized views configuration for aggregation optimization."""
 
     enabled: bool = True
-    auto_refresh_after_import: bool = True
     views: List[str] = [
         "mv_feature_aggregation",
         "mv_disease_aggregation",
         "mv_sex_distribution",
-        "mv_summary_statistics",
     ]
 
 
@@ -272,6 +260,14 @@ class SecurityConfig(BaseModel):
     password_min_length: int = 8
     max_login_attempts: int = 5
     account_lockout_minutes: int = 15
+    refresh_race_grace_seconds: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "How long a refresh token that was just rotated is answered with a "
+            "retryable 401 instead of being treated as stolen. 0 disables it."
+        ),
+    )
 
 
 class EmailConfig(BaseModel):
@@ -310,11 +306,9 @@ class PublicationsRagConfig(BaseModel):
         "Represent this sentence for searching relevant passages: "
     )
     embedding_batch_size: int = 32
-    # Reciprocal Rank Fusion constant and per-section additive rank boosts.
-    # Boosts are deliberately small relative to a single RRF term (1/(k+rank)
-    # ≈ 0.016 at k=60, rank 1): they are tie-breaker nudges that float
-    # high-signal sections up among comparable hits, never overriding strong
-    # lexical/dense agreement.
+    # Reciprocal Rank Fusion constant and relative boosts per section: the score
+    # of a passage is multiplied by 1 + boost, so 0.006 means +0.6 %. Values this
+    # small only decide between passages that match about equally well.
     rrf_k: int = 60
     section_boosts: dict[str, float] = {
         "abstract": 0.006,
@@ -415,6 +409,37 @@ INSECURE_JWT_PLACEHOLDERS: frozenset[str] = frozenset(
     }
 )
 
+# HS256 needs a key at least as long as its 256-bit output (RFC 7518 §3.2).
+MIN_JWT_SECRET_LENGTH = 32
+
+# Loopback and private ranges
+DEFAULT_TRUSTED_PROXY_IPS = (
+    "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+)
+
+INSECURE_ADMIN_PASSWORDS: frozenset[str] = frozenset(
+    {"admin", "password", "changeme", "admin123", "password123"}
+)
+
+
+@lru_cache(maxsize=8)
+def parse_networks(value: str) -> tuple[IPv4Network | IPv6Network, ...]:
+    """Parse comma-separated IP addresses and CIDR networks.
+
+    Raises:
+        ValueError: If an entry is neither
+    """
+    return tuple(
+        ip_network(part.strip(), strict=False)
+        for part in value.split(",")
+        if part.strip()
+    )
+
+
+def _is_placeholder(value: str) -> bool:
+    """Recognise the CHANGE_ME... values shipped in the .env examples."""
+    return value.strip().upper().startswith("CHANGE_ME")
+
 
 class Settings(BaseSettings):
     """Application settings combining .env secrets and YAML behavior config.
@@ -478,8 +503,17 @@ class Settings(BaseSettings):
         "http://localhost:3000,http://localhost:5173,http://localhost:8080"
     )
 
+    # Peers whose X-Real-IP / X-Forwarded-For header is believed, as
+    # comma-separated addresses or networks. The default covers nginx and the
+    # MCP container on a Docker network; anybody else is identified by their
+    # socket address, so they cannot pick their own rate-limit bucket.
+    TRUSTED_PROXY_IPS: str = DEFAULT_TRUSTED_PROXY_IPS
+
     # Debug mode
     DEBUG: bool = False
+
+    # Minimum level of application logs. Audit events are always emitted.
+    LOG_LEVEL: str = "INFO"
 
     # Auth cookie contract (Phase 2)
     REFRESH_COOKIE_NAME: str = "refresh_token"
@@ -488,11 +522,16 @@ class Settings(BaseSettings):
     CSRF_COOKIE_PATH: str = "/"
     AUTH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     AUTH_COOKIE_SECURE: bool = False
+    # Only for a frontend on another subdomain than the API (hnf1b.org and
+    # api.hnf1b.org): set it to the shared parent domain, or the frontend
+    # cannot read the CSRF cookie and every page reload logs the user out.
+    CSRF_COOKIE_DOMAIN: Optional[str] = None
 
     # === YAML CONFIG (lazy-loaded) ===
     _yaml_config: Optional[YamlConfig] = None
 
-    model_config = SettingsConfigDict(env_file=".env")
+    # Without hide_input_in_errors, a rejected secret is printed in the traceback.
+    model_config = SettingsConfigDict(env_file=".env", hide_input_in_errors=True)
 
     @field_validator("JWT_SECRET")
     @classmethod
@@ -522,11 +561,18 @@ class Settings(BaseSettings):
             if info and info.data
             else (os.environ.get("ENVIRONMENT") or "production")
         )
-        if env != "development" and v in INSECURE_JWT_PLACEHOLDERS:
-            raise ValueError(
-                f"JWT_SECRET cannot be a default placeholder in {env} environment. "
-                "Set a secure JWT_SECRET in .env file."
-            )
+        if env != "development":
+            if v in INSECURE_JWT_PLACEHOLDERS or _is_placeholder(v):
+                raise ValueError(
+                    f"JWT_SECRET cannot be a default placeholder in {env} "
+                    "environment. Generate one with: openssl rand -hex 32"
+                )
+            if len(v) < MIN_JWT_SECRET_LENGTH:
+                raise ValueError(
+                    f"JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} "
+                    f"characters in {env} environment. "
+                    "Generate one with: openssl rand -hex 32"
+                )
         return v
 
     @field_validator("ADMIN_PASSWORD")
@@ -549,6 +595,32 @@ class Settings(BaseSettings):
                 "to a strong unique password (min 12 characters recommended)."
             )
         return v
+
+    @field_validator("TRUSTED_PROXY_IPS")
+    @classmethod
+    def validate_trusted_proxies(cls, v: str) -> str:
+        """Reject malformed networks at startup; blank means the default."""
+        if not v.strip():
+            return DEFAULT_TRUSTED_PROXY_IPS
+        parse_networks(v)
+        return v
+
+    @field_validator("LOG_LEVEL")
+    @classmethod
+    def normalize_log_level(cls, v: str) -> str:
+        """Accept any case; an unknown level must not keep the API down."""
+        level = v.strip().upper()
+        if level in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            return level
+        if level:
+            logger.warning("Unknown LOG_LEVEL %r, using INFO", v)
+        return "INFO"
+
+    @field_validator("CSRF_COOKIE_DOMAIN")
+    @classmethod
+    def blank_cookie_domain_is_unset(cls, v: Optional[str]) -> Optional[str]:
+        """Compose passes unset variables as empty strings."""
+        return (v or "").strip() or None
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -603,13 +675,13 @@ class Settings(BaseSettings):
                 f"ENVIRONMENT={self.environment}."
             )
 
-        if (
-            self.environment != "development"
-            and self.JWT_SECRET in INSECURE_JWT_PLACEHOLDERS
+        if self.environment != "development" and (
+            _is_placeholder(self.ADMIN_PASSWORD)
+            or self.ADMIN_PASSWORD.strip().lower() in INSECURE_ADMIN_PASSWORDS
         ):
             raise ValueError(
-                f"JWT_SECRET cannot be a default placeholder in {self.environment} environment. "
-                "Set a secure JWT_SECRET in .env file."
+                "ADMIN_PASSWORD cannot be a default placeholder in "
+                f"{self.environment} environment. Set a strong unique password."
             )
 
         return self
@@ -788,11 +860,6 @@ class Settings(BaseSettings):
     def VEP_CACHE_ENABLED(self) -> bool:
         """Legacy: VEP cache enabled."""
         return self.external_apis.vep.cache_enabled
-
-    @property
-    def VEP_CACHE_SIZE_LIMIT(self) -> int:
-        """Legacy: VEP cache size limit."""
-        return self.external_apis.vep.cache_size_limit
 
 
 @lru_cache

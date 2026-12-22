@@ -43,7 +43,8 @@ async def compare_variant_types(
         ge=0.0,
         le=1.0,
         description=(
-            "Minimum prevalence (0-1) in at least one group to include phenotype"
+            "Minimum prevalence (0-1) in at least one group for a phenotype to be "
+            "tested. Narrowing the set also relaxes the FDR correction"
         ),
     ),
     limit: int = Query(
@@ -53,11 +54,12 @@ async def compare_variant_types(
         "p_value", description="Sort phenotypes by this metric"
     ),
     reporting_mode: Literal["all_cases", "reported_only"] = Query(
-        "all_cases",
+        "reported_only",
         description=(
-            "all_cases: Include unreported phenotypes as absent "
-            "(assumes not-reported = absent). "
-            "reported_only: Only count explicitly reported present/absent cases"
+            "reported_only (default): only people for whom the phenotype was "
+            "recorded as present or excluded count, so totals differ per phenotype. "
+            "all_cases: everybody in the group counts and a phenotype that was not "
+            "reported is taken as absent"
         ),
     ),
     db: AsyncSession = Depends(get_db),
@@ -69,15 +71,17 @@ async def compare_variant_types(
     FDR correction and Cohen's h effect size. Four comparison modes
     are supported:
 
-    1. Truncating vs Non-truncating (all variants)
-    2. Truncating vs Non-truncating (excluding large CNVs ≥50kb)
-    3. CNVs (17q del/dup ≥50kb) vs Non-CNV variants
-    4. CNV deletions vs CNV duplications
+    1. Truncating (CNVs included) vs Non-truncating
+    2. Truncating vs Non-truncating, without carriers of CNVs ≥50kb
+    3. Carriers of CNVs (17q del/dup ≥50kb) vs everybody else
+    4. Carriers of 17q deletions vs 17q duplications
 
-    See ``variant_sql.build_group_conditions`` for the classification
-    rules. The response is byte-identical to the pre-Wave-4 flat
-    module; the Wave 4 HTTP surface baseline fixture
-    ``phenopackets_compare_variant_types.json`` locks this in.
+    Only published records with a P/LP variant are included. The unit is the
+    person: someone with several variants is counted once, in the most severe group
+    (CNV > Truncating > Non-truncating).
+
+    ``metadata.significant_count`` and ``metadata.total_phenotypes_compared`` describe
+    every phenotype tested, not only the ``limit`` returned.
     """
     try:
         (
@@ -94,31 +98,47 @@ async def compare_variant_types(
         group2_condition=group2_condition,
     )
 
-    result = await db.execute(text(query), {"min_prevalence": min_prevalence})
-    rows = result.fetchall()
+    rows = (await db.execute(text(query))).fetchall()
+    # The query always returns at least one row, carrying the group sizes.
+    group1_count: int = rows[0].group1_count
+    group2_count: int = rows[0].group2_count
 
     # First pass: raw p-values and effect sizes for every phenotype.
     preliminary_data: list[dict] = []
     raw_p_values: list[float] = []
 
     for row in rows:
+        if row.hpo_id is None:
+            continue
+        if reporting_mode == "all_cases":
+            total1, total2 = group1_count, group2_count
+        else:
+            total1 = row.group1_present + row.group1_absent
+            total2 = row.group2_present + row.group2_absent
+        if total1 == 0 or total2 == 0:
+            continue  # nothing to compare with
+
+        p1 = row.group1_present / total1
+        p2 = row.group2_present / total2
+        if max(p1, p2) < min_prevalence:
+            continue
+
         p_value, odds_ratio = calculate_fisher_exact_test(
             row.group1_present,
-            row.group1_absent,
+            total1 - row.group1_present,
             row.group2_present,
-            row.group2_absent,
+            total2 - row.group2_present,
         )
-
-        p1 = row.group1_present / row.group1_total if row.group1_total > 0 else 0.0
-        p2 = row.group2_present / row.group2_total if row.group2_total > 0 else 0.0
-        effect_size = calculate_cohens_h(p1, p2)
-
         preliminary_data.append(
             {
                 "row": row,
+                "total1": total1,
+                "total2": total2,
+                "p1": p1,
+                "p2": p2,
                 "p_value": p_value,
                 "odds_ratio": odds_ratio,
-                "effect_size": effect_size,
+                "effect_size": calculate_cohens_h(p1, p2),
             }
         )
         raw_p_values.append(p_value)
@@ -135,13 +155,13 @@ async def compare_variant_types(
                 hpo_id=row.hpo_id,
                 hpo_label=row.hpo_label,
                 group1_present=row.group1_present,
-                group1_absent=row.group1_absent,
-                group1_total=row.group1_total,
-                group1_percentage=float(row.group1_percentage),
+                group1_absent=data["total1"] - row.group1_present,
+                group1_total=data["total1"],
+                group1_percentage=data["p1"] * 100,
                 group2_present=row.group2_present,
-                group2_absent=row.group2_absent,
-                group2_total=row.group2_total,
-                group2_percentage=float(row.group2_percentage),
+                group2_absent=data["total2"] - row.group2_present,
+                group2_total=data["total2"],
+                group2_percentage=data["p2"] * 100,
                 p_value=data["p_value"],
                 p_value_fdr=fdr_p_values[i],
                 odds_ratio=data["odds_ratio"],
@@ -165,23 +185,16 @@ async def compare_variant_types(
             reverse=True,
         )
 
-    phenotypes = phenotypes[:limit]
-
-    # Group sizes are the maximum totals observed across the returned
-    # phenotypes — filtering by ``min_prevalence`` may have excluded
-    # some phenotypes.
-    group1_count = max((p.group1_total for p in phenotypes), default=0)
-    group2_count = max((p.group2_total for p in phenotypes), default=0)
-
     return ComparisonResult(
         group1_name=group1_name,
         group2_name=group2_name,
         group1_count=group1_count,
         group2_count=group2_count,
-        phenotypes=phenotypes,
+        phenotypes=phenotypes[:limit],
         metadata={
             "comparison_type": comparison,
             "min_prevalence": min_prevalence,
+            "reporting_mode": reporting_mode,
             "significant_count": sum(1 for p in phenotypes if p.significant),
             "total_phenotypes_compared": len(phenotypes),
         },

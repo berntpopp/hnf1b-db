@@ -16,6 +16,7 @@ from typing import Protocol, runtime_checkable
 import aiosmtplib
 
 from app.core.config import settings
+from app.core.logging_config import mask_email
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,19 @@ class ConsoleEmailSender:
     """
 
     async def send(self, to: str, subject: str, body_html: str) -> None:
-        """Log the email content to the structured logger."""
+        """Log the email content to the structured logger.
+
+        The link contains a live credential token, so it is only logged in
+        development, where the log is the mailbox.
+        """
+        if settings.environment != "development":
+            logger.warning(
+                "EMAIL [console backend] not delivered. To: %s | Subject: %s",
+                mask_email(to),
+                subject,
+            )
+            return
+
         urls = re.findall(r'https?://[^\s<>"\']+', body_html)
         url_line = f" | URL: {urls[0]}" if urls else ""
 
@@ -119,7 +132,7 @@ class SMTPEmailSender:
                 )
                 logger.info(
                     "EMAIL [smtp backend] To: %s | Subject: %s | host=%s:%s",
-                    to,
+                    mask_email(to),
                     subject,
                     settings.SMTP_HOST,
                     settings.SMTP_PORT,
@@ -129,10 +142,11 @@ class SMTPEmailSender:
                 # Never retry — raising immediately protects us from
                 # provider lockouts on misconfigured credentials or
                 # bad recipient lists.
+                # The exception text can contain the recipient address.
                 logger.error(
-                    "SMTP send failed permanently (no retry): %s: %s",
+                    "SMTP send failed permanently (no retry): %s (code %s)",
                     type(exc).__name__,
-                    exc,
+                    getattr(exc, "code", None),
                 )
                 raise
             except aiosmtplib.SMTPException as exc:
@@ -144,7 +158,7 @@ class SMTPEmailSender:
                     "SMTP send attempt %d/%d failed (%s); retrying in %.1fs",
                     attempt + 1,
                     email_cfg.max_retries + 1,
-                    exc,
+                    type(exc).__name__,
                     delay,
                 )
                 await asyncio.sleep(delay)
@@ -152,7 +166,7 @@ class SMTPEmailSender:
         logger.error(
             "SMTP send permanently failed after %d attempts: %s",
             email_cfg.max_retries + 1,
-            last_exc,
+            type(last_exc).__name__,
         )
         # Loop only reaches here via break, which only runs when
         # last_exc was set by the transient-except branch; mypy /
@@ -179,3 +193,55 @@ def get_email_sender() -> EmailSender:
     if backend == "smtp":
         return SMTPEmailSender()
     raise ValueError(f"Unknown email backend: {backend!r}")
+
+
+# Strong references: the event loop only keeps weak ones to running tasks.
+_pending_emails: set[asyncio.Task[None]] = set()
+
+
+async def _deliver(*, to: str, subject: str, body_html: str, context: str) -> None:
+    """Send one email, logging failures instead of raising them."""
+    try:
+        await get_email_sender().send(to=to, subject=subject, body_html=body_html)
+    except Exception as exc:  # noqa: BLE001 — intentional catch-all
+        logger.error(
+            "Email dispatch failed",
+            extra={
+                "context": context,
+                "to": mask_email(to),
+                "error": type(exc).__name__,
+            },
+        )
+
+
+def send_email_in_background(
+    *, to: str, subject: str, body_html: str, context: str
+) -> None:
+    """Send an email without making the request wait for it.
+
+    Waiting for SMTP would reveal which addresses have an account and would
+    hold the request open during retries. A detached task is used rather than
+    ``BackgroundTasks`` because those keep the client's connection busy, which
+    is measurable too. Commit the token row before calling this: a failed
+    email never rolls back state.
+
+    Args:
+        to: Recipient address
+        subject: Subject line
+        body_html: HTML body
+        context: Short label identifying the flow in error logs
+    """
+    task = asyncio.create_task(
+        _deliver(to=to, subject=subject, body_html=body_html, context=context)
+    )
+    _pending_emails.add(task)
+    task.add_done_callback(_pending_emails.discard)
+
+
+async def wait_for_pending_emails(timeout: float) -> None:
+    """Give emails still being sent a chance to finish, e.g. at shutdown."""
+    if not _pending_emails:
+        return
+    _, unfinished = await asyncio.wait(set(_pending_emails), timeout=timeout)
+    if unfinished:
+        logger.error("%d email(s) not delivered before shutdown", len(unfinished))

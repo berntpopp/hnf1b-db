@@ -18,7 +18,10 @@ from app.api.admin._common import (
     progress_response_from_state,
 )
 from app.api.admin.schemas import SyncProgressResponse, SyncTaskResponse
-from app.api.admin.sync_service import run_publication_sync
+from app.api.admin.sync_service import (
+    already_running_response,
+    start_publication_sync_task,
+)
 from app.api.admin.task_state import TaskKind, get_sync_task_store
 from app.auth import get_current_user
 from app.database import get_db
@@ -34,15 +37,19 @@ router = APIRouter(tags=["admin"])
     response_model=SyncTaskResponse,
     summary="Start publication metadata sync",
     description="""
-    Initiates a background task to sync publication metadata from PubMed.
+    Starts a background task that fetches publication data for all PMIDs cited
+    by phenopackets.
 
     **Process:**
-    1. Identifies PMIDs in phenopackets without cached metadata (or all if force=true)
-    2. Fetches metadata from PubMed API (respecting rate limits)
-    3. Stores permanently in database
+    1. Finds cited PMIDs without a citation, and those whose abstract and full
+       text were never fetched completely or are out of date
+    2. Fetches them from PubMed, PubTator3 and Europe PMC within their rate limits
+    3. Stores the results. When a service gives no answer, stored data stays.
 
     **Parameters:**
-    - force: If true, re-fetch all publications even if already synced
+    - force: Also re-fetch the citations that are already stored
+
+    If a publication sync is already running, that task is returned.
 
     **Requires:** Admin authentication
     """,
@@ -54,19 +61,10 @@ async def start_publication_sync(
     current_user: User = Depends(get_current_user),
 ):
     """Start publication metadata sync task."""
-    if force:
-        all_pmids = await queries.fetch_all_referenced_pmids(db)
-        pending_count = len(all_pmids)
-        if pending_count > 0:
-            await queries.delete_all_publication_metadata(db)
-            logger.info(
-                "Force refresh: deleted existing metadata for %s publications",
-                pending_count,
-            )
-    else:
-        pending_count = await queries.count_pending_publication_sync(db)
-
-    if pending_count == 0:
+    plan, task, already_running = await start_publication_sync_task(
+        background_tasks, db, force=force
+    )
+    if task is None:
         return SyncTaskResponse(
             task_id="none",
             status="completed",
@@ -74,27 +72,21 @@ async def start_publication_sync(
             items_to_process=0,
             estimated_time_seconds=0,
         )
-
-    store = get_sync_task_store()
-    state = await store.create(TaskKind.PUBLICATION, total=pending_count)
-
-    background_tasks.add_task(run_publication_sync, state.task_id, store)
-
-    # Estimate time (0.35s per item + overhead)
-    estimated_seconds = int(pending_count * 0.4)
+    if already_running:
+        return already_running_response(task)
 
     logger.info(
         "Publication sync initiated by %s",
         current_user.username,
-        extra={"task_id": state.task_id, "items": pending_count},
+        extra={"task_id": task.task_id, "items": task.total},
     )
-
     return SyncTaskResponse(
-        task_id=state.task_id,
+        task_id=task.task_id,
         status="pending",
-        message=f"Sync task queued for {pending_count} publications",
-        items_to_process=pending_count,
-        estimated_time_seconds=estimated_seconds,
+        message=f"Sync task queued for {task.total} publications",
+        items_to_process=task.total,
+        # Europe PMC allows one request per second, a citation takes less.
+        estimated_time_seconds=len(plan.citations) // 2 + 2 * len(plan.fulltexts),
     )
 
 
@@ -114,10 +106,8 @@ async def get_publication_sync_status(
     if task_id is None:
         latest = await store.get_latest(TaskKind.PUBLICATION)
         if latest is None:
-            snapshot = await queries.fetch_current_publication_sync_snapshot(db)
-            return idle_progress_response(
-                synced=snapshot["synced"], total=snapshot["total"]
-            )
+            total, synced = await queries.fetch_publication_sync_stats(db)
+            return idle_progress_response(synced=synced, total=total)
         return progress_response_from_state(latest)
 
     state = await store.get(task_id)

@@ -54,12 +54,13 @@ function serializeValue(value, type, defaultValue) {
 
 /**
  * Parse a URL query parameter value to its proper type
- * @param {string|null} value - The URL query value
+ * @param {string|null|Array} query - The URL query value; the first counts if repeated
  * @param {string} type - The expected type
  * @param {*} defaultValue - Default value if parsing fails
  * @returns {*} Parsed value
  */
-function parseValue(value, type, defaultValue) {
+function parseValue(query, type, defaultValue) {
+  const value = Array.isArray(query) ? query[0] : query;
   if (value === null || value === undefined) {
     return defaultValue;
   }
@@ -91,6 +92,12 @@ export function useUrlState(schema, options = {}) {
   // Create refs for each parameter
   const refs = {};
   const paramKeys = Object.keys(schema);
+  // The query of another page is not this page's state: without this check,
+  // leaving the page would reset the refs (one more request) on the way out.
+  // "/variants/" and "/variants" are the same page.
+  const currentPath = () => (route.path ?? '').replace(/\/+$/, '');
+  const ownPath = currentPath();
+  const hasLeft = () => currentPath() !== ownPath;
 
   // Track if we're currently updating URL to avoid loops
   let isUpdatingUrl = false;
@@ -113,7 +120,7 @@ export function useUrlState(schema, options = {}) {
    * Update URL with current state of all refs
    */
   const updateUrl = () => {
-    if (isUpdatingFromUrl) return;
+    if (isUpdatingFromUrl || hasLeft()) return;
 
     isUpdatingUrl = true;
 
@@ -150,7 +157,7 @@ export function useUrlState(schema, options = {}) {
    * Update refs from URL query parameters
    */
   const updateFromUrl = () => {
-    if (isUpdatingUrl) return;
+    if (isUpdatingUrl || hasLeft()) return;
 
     isUpdatingFromUrl = true;
 

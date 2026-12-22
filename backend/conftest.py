@@ -105,7 +105,7 @@ def _recreate_worker_database(worker_url: str) -> None:
     Connects to the ``postgres`` maintenance database with psycopg2 in
     autocommit mode (``CREATE DATABASE`` cannot run inside a transaction).
     """
-    import psycopg2  # psycopg2-binary is a project dependency.
+    import psycopg2  # In the "test" dependency group only.
 
     target_db = urlparse(worker_url).path.lstrip("/")
     admin_dsn = _sync_dsn_for_admin(worker_url, "postgres")

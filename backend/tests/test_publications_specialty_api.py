@@ -86,7 +86,9 @@ async def test_put_saves_dedupes_keeps_order_and_metadata_exposes_it(
     )
     assert r.status_code == 200, r.text
     assert r.json() == {"medical_specialty": ["pediatrics", "nephrology"]}
-    meta = await async_client.get("/api/v2/publications/16971658/metadata")
+    meta = await async_client.get(
+        "/api/v2/publications/16971658/metadata", headers=curator_headers
+    )
     assert meta.json()["medical_specialty"] == ["pediatrics", "nephrology"]
     got = await async_client.get(URL, headers=curator_headers)
     assert got.json()["medical_specialty"] == ["pediatrics", "nephrology"]
@@ -95,7 +97,9 @@ async def test_put_saves_dedupes_keeps_order_and_metadata_exposes_it(
         URL, json={"medical_specialty": []}, headers=curator_headers
     )
     assert cleared.json() == {"medical_specialty": []}
-    meta = await async_client.get("/api/v2/publications/16971658/metadata")
+    meta = await async_client.get(
+        "/api/v2/publications/16971658/metadata", headers=curator_headers
+    )
     assert meta.json()["medical_specialty"] == []
 
 

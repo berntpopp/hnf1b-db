@@ -11,7 +11,9 @@ For new code, consider using the specific validators directly from:
     app.phenopackets.validation.sanitizer
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+import math
+from functools import lru_cache
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from app.phenopackets.validation import (
     OntologyValidator,
@@ -19,6 +21,67 @@ from app.phenopackets.validation import (
     SchemaValidator,
     VariantValidator,
 )
+
+# Width of ``phenopackets.phenopacket_id`` and ``phenopackets.subject_id``.
+MAX_IDENTIFIER_LENGTH = 100
+
+
+@lru_cache(maxsize=1)
+def _shared_schema_validator() -> SchemaValidator:
+    """Build the JSON schema once; it is stateless and costs ~10-50 ms."""
+    return SchemaValidator()
+
+
+def _unstorable_values(value: Any, path: str = "") -> Iterator[str]:
+    """Yield the paths of values PostgreSQL ``jsonb`` cannot represent."""
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            nested_path = f"{path}.{key}" if path else str(key)
+            if isinstance(key, str) and _is_unstorable_text(key):
+                yield path or "document"
+            else:
+                yield from _unstorable_values(nested, nested_path)
+    elif isinstance(value, list):
+        for index, nested in enumerate(value):
+            yield from _unstorable_values(nested, f"{path}.{index}")
+    elif isinstance(value, str):
+        if _is_unstorable_text(value):
+            yield path
+    elif isinstance(value, float) and not math.isfinite(value):
+        yield path
+
+
+def _is_unstorable_text(value: str) -> bool:
+    """Return whether text holds a NUL or an unpaired surrogate."""
+    if value.isascii():
+        return "\x00" in value
+    return any(char == "\x00" or "\ud800" <= char <= "\udfff" for char in value)
+
+
+def storable_text(value: str) -> str:
+    """Return ``value`` with characters PostgreSQL cannot store replaced."""
+    if not _is_unstorable_text(value):
+        return value
+    return "".join("\ufffd" if _is_unstorable_text(char) else char for char in value)
+
+
+def storage_errors(phenopacket: Dict[str, Any]) -> List[str]:
+    """Return problems the database would otherwise report as a raw SQL error."""
+    errors = [
+        f"{path}: contains characters or numbers that cannot be stored"
+        for path in _unstorable_values(phenopacket)
+    ]
+    subject = phenopacket.get("subject")
+    subject_id = subject.get("id") if isinstance(subject, dict) else None
+    for path, identifier in (
+        ("id", phenopacket.get("id")),
+        ("subject.id", subject_id),
+    ):
+        if isinstance(identifier, str) and len(identifier) > MAX_IDENTIFIER_LENGTH:
+            errors.append(
+                f"{path}: must be at most {MAX_IDENTIFIER_LENGTH} characters long"
+            )
+    return errors
 
 
 class PhenopacketValidator:
@@ -30,7 +93,7 @@ class PhenopacketValidator:
 
     def __init__(self):
         """Initialize the validator with all sub-validators."""
-        self.schema_validator = SchemaValidator()
+        self.schema_validator = _shared_schema_validator()
         self.variant_validator = VariantValidator()
         self.ontology_validator = OntologyValidator()
 
@@ -43,15 +106,22 @@ class PhenopacketValidator:
         Returns:
             List of validation error messages, empty if valid
         """
+        # Stop here on unstorable values: later messages quote the document, and
+        # a lone surrogate or NaN would break the JSON error response as well.
+        errors = storage_errors(phenopacket)
+        if errors:
+            return errors
+
         # Validate schema
         errors = self.schema_validator.validate(phenopacket)
-
-        # Add variant format validation
-        variant_errors = self.variant_validator.validate_variants_in_phenopacket(
-            phenopacket
-        )
-        errors.extend(variant_errors)
-
+        try:
+            errors.extend(
+                self.variant_validator.validate_variants_in_phenopacket(phenopacket)
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # The variant check relies on the shape that the schema describes.
+            if not errors:
+                raise
         return errors
 
     def is_valid(self, phenopacket: Dict[str, Any]) -> bool:
@@ -157,59 +227,11 @@ class PhenopacketValidator:
         """
         return self.variant_validator.validate_variants_in_phenopacket(phenopacket)
 
-    # Simple regex-based validation methods (used by variant_validator_endpoint)
-    def _validate_hgvs_c(self, notation: str) -> bool:
-        """Validate HGVS c. notation format."""
-        import re
-
-        return bool(re.match(r"^[A-Z_]+\d+\.\d+:c\.\d+[ACGT]>[ACGT]", notation))
-
-    def _validate_hgvs_p(self, notation: str) -> bool:
-        """Validate HGVS p. notation format."""
-        import re
-
-        return bool(re.match(r"^[A-Z_]+\d+\.\d+:p\.\w+", notation))
-
-    def _validate_hgvs_g(self, notation: str) -> bool:
-        """Validate HGVS g. notation format."""
-        import re
-
-        return bool(re.match(r"^(chr)?[\dXY]+:g\.\d+[ACGT]>[ACGT]", notation))
-
-    def _validate_vcf(self, notation: str) -> bool:
-        """Validate VCF format."""
-        import re
-
-        return bool(re.match(r"^(chr)?[\dXY]+-\d+-[ATCG]+-[ATCG]+", notation))
-
-    def _is_ga4gh_cnv_notation(self, notation: str) -> bool:
-        """Check if notation is GA4GH CNV format."""
-        import re
-
-        return bool(re.match(r"^[\dXY]+:\d+-\d+:(DEL|DUP|INS|INV)", notation))
-
-    def _get_notation_suggestions(self, notation: str) -> List[str]:
-        """Get suggestions for variant notation."""
-        suggestions = []
-        if ":" in notation:
-            if "c." in notation:
-                suggestions.append("Format: NM_000458.4:c.123A>G")
-            elif "p." in notation:
-                suggestions.append("Format: NP_000449.3:p.Arg181*")
-            elif "g." in notation:
-                suggestions.append("Format: chr17:g.36459258A>G")
-        return suggestions
-
-    def _fallback_validation(self, notation: str) -> bool:
-        """Try all validation methods as fallback."""
-        return (
-            self._validate_hgvs_c(notation)
-            or self._validate_hgvs_p(notation)
-            or self._validate_hgvs_g(notation)
-            or self._validate_vcf(notation)
-            or self._is_ga4gh_cnv_notation(notation)
-        )
-
 
 # Export sanitizer for backward compatibility
-__all__ = ["PhenopacketValidator", "PhenopacketSanitizer"]
+__all__ = [
+    "PhenopacketSanitizer",
+    "PhenopacketValidator",
+    "storable_text",
+    "storage_errors",
+]

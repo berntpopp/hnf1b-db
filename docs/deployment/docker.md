@@ -1,672 +1,268 @@
 # Docker Deployment Guide
 
-Comprehensive guide for deploying HNF1B Database using Docker.
+How to run HNF1B-db with Docker Compose, on a development machine and in
+production behind Nginx Proxy Manager (NPM).
 
-**Last Updated:** 2025-01-09
-
----
-
-## Table of Contents
-
-- [Overview](#overview)
+- [Services](#services)
 - [Prerequisites](#prerequisites)
-- [Quick Start](#quick-start)
-- [Architecture](#architecture)
+- [Run the full stack locally](#run-the-full-stack-locally)
+- [Run in production](#run-in-production)
 - [Configuration](#configuration)
-  - [Environment Variables](#environment-variables)
-  - [Data Import Settings](#data-import-settings)
-- [Deployment Modes](#deployment-modes)
-  - [Local Development](#local-development)
-  - [Production with NPM](#production-with-npm)
-- [Automatic Data Sync](#automatic-data-sync)
-  - [Sync Pipeline Overview](#sync-pipeline-overview)
-  - [Reference Data Initialization](#reference-data-initialization)
-  - [chr17q12 Genes Sync](#chr17q12-genes-sync)
-  - [Publication Metadata Sync](#publication-metadata-sync)
-  - [VEP Variant Annotations](#vep-variant-annotations)
-- [Admin Dashboard](#admin-dashboard)
-- [Manual Sync Commands](#manual-sync-commands)
-- [Volumes and Persistence](#volumes-and-persistence)
+- [What happens at start-up](#what-happens-at-start-up)
+- [Import and sync data](#import-and-sync-data)
+- [Backup and restore](#backup-and-restore)
+- [MCP server](#mcp-server)
 - [Troubleshooting](#troubleshooting)
 
----
+## Services
 
-## Overview
+| Service | Image | Port in the container | Purpose |
+|---|---|---|---|
+| `hnf1b_db` | `pgvector/pgvector:pg15` | 5432 | PostgreSQL with the `vector` extension |
+| `hnf1b_cache` | `redis:7-alpine` | 6379 | Cache and rate limits |
+| `hnf1b_migrate` | `backend/` | - | Runs `alembic upgrade head` once, then exits |
+| `hnf1b_api` | `backend/` | 8000 | REST API; starts after the migration succeeded |
+| `hnf1b_frontend` | `frontend/` | 8080 (local stack: 80) | nginx with the web app; forwards `/api/` to the API |
+| `hnf1b_mcp` | `mcp/` | 8788 | Read-only MCP server for AI clients |
 
-The HNF1B Database uses Docker Compose to orchestrate four services:
+In production the containers have the suffix `_npm` (`hnf1b_api_npm`), except the
+database and the cache. The service names above work as host names in both cases.
 
-| Service | Image | Purpose |
-|---------|-------|---------|
-| `hnf1b_db` | `postgres:15-alpine` | PostgreSQL database |
-| `hnf1b_cache` | `redis:7-alpine` | Redis cache for rate limiting |
-| `hnf1b_api` | Custom (FastAPI) | REST API backend |
-| `hnf1b_frontend` | Custom (Vue.js) | Web application |
-
----
+The volumes `hnf1b_postgres_data` and `hnf1b_redis_data` hold all data. The local
+and the production stack use the same two volumes, so do not run both on one host.
 
 ## Prerequisites
 
-- **Docker Engine:** 20.10+ with Docker Compose V2
-- **Memory:** 4GB minimum (8GB recommended)
-- **Storage:** 10GB for images and data
-- **Network:** Outbound access to external APIs (Ensembl, PubMed)
+- Docker Engine with Docker Compose **2.24.4 or newer** (`docker compose version`).
+  Older versions cannot read the production overlay.
+- 4 GB of memory and 10 GB of disk space
+- Outbound HTTPS to Ensembl and NCBI for the data syncs
+
+## Run the full stack locally
 
 ```bash
-# Verify prerequisites
-docker --version          # Docker 20.10+
-docker compose version    # Docker Compose V2
-```
-
----
-
-## Quick Start
-
-### Local Development
-
-```bash
-# Clone repository
-git clone https://github.com/berntpopp/hnf1b-db.git
-cd hnf1b-db
-
-# Configure the docker env (REQUIRED). At minimum set:
-#   ENVIRONMENT=development     (relaxes the prod SMTP/TLS/cookie validators)
-#   ADMIN_PASSWORD=<strong>     (no default — the app refuses to boot if empty)
 cp .env.docker.example .env.docker
-$EDITOR .env.docker
-
-# Build + start the whole stack (db, cache, api, mcp, frontend)
-make dev-up
-# equivalently:
-#   docker compose -f docker/docker-compose.yml --env-file .env.docker up -d --build
-
-# Watch logs
-docker compose -f docker/docker-compose.yml logs -f
+$EDITOR .env.docker      # set ENVIRONMENT=development and ADMIN_PASSWORD
+make dev-up              # build and start everything
+make dev-logs            # follow the logs
+make dev-down            # stop; the data stays
 ```
 
-> **Why `--env-file` / `ENVIRONMENT=development` are required.** The base compose
-> is production-oriented: `ENVIRONMENT` defaults to `production`, where the Wave 5c
-> fail-closed validators require real SMTP, secure cookies, and a non-empty
-> `ADMIN_PASSWORD`. `make dev-up` loads `.env.docker` so those values are present;
-> set `ENVIRONMENT=development` there to boot locally without SMTP/TLS.
->
-> The API container runs `alembic upgrade head` automatically on startup; the DB
-> image is `pgvector/pgvector:pg15` (provides the `vector` extension for the
-> publication RAG index). To populate the publication full-text RAG corpus on an
-> existing DB, run `make publications-backfill`.
+Without `ENVIRONMENT=development` the API applies its production checks and
+refuses to start without SMTP settings and real secrets.
 
-Every startup (regardless of `ENABLE_DATA_IMPORT`) will:
-1. Run database migrations
-2. Ensure reference data (GRCh38 + HNF1B transcript/exons/domains + cross-refs) — idempotent
-3. Create admin user (if credentials provided)
-
-A first startup additionally with `ENABLE_DATA_IMPORT=true` (set in `.env.docker`) will:
-4. Import phenopackets from Google Sheets (if the DB is empty)
-5. Sync publication metadata from PubMed
-6. Sync VEP variant annotations from Ensembl
-7. Sync chr17q12 region genes from Ensembl
-
-### Access Points
-
-| Service | URL |
-|---------|-----|
-| Frontend | http://localhost:3000 |
-| API | http://localhost:8000 |
-| API Docs | http://localhost:8000/api/v2/docs |
-| Database | localhost:5433 |
+| Service | Address |
+|---|---|
+| Web app | http://localhost:3000 |
+| API and its documentation | http://localhost:8000/api/v2/docs |
+| MCP server | http://localhost:8788/health |
+| PostgreSQL | localhost:5433 |
 | Redis | localhost:6380 |
 
----
+The ports listen on `127.0.0.1` only (`HOST_BIND_IP`).
 
-## Architecture
+`make clean-all` stops the stack and deletes its database. It asks first, and it
+refuses on a host that has the production containers.
 
-```
-                    ┌─────────────────┐
-                    │  Web Browser    │
-                    └────────┬────────┘
-                             │
-              ┌──────────────┴──────────────┐
-              │                             │
-     ┌────────▼────────┐        ┌──────────▼──────────┐
-     │  hnf1b_frontend │        │      hnf1b_api      │
-     │    (Vue.js)     │        │     (FastAPI)       │
-     │    Port 3000    │◄──────►│     Port 8000       │
-     └─────────────────┘        └──────────┬──────────┘
-                                           │
-              ┌──────────────┬─────────────┤
-              │              │             │
-     ┌────────▼───────┐ ┌────▼─────┐  ┌───▼────────────┐
-     │   hnf1b_db     │ │ hnf1b_   │  │ External APIs  │
-     │  (PostgreSQL)  │ │  cache   │  │ - Ensembl VEP  │
-     │   Port 5432    │ │ (Redis)  │  │ - Ensembl REST │
-     └────────────────┘ └──────────┘  │ - PubMed       │
-                                      └────────────────┘
-```
+For daily development, `make hybrid-up` starts only PostgreSQL and Redis; the
+[README](../../README.md#quick-start) shows how to run the apps next to them.
 
----
+## Run in production
+
+1. Create the networks, once:
+
+   ```bash
+   docker network create npm_default      # the network NPM uses
+   docker network create hnf1b_internal
+   ```
+
+2. Create `.env.docker` from `.env.docker.example` and set the
+   [required values](#configuration).
+
+3. Check the configuration and start:
+
+   ```bash
+   python3 docker/tests/check_prod_config.py   # no published port, no leaked secret
+   make docker-npm-bg
+   make docker-health
+   ```
+
+4. Add the proxy hosts in NPM, each with an SSL certificate and *Force SSL*:
+
+   | Domain | Forward to | Notes |
+   |---|---|---|
+   | `hnf1b.org`, `www.hnf1b.org` | `http://hnf1b_frontend:8080` | Serves the web app and the API under `/api/` |
+   | `mcp.hnf1b.org` | `http://hnf1b_mcp:8788` | See [MCP server](#mcp-server) |
+   | `api.hnf1b.org` (optional) | `http://hnf1b_api:8000` | For API clients outside the browser |
+
+The web app must call the API on its own host, which is the default
+(`VITE_API_URL=/api/v2`). With a separate API host the browser hides the CSRF
+cookie from the page, so a reload or an expired token logs the user out. If you
+must use a separate host, also set `CSRF_COOKIE_DOMAIN` (see
+[Configuration](#configuration)). `VITE_API_URL` is built into the image: rebuild the frontend after a
+change.
+
+The production overlay (`docker/docker-compose.npm.yml`) publishes no ports. It
+runs the application containers as a non-root user with a read-only file system,
+drops capabilities and sets CPU and memory limits.
+
+To update, take a [backup](#backup-and-restore), check out the new version and run
+`make docker-npm-bg` again. The migration service runs first; if it fails, the API
+does not start.
 
 ## Configuration
 
-### Environment Variables
+`.env.docker.example` documents every variable. These have no usable default:
 
-Create a root `.env.docker` file:
+| Variable | Value |
+|---|---|
+| `POSTGRES_PASSWORD` | Read only when the database volume is created. A later change here does not change the password in the database. |
+| `JWT_SECRET` | At least 32 characters, from `openssl rand -hex 32`. Changing it logs everyone out. |
+| `ADMIN_PASSWORD` | Password of the first administrator |
+| `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` | Mail server. Production requires `EMAIL_BACKEND=smtp`. |
+| `CORS_ORIGINS` | Public addresses of the web app |
 
-```bash
-# Copy example configuration
-cp .env.docker.example .env.docker
-```
+Outside `ENVIRONMENT=development` the API refuses to start if:
 
-#### Required Variables
+- `JWT_SECRET` is a placeholder (`CHANGE_ME...`) or has fewer than 32 characters
+- `ADMIN_PASSWORD` is empty, a placeholder or a common value such as `admin` or `password`
+- `AUTH_COOKIE_SECURE` is not `true`
+- `ENABLE_DEV_AUTH` or `ALLOW_REDIS_FALLBACK` is `true`
+- `ENVIRONMENT=production` and `EMAIL_BACKEND` is not `smtp`
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `POSTGRES_PASSWORD` | Database password | `SecurePass123!` |
-| `JWT_SECRET` | JWT signing key (32+ chars) | `openssl rand -hex 32` |
+Two optional variables concern the network:
 
-#### Optional Variables
+| Variable | Set it when |
+|---|---|
+| `TRUSTED_PROXY_IPS` | The API port is reachable from outside the server. Only these proxies may state the client address that the rate limits use. Unset, all private addresses are trusted, which is right while only containers reach the API. |
+| `CSRF_COOKIE_DOMAIN` | The web app uses a separate API host. Set the shared parent domain. |
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `POSTGRES_USER` | `hnf1b_user` | Database username |
-| `POSTGRES_DB` | `hnf1b_phenopackets` | Database name |
-| `DB_PORT_HOST` | `5433` | PostgreSQL host port |
-| `REDIS_PORT_HOST` | `6380` | Redis host port |
-| `API_PORT_HOST` | `8000` | API host port |
-| `FRONTEND_PORT_HOST` | `3000` | Frontend host port |
-| `DEBUG` | `false` | Enable debug mode |
-| `LOG_LEVEL_API` | `INFO` | API log level |
-| `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Allowed CORS origins |
-
-#### Admin User
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ADMIN_USERNAME` | `admin` | Admin username |
-| `ADMIN_EMAIL` | `admin@hnf1b.local` | Admin email |
-| `ADMIN_PASSWORD` | (none) | Admin password (required for creation) |
-
-### Data Import Settings
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ENABLE_DATA_IMPORT` | `false` | Enable automatic data sync on startup |
-| `GOOGLE_SHEETS_ID` | (hardcoded default) | Google Sheets ID for phenopacket import |
-
----
-
-## Deployment Modes
-
-### Local Development
-
-For development with ports exposed (requires `.env.docker` with
-`ENVIRONMENT=development` + `ADMIN_PASSWORD`; see Quick Start above):
+`ADMIN_USERNAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` create the account on the
+first start. Later starts never change an existing account. To recover a lost
+administrator login, set the new password in `.env.docker`, recreate the API
+container with `make docker-npm-bg` and run:
 
 ```bash
-# Start services (loads .env.docker via --env-file)
-make dev-up
-# equivalently:
-#   docker compose -f docker/docker-compose.yml --env-file .env.docker up -d --build
-
-# Stop services (preserves volumes)
-make dev-down
-
-# Stop and remove volumes (CLEAN RESET — destroys all DB data)
-docker compose -f docker/docker-compose.yml --env-file .env.docker down -v
+docker exec hnf1b_api_npm python scripts/create_admin_user.py --reset
 ```
 
-> Omitting `--env-file` (or leaving `ENVIRONMENT` unset) boots the stack in
-> production mode, where the API refuses to start with an empty `ADMIN_PASSWORD`.
+This sets the password, restores the administrator role, unlocks and reactivates
+the account, and ends its sessions.
 
-### Production with NPM
+## What happens at start-up
 
-For production behind Nginx Proxy Manager:
+1. `hnf1b_migrate` applies pending database migrations and exits.
+2. `hnf1b_api` creates missing reference data: the GRCh38 assembly and the HNF1B
+   gene, transcript, exons and protein domains.
+3. It creates the administrator account if it does not exist.
+4. Only with `ENABLE_DATA_IMPORT=true`: it imports the individuals if the database
+   is empty, then fetches missing publication metadata (PubMed), variant
+   annotations (Ensembl VEP) and chr17q12 genes (Ensembl).
+5. It starts the API server.
+
+A failure in steps 2 to 4 is logged as a warning and does not stop the API, so
+check the log after a first start.
+
+## Import and sync data
+
+The import of individuals reads a pinned local snapshot, never Google Sheets
+directly. It is off unless `SOURCE_IMPORT_ENABLED=true` and all other
+`SOURCE_IMPORT_*` variables in `.env.docker` are set.
+
+| Data | Production container | Local backend |
+|---|---|---|
+| Individuals | `make docker-import-full` | `make phenopackets-migrate` |
+| Publication metadata (PubMed) | `make docker-publications-sync` | `make publications-sync` |
+| Variant annotations (VEP) | `make docker-variants-sync` | `make variants-sync` |
+| Reference data | `make docker-reference-init` | `make reference-init` |
+| chr17q12 genes (Ensembl) | `make docker-genes-sync` | `make genes-sync` |
+| Publication full text for search | - | `make publications-backfill` |
+
+`make docker-import-full-with-sync` runs the import and all syncs, and stops at the
+first failure. The syncs fetch what is missing, so they are safe to repeat.
+
+Administrators can also start the syncs in the web app under `/admin`, or through
+the API:
 
 ```bash
-# 1. Configure production environment
-cp .env.docker.example .env.docker
-vim .env.docker  # Set production values
-
-# 2. Create NPM network
-docker network create npm_default
-
-# 3. Deploy with production overlay
-docker compose \
-  -f docker/docker-compose.yml \
-  -f docker/docker-compose.npm.yml \
-  --env-file .env.docker \
-  up -d --build
-```
-
-Production overlay features:
-- No exposed ports (NPM handles routing)
-- Security hardening (read-only filesystem, dropped capabilities)
-- Resource limits (CPU/memory)
-- Non-root user execution
-
----
-
-## Automatic Data Sync
-
-### Sync Pipeline Overview
-
-The container entrypoint runs this pipeline on every start:
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    Container Startup Pipeline                        │
-├─────────────────────────────────────────────────────────────────────┤
-│  1. Wait for PostgreSQL                                              │
-│  2. Run Alembic migrations ─────────────────────────────────────────│─► Idempotent (every start)
-│  3. Ensure reference data (GRCh38 + HNF1B + transcript/exons/        │
-│     domains + cross-refs) ──────────────────────────────────────────│─► Idempotent (every start)
-│  4. Create admin user (if credentials set)                           │
-│  5. ENABLE_DATA_IMPORT=true?  (heavy / external — opt-in)           │
-│     ├── Import phenopackets (if empty) ─────────────────────────────│─► One-time
-│     ├── Sync publication metadata ──────────────────────────────────│─► Idempotent
-│     ├── Sync VEP annotations ───────────────────────────────────────│─► Idempotent
-│     └── Sync chr17q12 genes ────────────────────────────────────────│─► Idempotent
-│  6. Start uvicorn                                                    │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-Reference data is **essential static seed** the app contract depends on
-(`get_gene_context`), so it is initialized on **every** start regardless of
-`ENABLE_DATA_IMPORT`. The heavy/external syncs (phenopackets from Google Sheets,
-PubMed, Ensembl) remain behind `ENABLE_DATA_IMPORT=true`. All steps are
-**idempotent** (safe to run repeatedly).
-
-### Reference Data Initialization
-
-Seeds (and self-heals) core genomic reference data on every container start:
-
-| Data | Description |
-|------|-------------|
-| GRCh38 Genome | Reference genome assembly |
-| HNF1B Gene | chr17:36,098,063-36,112,306 + NCBI/HGNC/OMIM cross-refs |
-| NM_000458.4 Transcript | Canonical transcript |
-| Exon coordinates | 9 exons |
-| Protein domains | 4 domains from UniProt P35680 |
-
-**Idempotency:** each item is created only if missing, and a gene left by the
-chr17q12 region sync without NCBI/HGNC/OMIM cross-references is **healed** (the
-init no longer short-circuits on a coarse "genome exists" check).
-
-**Script:** `backend/scripts/sync_reference_data.py --init` (run manually with
-`make reference-init`).
-
-### chr17q12 Genes Sync
-
-Fetches all genes in the chr17q12 deletion syndrome region from Ensembl REST API.
-
-| Parameter | Value |
-|-----------|-------|
-| Region | chr17:36,000,000-39,900,000 |
-| Expected genes | ~70 |
-| Source | Ensembl REST API (`/overlap/region`) |
-
-**Trigger condition:** Runs if fewer than 60 chr17q12 genes exist.
-
-**Script:** `backend/scripts/sync_reference_data.py --genes`
-
-**API endpoint:** `GET https://rest.ensembl.org/overlap/region/human/17:36000000-39900000?feature=gene`
-
-### Publication Metadata Sync
-
-Fetches publication metadata (title, authors, year, DOI) from PubMed for all PMIDs referenced in phenopackets.
-
-| Data | Source |
-|------|--------|
-| Titles | PubMed |
-| Authors | PubMed |
-| Year | PubMed |
-| DOI | PubMed |
-
-**Trigger condition:** Runs if cached publications < unique PMIDs in database.
-
-**Script:** `backend/scripts/sync_publication_metadata.py`
-
-**API endpoint:** NCBI E-utilities (efetch)
-
-### VEP Variant Annotations
-
-Fetches variant effect predictions from Ensembl VEP API for all VCF variants in phenopackets.
-
-| Annotation | Description |
-|------------|-------------|
-| Consequence | e.g., `missense_variant`, `splice_donor_variant` |
-| Impact | HIGH, MODERATE, LOW, MODIFIER |
-| CADD scores | Deleteriousness prediction |
-| gnomAD frequencies | Population allele frequencies |
-| HGVS notation | c. and p. nomenclature |
-
-**Trigger condition:** Runs if cached annotations < unique variants in database.
-
-**Script:** `backend/scripts/sync_variant_annotations.py`
-
-**API endpoint:** `POST https://rest.ensembl.org/vep/human/hgvs`
-
-**Note:** VEP API is rate-limited. The sync includes automatic retry logic and respects rate limits.
-
----
-
-## Admin Dashboard
-
-The Admin Dashboard provides a web interface for monitoring and triggering sync operations.
-
-**URL:** http://localhost:3000/admin (requires login)
-
-### Reference Data Section
-
-| Metric | Description |
-|--------|-------------|
-| Reference Data | GRCh38 genome presence |
-| chr17q12 Genes | Count of synced genes |
-| HNF1B Gene | HNF1B presence and coordinates |
-
-**Actions:**
-- **Sync Genes** - Trigger chr17q12 genes sync
-
-### Annotations Section
-
-| Metric | Description |
-|--------|-------------|
-| Publication Metadata | Cached publications count |
-| VEP Annotations | Cached variant annotations count |
-
-**Actions:**
-- **Sync Publications** - Trigger PubMed metadata sync
-- **Sync Variants** - Trigger VEP annotation sync
-
-### Status Indicators
-
-- **Green progress bar (100%)** - Data up to date
-- **Yellow progress bar (<100%)** - Sync needed
-- **Red errors** - Sync failed (check logs)
-
----
-
-## Manual Sync Commands
-
-### From Host (Makefile)
-
-```bash
-# Initialize reference data
-make reference-init
-
-# Sync chr17q12 genes
-make genes-sync
-
-# Sync publication metadata
-make publications-sync
-
-# Sync VEP annotations
-make annotations-sync
-```
-
-### Inside Container
-
-```bash
-# Enter API container
-docker compose -f docker/docker-compose.yml exec hnf1b_api bash
-
-# Initialize reference data
-python scripts/sync_reference_data.py --init
-
-# Sync chr17q12 genes
-python scripts/sync_reference_data.py --genes
-
-# Dry run (no changes)
-python scripts/sync_reference_data.py --genes --dry-run
-
-# Limit for testing
-python scripts/sync_reference_data.py --genes --limit 10
-
-# Show current status
-python scripts/sync_reference_data.py --status
-
-# Sync publications
-python scripts/sync_publication_metadata.py
-
-# Sync VEP annotations
-python scripts/sync_variant_annotations.py
-```
-
-### Via Admin API
-
-```bash
-# Trigger genes sync (requires auth)
-curl -X POST http://localhost:8000/api/v2/admin/reference/sync-genes \
+curl -X POST https://hnf1b.org/api/v2/admin/sync/publications \
   -H "Authorization: Bearer <token>"
-
-# Trigger publications sync
-curl -X POST http://localhost:8000/api/v2/admin/publications/sync \
-  -H "Authorization: Bearer <token>"
-
-# Trigger VEP sync
-curl -X POST http://localhost:8000/api/v2/admin/variants/sync \
-  -H "Authorization: Bearer <token>"
+# also: /admin/sync/variants, /admin/sync/genes, /admin/sync/reference/init
 ```
 
----
-
-## Volumes and Persistence
-
-| Volume | Purpose | Mount Point |
-|--------|---------|-------------|
-| `hnf1b_postgres_data` | PostgreSQL data | `/var/lib/postgresql/data` |
-| `hnf1b_redis_data` | Redis AOF persistence | `/data` |
-
-### Backup Database
+## Backup and restore
 
 ```bash
-# Using Makefile
-make docker-db-backup
-
-# Manual
-docker compose -f docker/docker-compose.yml exec -T hnf1b_db \
-  pg_dump -U hnf1b_user hnf1b_phenopackets > backup_$(date +%Y%m%d).sql
+make docker-db-backup                                        # writes backups/hnf1b_backup_<date>.dump
+make docker-db-restore FILE=backups/hnf1b_backup_<date>.dump
 ```
 
-### Restore Database
+The backup is written, read back in full and only then given its final name. The
+last 7 dumps are kept (`BACKUP_KEEP`); a failed run deletes nothing. Copy the dumps
+to another machine: they contain password hashes and unpublished curation data.
+
+The restore asks first. It loads the dump into a new database and swaps it in only
+if every statement succeeded; the API is stopped just for the swap. The previous
+database stays on the server as `<name>_before_<timestamp>` until you delete it with
+the command that the script prints. If the restored schema is from another version,
+the API stays stopped and the script says what to run.
+
+Backups from older versions (`hnf1b_backup_*.sql.gz`) can still be restored and are
+never deleted automatically.
+
+## MCP server
+
+In NPM, forward `mcp.hnf1b.org` to `http://hnf1b_mcp:8788` and add this under
+*Advanced*, so that streamed responses are not held back:
+
+```nginx
+proxy_buffering off;
+proxy_read_timeout 300s;
+proxy_send_timeout 300s;
+```
+
+The server itself rejects browser origins that are not in
+`HNF1B_MCP_ALLOWED_ORIGINS`. It limits each client to 5 requests per second and takes
+the client address from the proxy only if the proxy is in
+`HNF1B_MCP_TRUSTED_PROXIES`. The `make docker-npm*` targets fill in the range of the
+NPM network. If you call `docker compose` yourself, set the variable in
+`.env.docker`, or everyone behind the proxy shares one limit. The container receives only the variables that the production overlay
+names, never the database or JWT secrets.
 
 ```bash
-# Stop API first
-docker compose -f docker/docker-compose.yml stop hnf1b_api
-
-# Restore
-docker compose -f docker/docker-compose.yml exec -T hnf1b_db \
-  psql -U hnf1b_user -d hnf1b_phenopackets < backup_20250109.sql
-
-# Restart API
-docker compose -f docker/docker-compose.yml start hnf1b_api
+curl https://mcp.hnf1b.org/health     # {"status": "ok"}
 ```
 
----
+To use it from Claude, add `https://mcp.hnf1b.org/mcp` as a custom connector under
+*Settings → Connectors*. See the [MCP README](../../mcp/README.md) for the tools.
 
 ## Troubleshooting
 
-### Check Container Health
-
 ```bash
-# View container status
-docker compose -f docker/docker-compose.yml ps
-
-# View logs
-docker compose -f docker/docker-compose.yml logs -f hnf1b_api
-
-# Check health endpoints
-curl http://localhost:8000/health
-curl http://localhost:8000/api/v2/health
+make docker-health                    # state of every container (local and production)
+make docker-logs-api                  # production; for the local stack: make dev-logs
+curl http://localhost:8000/health     # local; in production: https://hnf1b.org/api/v2/docs
 ```
 
-### Common Issues
+**The API container restarts.** Its log names the setting that the start-up checks
+refused. Most often this is a placeholder, a short `JWT_SECRET` or a missing SMTP
+value.
 
-#### Ensembl API Errors (500/503)
+**`hnf1b_migrate` failed.** The API does not start. Read its log with
+`docker logs hnf1b_migrate_npm` (locally `hnf1b_migrate`), fix the cause and start
+the stack again.
 
-```
-[ERROR] VEP annotation sync failed with 198 error(s)
-Error: HTTP 503 from rest.ensembl.org
-```
+**Password authentication failed for the database.** The volume was created with
+another `POSTGRES_PASSWORD`. Use that one, or change it in the database with
+`ALTER USER`.
 
-**Cause:** Ensembl REST API temporary outage.
+**The database is empty after the first start.** The import is off by default. See
+[Import and sync data](#import-and-sync-data).
 
-**Solution:** Wait and retry. Use Admin Dashboard "Sync Variants" button or:
-```bash
-docker compose -f docker/docker-compose.yml exec hnf1b_api \
-  python scripts/sync_variant_annotations.py
-```
+**The VEP sync reports errors 500 or 503.** Ensembl is unavailable. Repeat the sync
+later; annotations that are already stored are kept.
 
-#### Database Connection Failed
+## See also
 
-```
-[ERROR] Failed to connect to database
-```
-
-**Solution:**
-```bash
-# Check if database is ready
-docker compose -f docker/docker-compose.yml logs hnf1b_db
-
-# Verify healthcheck
-docker compose -f docker/docker-compose.yml exec hnf1b_db \
-  pg_isready -U hnf1b_user -d hnf1b_phenopackets
-```
-
-#### JWT_SECRET Not Set
-
-```
-[ERROR] JWT_SECRET is empty - application will exit
-```
-
-**Solution:**
-```bash
-# Generate secure secret
-openssl rand -hex 32
-
-# Add to .env.docker
-echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env.docker
-```
-
-#### Data Import Not Running
-
-**Symptom:** Container starts but no data is imported.
-
-**Solution:** Ensure `ENABLE_DATA_IMPORT=true`:
-```bash
-ENABLE_DATA_IMPORT=true docker compose -f docker/docker-compose.yml up -d
-```
-
-Or add to `.env.docker`:
-```bash
-ENABLE_DATA_IMPORT=true
-```
-
-### View Sync Status
-
-```bash
-# Check reference data status
-docker compose -f docker/docker-compose.yml exec hnf1b_api \
-  python scripts/sync_reference_data.py --status
-```
-
-Expected output:
-```
-======================================================================
-Reference Data Status
-======================================================================
-
-Genomes:
-  - Count: 1
-  - GRCh38 present: True
-
-Genes:
-  - Total: 176
-  - HNF1B present: True
-  - chr17q12 region: 175
-
-Transcripts:
-  - Count: 1
-
-Exons:
-  - Count: 9
-
-Protein Domains:
-  - Count: 4
-
-Status: Reference data initialized
-Status: chr17q12 genes synced
-```
-
----
-
-## MCP Server — mcp.hnf1b.org
-
-The HNF1B MCP sidecar (`hnf1b_mcp`) runs on port **8788** and is exposed via
-Nginx Proxy Manager in the same way as the API and frontend.
-
-### NPM Proxy Host: mcp.hnf1b.org → hnf1b_mcp:8788
-
-1. In the NPM dashboard, go to **Proxy Hosts → Add Proxy Host**.
-2. Fill in the **Details** tab:
-
-   | Field | Value |
-   |---|---|
-   | Domain Names | `mcp.hnf1b.org` |
-   | Scheme | `http` |
-   | Forward Hostname / IP | `hnf1b_mcp` |
-   | Forward Port | `8788` |
-   | Cache Assets | Off |
-   | Block Common Exploits | On |
-   | Websockets Support | Off |
-
-3. On the **SSL** tab, select **Request a new SSL Certificate** (Let's Encrypt),
-   tick **Force SSL** and **HTTP/2 Support**, enter a valid e-mail address, and
-   accept the Let's Encrypt ToS.
-
-4. On the **Advanced** tab, add the following custom Nginx directives to disable
-   proxy buffering (required for Server-Sent Events / Streamable HTTP), set
-   generous timeouts, and restrict the `Origin` header to the allowed clients:
-
-   ```nginx
-   # Required for MCP Streamable HTTP (SSE keep-alive)
-   proxy_buffering off;
-   proxy_read_timeout 300s;
-   proxy_send_timeout 300s;
-
-   # Origin allowlist — only Claude.ai and direct (no-origin) callers
-   set $allowed_origin 0;
-   if ($http_origin = "https://claude.ai")  { set $allowed_origin 1; }
-   if ($http_origin = "https://claude.com") { set $allowed_origin 1; }
-   if ($http_origin = "")                   { set $allowed_origin 1; }
-   if ($allowed_origin = 0) {
-       return 403;
-   }
-   ```
-
-5. Click **Save**. NPM will obtain the Let's Encrypt certificate and activate
-   the proxy.
-
-6. Verify the endpoint:
-
-   ```bash
-   curl https://mcp.hnf1b.org/health
-   # Expected: {"status": "ok"}
-   ```
-
-### Registering the connector in Claude.ai
-
-1. Open **Claude.ai → Settings → Connectors**.
-2. Click **Add custom connector**.
-3. Enter the connector URL: `https://mcp.hnf1b.org/mcp`
-4. Click **Save**.
-
-Claude will call `hnf1b_get_capabilities` on the next session start to
-discover the full tool inventory.
-
----
-
-## See Also
-
-- [Admin Guide: Updating Annotations](../admin/update-annotations.md)
-- [API Documentation](../api/README.md)
-- [Variant Annotation API](../api/variant-annotation.md)
-- [MCP Server README](../../mcp/README.md)
+- [Updating reference annotations](../admin/update-annotations.md)
+- [API reference](../api/README.md)

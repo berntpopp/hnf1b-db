@@ -152,15 +152,19 @@ export interface paths {
         put?: never;
         /**
          * Start publication metadata sync
-         * @description Initiates a background task to sync publication metadata from PubMed.
+         * @description Starts a background task that fetches publication data for all PMIDs cited
+         *         by phenopackets.
          *
          *         **Process:**
-         *         1. Identifies PMIDs in phenopackets without cached metadata (or all if force=true)
-         *         2. Fetches metadata from PubMed API (respecting rate limits)
-         *         3. Stores permanently in database
+         *         1. Finds cited PMIDs without a citation, and those whose abstract and full
+         *            text were never fetched completely or are out of date
+         *         2. Fetches them from PubMed, PubTator3 and Europe PMC within their rate limits
+         *         3. Stores the results. When a service gives no answer, stored data stays.
          *
          *         **Parameters:**
-         *         - force: If true, re-fetch all publications even if already synced
+         *         - force: Also re-fetch the citations that are already stored
+         *
+         *         If a publication sync is already running, that task is returned.
          *
          *         **Requires:** Admin authentication
          */
@@ -241,7 +245,10 @@ export interface paths {
          *         3. Stores permanently in database
          *
          *         **Parameters:**
-         *         - force: If true, re-fetch all variant annotations even if already cached
+         *         - force: If true, re-fetch all variant annotations even if already cached.
+         *           A stored annotation stays until its replacement has arrived.
+         *
+         *         If a variant sync is already running, that task is returned.
          *
          *         **Key optimization:** Only syncs unique variants, not per-phenopacket.
          *
@@ -287,9 +294,13 @@ export interface paths {
          * Change Password
          * @description Change current user's password.
          *
+         *     Ends every existing session of the user and starts a new one for the
+         *     caller, so only this browser stays signed in.
+         *
          *     **Returns:**
          *     - 200: Password changed successfully
          *     - 401: Current password incorrect
+         *     - 429: Too many attempts for this account
          */
         post: operations["change_password_api_v2_auth_change_password_post"];
         delete?: never;
@@ -339,13 +350,16 @@ export interface paths {
          *     **Security:**
          *     - Password verified with Argon2id (or legacy bcrypt via fallback)
          *     - Legacy bcrypt hashes transparently upgrade to Argon2id on login
-         *     - Account lockout after 5 failed attempts (15 min)
+         *     - Account lockout after 5 failed attempts (15 min). A locked account
+         *       answers exactly like a wrong password, whatever password is sent, so a
+         *       lockout neither confirms a guess nor reveals that the account exists.
+         *       Sessions that are already open keep working.
          *     - Tokens signed with JWT_SECRET
          *
          *     **Returns:**
          *     - 200: Login successful with cookie-backed refresh session
-         *     - 401: Invalid credentials
-         *     - 423: Account locked
+         *     - 401: Invalid credentials or account locked
+         *     - 403: Account inactive
          */
         post: operations["login_api_v2_auth_login_post"];
         delete?: never;
@@ -434,8 +448,8 @@ export interface paths {
          * Request Password Reset
          * @description Request a password reset email.
          *
-         *     Always returns 202 regardless of whether the email exists —
-         *     constant-time anti-enumeration per OWASP Forgot Password Cheat Sheet.
+         *     Always returns 202 regardless of whether the email exists, and does not
+         *     wait for the mail server — see the OWASP Forgot Password Cheat Sheet.
          */
         post: operations["request_password_reset_api_v2_auth_password_reset_request_post"];
         delete?: never;
@@ -466,6 +480,8 @@ export interface paths {
          *     **Returns:**
          *     - 200: New access token and rotated auth cookies
          *     - 401: Anonymous probe (no session cookie) — see #288
+         *     - 401 with code ``refresh_race``: a parallel request has just rotated this
+         *       token. Cookies are left alone; retry once with the new cookie.
          *     - 403: Session cookie present but CSRF check fails
          */
         post: operations["refresh_access_token_api_v2_auth_refresh_post"];
@@ -521,7 +537,7 @@ export interface paths {
          *
          *     **Security:**
          *     - Admin access required
-         *     - Password hashed with bcrypt
+         *     - Password hashed with Argon2id
          *     - Validates username/email uniqueness
          *
          *     **Returns:**
@@ -584,6 +600,7 @@ export interface paths {
          *     - 200: User updated successfully
          *     - 403: Not admin
          *     - 404: User not found
+         *     - 409: Email already in use, or this is the only active admin
          */
         put: operations["update_user_api_v2_auth_users__user_id__put"];
         post?: never;
@@ -599,6 +616,7 @@ export interface paths {
          *     - 403: Not admin
          *     - 404: User not found
          *     - 400: Cannot delete own account
+         *     - 409: User has authored content; deactivate the account instead
          */
         delete: operations["delete_user_api_v2_auth_users__user_id__delete"];
         options?: never;
@@ -669,166 +687,6 @@ export interface paths {
          * @description Verify email address using a credential token.
          */
         post: operations["verify_email_api_v2_auth_verify_email__token__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/diabetes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Diabetes Cases
-         * @description Get all cases with diabetes.
-         */
-        get: operations["get_diabetes_cases_api_v2_clinical_diabetes_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/genital-abnormalities": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Genital Abnormalities
-         * @description Get all cases with genital tract abnormalities.
-         */
-        get: operations["get_genital_abnormalities_api_v2_clinical_genital_abnormalities_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/hypomagnesemia": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Hypomagnesemia Cases
-         * @description Get all cases with hypomagnesemia.
-         */
-        get: operations["get_hypomagnesemia_cases_api_v2_clinical_hypomagnesemia_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/kidney-morphology": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Kidney Morphology
-         * @description Get cases with kidney morphological abnormalities.
-         */
-        get: operations["get_kidney_morphology_api_v2_clinical_kidney_morphology_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/liver-abnormalities": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Liver Abnormalities
-         * @description Get all cases with liver abnormalities.
-         */
-        get: operations["get_liver_abnormalities_api_v2_clinical_liver_abnormalities_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/multisystem-involvement": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Multisystem Involvement
-         * @description Get cases with multiple system involvement.
-         */
-        get: operations["get_multisystem_involvement_api_v2_clinical_multisystem_involvement_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/pancreatic-abnormalities": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Pancreatic Abnormalities
-         * @description Get all cases with pancreatic abnormalities.
-         */
-        get: operations["get_pancreatic_abnormalities_api_v2_clinical_pancreatic_abnormalities_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/clinical/renal-insufficiency": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Renal Insufficiency Cases
-         * @description Get all cases with renal insufficiency, optionally filtered by stage.
-         */
-        get: operations["get_renal_insufficiency_cases_api_v2_clinical_renal_insufficiency_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -941,155 +799,6 @@ export interface paths {
          * @description Clear the resolved flag on a comment.
          */
         post: operations["unresolve_comment_api_v2_comments__comment_id__unresolve_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/hpo/autocomplete": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Autocomplete Hpo Terms
-         * @description Autocomplete endpoint optimized for frontend typeahead/dropdown.
-         *
-         *     Returns a simplified list of terms suitable for dropdown displays.
-         *
-         *     Args:
-         *         q: Partial search term
-         *         limit: Maximum number of suggestions
-         *
-         *     Returns:
-         *         List of HPO terms with ID and name
-         */
-        get: operations["autocomplete_hpo_terms_api_v2_hpo_autocomplete_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/hpo/common-terms": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Common Hpo Terms
-         * @description Get commonly used HPO terms for HNF1B-related conditions.
-         *
-         *     This endpoint returns a curated list of frequently used HPO terms
-         *     to help users quickly select relevant phenotypes.
-         *
-         *     Args:
-         *         category: Optional category filter
-         *
-         *     Returns:
-         *         List of common HPO terms
-         */
-        get: operations["get_common_hpo_terms_api_v2_hpo_common_terms_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/hpo/search": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Search Hpo Terms
-         * @description Proxy search requests to HPO JAX API.
-         *
-         *     This endpoint forwards search queries to the official HPO API
-         *     and returns results, handling any CORS issues that might arise
-         *     when the frontend tries to call the HPO API directly.
-         *
-         *     Args:
-         *         q: Search query (minimum 2 characters)
-         *         max_results: Maximum number of results to return
-         *
-         *     Returns:
-         *         Search results from HPO JAX API
-         */
-        get: operations["search_hpo_terms_api_v2_hpo_search_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/hpo/term/{term_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Hpo Term
-         * @description Get details for a specific HPO term.
-         *
-         *     Args:
-         *         term_id: HPO term ID (e.g., "HP:0001234" or "HP_0001234")
-         *
-         *     Returns:
-         *         Detailed information about the HPO term
-         */
-        get: operations["get_hpo_term_api_v2_hpo_term__term_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/hpo/validate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Validate Hpo Terms
-         * @description Validate a list of HPO term IDs.
-         *
-         *     Useful for validating user input before submission.
-         *     Uses local ontology service for fast validation (no N+1 API calls).
-         *
-         *     Args:
-         *         term_ids: Comma-separated HPO term IDs (e.g., "HP:0001234,HP:0005678")
-         *
-         *     Returns:
-         *         Validation results for each term
-         *
-         *     Performance:
-         *         - Uses local ontology mappings (instant validation)
-         *         - Falls back to cached API results
-         *         - Avoids N+1 external API calls
-         */
-        get: operations["validate_hpo_terms_api_v2_hpo_validate_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1518,11 +1227,12 @@ export interface paths {
          *     - Transcript (c. notation): e.g., "c.1654-2A>T"
          *     - Protein (p. notation): e.g., "p.Arg177Ter"
          *     - Variant ID: e.g., "Var1", "ga4gh:VA.xxx"
-         *     - HG38 Coordinates: e.g., "chr17:36098063"
+         *     - HG38 Coordinates: e.g., "chr17:37739439"
          *
          *     **Filters:**
          *     - variant_type: SNV, deletion, duplication, insertion, CNV
-         *     - classification: PATHOGENIC, LIKELY_PATHOGENIC, etc.
+         *     - classification: PATHOGENIC, LIKELY_PATHOGENIC, etc. When reports disagree the
+         *       most severe class counts and ``classification_conflict`` is true
          *     - gene: HNF1B
          *     - consequence: Frameshift, Nonsense, Missense, etc.
          *     - domain: POU-Specific Domain, POU Homeodomain, etc.
@@ -1545,7 +1255,10 @@ export interface paths {
         };
         /**
          * Aggregate By Disease
-         * @description Aggregate phenopackets by disease.
+         * @description Count people per disease.
+         *
+         *     Each person counts once per disease, whatever the number of entries or label
+         *     spellings; a disease recorded as excluded does not count.
          *
          *     Uses materialized views when available for O(1) performance,
          *     falling back to published-head live queries.
@@ -1570,10 +1283,11 @@ export interface paths {
          * Aggregate By Feature
          * @description Aggregate phenopackets by phenotypic features.
          *
-         *     Returns phenotypic features with three counts:
-         *     - present_count: Features reported as present (excluded=false)
-         *     - absent_count: Features reported as absent (excluded=true)
-         *     - not_reported_count: Phenopackets without this feature reported
+         *     The unit is the person. Each person has one status per term, so the three counts
+         *     add up to the number of published people:
+         *     - present_count: People with the feature recorded as present at least once
+         *     - absent_count: People with the feature recorded only as absent (excluded=true)
+         *     - not_reported_count: People without this feature reported
          *
          *     The main 'count' field represents present_count for backwards compatibility.
          *
@@ -1581,6 +1295,32 @@ export interface paths {
          *     falling back to published-head live queries.
          */
         get: operations["aggregate_by_feature_api_v2_phenopackets_aggregate_by_feature_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/phenopackets/aggregate/ckd-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Ckd Summary
+         * @description Count distinct people with chronic kidney disease of any stage.
+         *
+         *     The stages are separate HPO terms, and one person can have several of them or be
+         *     in only one: neither the sum nor the maximum of the per-stage counts is the number
+         *     of people. Each person falls into exactly one of ``present``, ``absent`` and
+         *     ``not_reported``. Prevalence among assessed people is
+         *     ``present / (present + absent)``.
+         */
+        get: operations["get_ckd_summary_api_v2_phenopackets_aggregate_ckd_summary_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1602,10 +1342,11 @@ export interface paths {
          *
          *     The cohort encodes CKD stages as STANDALONE HPO feature terms (HP:0012623
          *     Stage 1 … HP:0003774 Stage 5, plus HP:0012622 unspecified CKD) — NOT as a
-         *     ``Stage`` modifier on a single CKD feature. This aggregates the present
-         *     occurrences of those terms (``settings.hpo_terms.ckd_stages``), using the same
-         *     present-count semantics as /by-feature so the two reconcile. ``percentage`` is
-         *     each stage's share of all staged-CKD annotations.
+         *     ``Stage`` modifier on a single CKD feature. This counts the people with each of
+         *     those terms present (``settings.hpo_terms.ckd_stages``), exactly like
+         *     ``present_count`` of /by-feature. Somebody with several stages counts in each of
+         *     them, so ``percentage`` is a stage's share of the sum of these counts, and the
+         *     number of people with CKD comes from /ckd-summary.
          */
         get: operations["aggregate_kidney_stages_api_v2_phenopackets_aggregate_kidney_stages_get"];
         put?: never;
@@ -1826,7 +1567,7 @@ export interface paths {
          *     Compares survival curves using different grouping strategies:
          *     - variant_type: CNV vs Truncating vs Non-truncating
          *     - disease_subtype: CAKUT vs CAKUT+MODY vs MODY
-         *     - pathogenicity: P/LP vs VUS vs LB
+         *     - pathogenicity: P/LP vs VUS (CNV carriers excluded)
          *     - protein_domain: POU-S vs POU-H vs TAD vs Other (missense only)
          *
          *     Supports multiple clinical endpoints:
@@ -1834,6 +1575,9 @@ export interface paths {
          *     - stage_5_ckd: Stage 5 CKD (ESRD)
          *     - any_ckd: Any CKD diagnosis
          *     - current_age: Age at last follow-up (universal endpoint)
+         *
+         *     Each person contributes one observation, to one group, and only if at least one
+         *     CKD term is recorded as present or excluded.
          *
          *     Returns:
          *         Survival curves with Kaplan-Meier estimates, 95% CIs, and log-rank tests
@@ -2015,15 +1759,17 @@ export interface paths {
          *     FDR correction and Cohen's h effect size. Four comparison modes
          *     are supported:
          *
-         *     1. Truncating vs Non-truncating (all variants)
-         *     2. Truncating vs Non-truncating (excluding large CNVs ≥50kb)
-         *     3. CNVs (17q del/dup ≥50kb) vs Non-CNV variants
-         *     4. CNV deletions vs CNV duplications
+         *     1. Truncating (CNVs included) vs Non-truncating
+         *     2. Truncating vs Non-truncating, without carriers of CNVs ≥50kb
+         *     3. Carriers of CNVs (17q del/dup ≥50kb) vs everybody else
+         *     4. Carriers of 17q deletions vs 17q duplications
          *
-         *     See ``variant_sql.build_group_conditions`` for the classification
-         *     rules. The response is byte-identical to the pre-Wave-4 flat
-         *     module; the Wave 4 HTTP surface baseline fixture
-         *     ``phenopackets_compare_variant_types.json`` locks this in.
+         *     Only published records with a P/LP variant are included. The unit is the
+         *     person: someone with several variants is counted once, in the most severe group
+         *     (CNV > Truncating > Non-truncating).
+         *
+         *     ``metadata.significant_count`` and ``metadata.total_phenotypes_compared`` describe
+         *     every phenotype tested, not only the ``limit`` returned.
          */
         get: operations["compare_variant_types_api_v2_phenopackets_compare_variant_types_get"];
         put?: never;
@@ -2083,9 +1829,13 @@ export interface paths {
         };
         /**
          * Search Phenopackets
-         * @description Advanced phenopacket search with full-text and structured filters.
+         * @description Search phenopackets with full-text and structured filters.
          *
-         *     Uses cursor-based pagination for stable results during browsing.
+         *     Without ``sort``, results are ordered by relevance when ``q`` is given, then
+         *     newest first.
+         *
+         *     **Visibility:** anonymous callers and viewers search published content only.
+         *     Curators search all non-archived records, including drafts.
          */
         get: operations["search_phenopackets_api_v2_phenopackets_search_get"];
         put?: never;
@@ -2105,7 +1855,7 @@ export interface paths {
         };
         /**
          * Get Search Facets
-         * @description Get facet counts for search filters based on current search criteria.
+         * @description Get facet counts for the records that the same search would return.
          */
         get: operations["get_search_facets_api_v2_phenopackets_search_facets_get"];
         put?: never;
@@ -2143,22 +1893,15 @@ export interface paths {
          *     - ``state='published'`` → clone-to-draft (§6.1): a new revision row is
          *       created, ``editing_revision_id`` and ``draft_owner_id`` are set, the
          *       public head pointer remains unchanged (I1).
-         *     - ``state ∈ {draft, changes_requested}`` → in-place save (§6.3): the
-         *       working copy is updated in place, no new revision row is written.
+         *     - ``state ∈ {draft, changes_requested}`` → in-place save (§6.3): a
+         *       ``draft_saved`` revision is appended and becomes the open draft.
          *     - Any other state → 409 ``invalid_transition`` (withdraw or resubmit first).
-         *
-         *     Exception → HTTP mapping:
-         *     - ``RecordNotFound``     → 404 not found / soft-deleted during race
-         *     - ``RevisionMismatch``  → 409 revision_mismatch
-         *     - ``EditInProgress``    → 409 edit_in_progress
-         *     - ``ForbiddenNotOwner`` → 403 forbidden_not_owner
-         *     - ``InvalidTransition`` → 409 invalid_transition
          *
          *     Raises:
          *         404: Phenopacket not found or soft-deleted
          *         409: Conflict (revision mismatch, edit in progress, invalid state)
          *         403: Forbidden (not draft owner)
-         *         400: Validation error
+         *         400: Validation error, or a document id that is not this record's
          */
         put: operations["update_phenopacket_api_v2_phenopackets__phenopacket_id__put"];
         post?: never;
@@ -2291,6 +2034,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/phenopackets/{phenopacket_id}/discard-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard the open draft of a published phenopacket
+         * @description Abandon a published record's open draft (draft owner or admin).
+         *
+         *     Public content does not change, and the discarded revisions stay in the
+         *     history. Only a ``draft`` or ``changes_requested`` draft qualifies: withdraw
+         *     a candidate, or reopen an approved one, before discarding it. A record that
+         *     was never published returns 409 as well; delete or archive that instead.
+         *
+         *     Returns the same body as ``POST /{phenopacket_id}/transitions``.
+         */
+        post: operations["post_discard_draft_api_v2_phenopackets__phenopacket_id__discard_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/phenopackets/{phenopacket_id}/export": {
         parameters: {
             query?: never;
@@ -2344,6 +2114,34 @@ export interface paths {
          * @description Save exactly one observation through the append-only state service.
          */
         patch: operations["patch_report_api_v2_phenopackets__phenopacket_id__reports__observation_id__patch"];
+        trace?: never;
+    };
+    "/api/v2/phenopackets/{phenopacket_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Phenopacket
+         * @description Undo a soft delete (requires admin role).
+         *
+         *     The record returns with the state, draft, and owner it had when it was
+         *     deleted, so a published record is public again at once. ``revision`` is in
+         *     the delete response and in ``GET /{phenopacket_id}/revisions``.
+         *
+         *     Raises:
+         *         404: No phenopacket, live or deleted, has this ID
+         *         409: The phenopacket is not deleted, or the revision is stale
+         */
+        post: operations["restore_phenopacket_api_v2_phenopackets__phenopacket_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v2/phenopackets/{phenopacket_id}/revisions": {
@@ -2439,13 +2237,7 @@ export interface paths {
          *
          *     Returns ``{"phenopacket": PhenopacketResponse, "revision": RevisionResponse}``.
          *
-         *     HTTP error mapping:
-         *     - ``RecordNotFound``     → 404
-         *     - ``RevisionMismatch``    → 409  code=revision_mismatch
-         *     - ``InvalidTransition``   → 409  code=invalid_transition
-         *     - ``ForbiddenNotOwner``   → 403  code=forbidden_not_owner
-         *     - ``PermissionError``     → 403  code=forbidden_role
-         *     - unexpected ``RuntimeError`` → 500
+         *     ``routers/state_errors.py`` maps service failures to HTTP errors.
          */
         post: operations["post_transition_api_v2_phenopackets__phenopacket_id__transitions_post"];
         delete?: never;
@@ -2529,7 +2321,8 @@ export interface paths {
          *         PostgreSQL full-text search (always) fused with optional pgvector semantic
          *         search via Reciprocal Rank Fusion.
          *
-         *         **Read-only and public.** Returns license-gated open-access passages only.
+         *         **Read-only and public.** Returns license-gated open-access passages only, of
+         *         papers that a published record cites. Curators search all stored papers.
          *
          *         - `q`: free-text query (required).
          *         - `pmids`: comma-separated PMID filter (prefixed or bare).
@@ -2582,19 +2375,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Sync publication metadata from PubMed (admin only)
-         * @description Batch sync all publication metadata from PubMed for PMIDs found in phenopackets.
+         * Sync publication data from PubMed and Europe PMC (admin only)
+         * @description Fetches missing citations, and missing or outdated abstracts and open-access
+         *         full texts, for all PMIDs cited by phenopackets.
          *
          *         **Requires:** Admin authentication
          *
-         *         **Process:**
-         *         1. Find all unique PMIDs referenced in phenopackets
-         *         2. Filter out already-stored entries
-         *         3. Queue background task to fetch remaining from PubMed
-         *         4. Respects PubMed rate limits (3 req/sec without API key)
-         *
-         *         **Note:** This is an async operation. The endpoint returns immediately
-         *         and fetching continues in the background.
+         *         The endpoint returns immediately and fetching continues in the background.
+         *         Poll `/api/v2/admin/sync/publications/status` for its progress.
          */
         post: operations["sync_publications_api_v2_publications_sync_post"];
         delete?: never;
@@ -2611,15 +2399,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get publication metadata from PubMed
-         * @description Fetch publication metadata with permanent database storage.
-         *
-         *         **Features:**
-         *         - Permanent database storage (fetched once, stored forever)
-         *         - PMID validation (SQL injection prevention)
-         *         - Automatic retry with exponential backoff for transient failures
-         *         - Rate limit handling
-         *         - Standards compliance (GA4GH Phenopackets v2)
+         * Get publication metadata
+         * @description Returns the stored citation of a publication. A missing citation is fetched
+         *         from PubMed once and then stored, if a published record cites the PMID or if
+         *         a curator asks for it. For any other PMID the answer is 404.
          *
          *         **PMID Format:**
          *         - Accepts: `PMID:12345678` or `12345678`
@@ -2952,7 +2735,8 @@ export interface paths {
          * Global Search
          * @description Perform global full-text search across all entity types.
          *
-         *     Supports websearch query syntax:
+         *     Plain words rank full matches first, then matches of any word or part of a
+         *     label. Queries that use search operators match exactly what they say:
          *     - Quotes for exact phrases: `"HNF1B deletion"`
          *     - OR for alternatives: `deletion OR duplication`
          *     - Minus for exclusion: `HNF1B -missense`
@@ -3146,14 +2930,14 @@ export interface paths {
          *     - **Gene and transcript context** (MANE Select preferred)
          *
          *     **Supported Input Formats:**
-         *     - HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.36459258A>G`
-         *     - VCF: `17-36459258-A-G` or `chr17-36459258-A-G`
-         *     - rsID: `rs56116432`
+         *     - HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`
+         *     - VCF: `17-37739439-C-T` or `chr17-37739439-C-T`
+         *     - rsID: `rs1568670479`
          *
          *     **Performance:**
          *     - First call: ~500ms (VEP API call)
-         *     - Cached calls: ~10ms (from LRU cache)
-         *     - Rate limit: 15 requests/second
+         *     - Cached calls: ~10ms
+         *     - Rate limit: 5 requests/second per client
          *
          *     **Example Use Cases:**
          *     - Clinical interpretation of patient variants
@@ -3192,14 +2976,14 @@ export interface paths {
          *     - `VCF → HGVS`: Sequencing data to clinical report format
          *
          *     **Input Formats:**
-         *     - HGVS: `NM_000458.4:c.544G>A`, `NC_000017.11:g.36459258A>G`
-         *     - VCF: `17-36459258-A-G` or `chr17-36459258-A-G`
-         *     - rsID: `rs56116432`
+         *     - HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`
+         *     - VCF: `17-37739439-C-T` or `chr17-37739439-C-T`
+         *     - rsID: `rs1568670479`
          *
          *     **Performance:**
          *     - Cached responses: ~10ms
          *     - First call: ~600ms (VEP API)
-         *     - Rate limit: 15 requests/second
+         *     - Rate limit: 5 requests/second per client
          */
         post: operations["recode_variant_api_v2_variants_recode_post"];
         delete?: never;
@@ -3225,9 +3009,9 @@ export interface paths {
          *     Ensembl Variant Recoder POST API.
          *
          *     **Input Formats:**
-         *     - HGVS: `NM_000458.4:c.544G>A`, `NC_000017.11:g.36459258A>G`
-         *     - rsID: `rs56116432`
-         *     - SPDI: `NC_000017.11:36459257:A:G`
+         *     - HGVS: `NM_000458.4:c.544+1G>A`, `NC_000017.11:g.37739439C>T`
+         *     - rsID: `rs1568670479`
+         *     - SPDI: `NC_000017.11:37739438:C:T`
          *
          *     **Output Includes:**
          *     - hgvsg: Genomic HGVS notations
@@ -3301,9 +3085,9 @@ export interface paths {
          *
          *     **Supported Formats:**
          *     - HGVS coding: `NM_000458.4:c.544+1G>A`
-         *     - HGVS protein: `NP_000449.3:p.Arg182Trp`
-         *     - HGVS genomic: `NC_000017.11:g.36459258A>G`
-         *     - VCF: `17-36459258-A-G` or `chr17-36459258-A-G`
+         *     - HGVS protein: `NP_000449.1:p.Arg181Ter`
+         *     - HGVS genomic: `NC_000017.11:g.37739439C>T`
+         *     - VCF: `17-37739439-C-T` or `chr17-37739439-C-T`
          *     - CNV: `17:36459258-37832869:DEL`
          *
          *     **Features:**
@@ -3432,7 +3216,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "submit" | "resubmit" | "archive" | "create_issue" | "request_changes" | "withdraw" | "approve" | "publish" | "resolve" | "reopen";
+            action: "submit" | "resubmit" | "archive" | "discard_draft" | "create_issue" | "request_changes" | "withdraw" | "approve" | "publish" | "resolve" | "reopen";
             /** Allowed */
             allowed: boolean;
             /**
@@ -3656,6 +3440,32 @@ export interface components {
             problematic?: components["schemas"]["ObservedValue_str_"] | null;
         };
         /**
+         * CkdSummary
+         * @description People with CKD, without CKD, and not assessed for it.
+         */
+        CkdSummary: {
+            /**
+             * Absent
+             * @description People whose CKD terms are all recorded as excluded
+             */
+            absent: number;
+            /**
+             * Not Reported
+             * @description People without any CKD term
+             */
+            not_reported: number;
+            /**
+             * Present
+             * @description People with at least one CKD term recorded as present
+             */
+            present: number;
+            /**
+             * Total
+             * @description All published people
+             */
+            total: number;
+        };
+        /**
          * ClassificationObservation
          * @description Classification evidence that remains tied to the source report/variant.
          */
@@ -3828,7 +3638,7 @@ export interface components {
         ComparisonResult: {
             /**
              * Group1 Count
-             * @description Total individuals in group 1
+             * @description Distinct people in group 1
              */
             group1_count: number;
             /**
@@ -3838,7 +3648,7 @@ export interface components {
             group1_name: string;
             /**
              * Group2 Count
-             * @description Total individuals in group 2
+             * @description Distinct people in group 2
              */
             group2_count: number;
             /**
@@ -4075,6 +3885,19 @@ export interface components {
             total: number;
         };
         /**
+         * DiscardDraftRequest
+         * @description Request model for abandoning the open draft of a published record.
+         */
+        DiscardDraftRequest: {
+            /** Reason */
+            reason: string;
+            /**
+             * Revision
+             * @description Required optimistic-locking revision. Discard returns 409 Conflict when the current row revision differs.
+             */
+            revision: number;
+        };
+        /**
          * DiscussionSummary
          * @description Counts that distinguish discussion from blocking review issues.
          */
@@ -4159,6 +3982,16 @@ export interface components {
              * @description DNA strand ('+' or '-')
              */
             strand: string;
+        };
+        /**
+         * GeneDescriptor
+         * @description GA4GH gene reference attached to a variation descriptor.
+         */
+        GeneDescriptor: {
+            /** Symbol */
+            symbol: string;
+            /** Valueid */
+            valueId: string;
         };
         /**
          * GeneDetailSchema
@@ -4392,14 +4225,14 @@ export interface components {
             results?: components["schemas"]["SearchResultItem"][];
             /**
              * Summary
-             * @description Result counts grouped by type
+             * @description Result counts grouped by type, whatever type was requested
              */
             summary?: {
                 [key: string]: number;
             };
             /**
              * Total
-             * @description Total matching results across all types
+             * @description Total matching results (of the requested type, if any)
              */
             total: number;
         };
@@ -4602,7 +4435,7 @@ export interface components {
          *     because they are covered by the :class:`VariantType` filter instead.
          * @enum {string}
          */
-        MolecularConsequence: "Frameshift" | "Nonsense" | "Missense" | "Splice Donor" | "Splice Acceptor" | "In-frame Deletion" | "In-frame Insertion" | "Synonymous" | "Intronic Variant" | "Coding Sequence Variant";
+        MolecularConsequence: "Frameshift" | "Nonsense" | "Missense" | "Splice Donor" | "Splice Acceptor" | "In-frame Deletion" | "In-frame Insertion" | "Start Lost" | "Stop Lost" | "Synonymous" | "Intronic Variant" | "5' UTR Variant" | "3' UTR Variant" | "Coding Sequence Variant";
         /**
          * NotesObservation
          * @description Report-level source notes that must not collapse to the case level.
@@ -4973,6 +4806,22 @@ export interface components {
             version: string;
         };
         /**
+         * PhenopacketRestore
+         * @description Request model for undoing a soft delete.
+         */
+        PhenopacketRestore: {
+            /**
+             * Change Reason
+             * @description Reason for the restore (audit trail)
+             */
+            change_reason: string;
+            /**
+             * Revision
+             * @description Revision reported when the record was deleted. Restore returns 409 Conflict when the current row revision differs.
+             */
+            revision: number;
+        };
+        /**
          * PhenopacketUpdate
          * @description Request model for updating a phenopacket.
          *
@@ -5039,7 +4888,7 @@ export interface components {
             effect_size?: number | null;
             /**
              * Group1 Absent
-             * @description Count absent in group 1
+             * @description People in group 1 without the term: recorded as excluded, or also not reported when reporting_mode is all_cases
              */
             group1_absent: number;
             /**
@@ -5049,17 +4898,17 @@ export interface components {
             group1_percentage: number;
             /**
              * Group1 Present
-             * @description Count present in group 1
+             * @description People in group 1 with the term
              */
             group1_present: number;
             /**
              * Group1 Total
-             * @description Total individuals in group 1
+             * @description Denominator for this term in group 1 (present + absent)
              */
             group1_total: number;
             /**
              * Group2 Absent
-             * @description Count absent in group 2
+             * @description People in group 2 without the term: recorded as excluded, or also not reported when reporting_mode is all_cases
              */
             group2_absent: number;
             /**
@@ -5069,12 +4918,12 @@ export interface components {
             group2_percentage: number;
             /**
              * Group2 Present
-             * @description Count present in group 2
+             * @description People in group 2 with the term
              */
             group2_present: number;
             /**
              * Group2 Total
-             * @description Total individuals in group 2
+             * @description Denominator for this term in group 2 (present + absent)
              */
             group2_total: number;
             /**
@@ -5247,8 +5096,7 @@ export interface components {
          * @description HNF1B protein domains (UniProt P35680) used for domain-based filtering.
          *
          *     Each member corresponds to an amino-acid range; the canonical ranges live in
-         *     ``DOMAIN_BOUNDARIES`` in the all-variants aggregation router, keyed by these
-         *     member values.
+         *     ``app.reference.service.constants.HNF1B_DOMAINS``, keyed by these member values.
          * @enum {string}
          */
         ProteinDomain: "Dimerization Domain" | "POU-Specific Domain" | "POU Homeodomain" | "Transactivation Domain";
@@ -6115,7 +5963,7 @@ export interface components {
             started_at?: string | null;
             /**
              * Status
-             * @description Task status (pending/running/completed/failed)
+             * @description Task status: idle, pending, running, completed, completed_with_errors or failed
              */
             status: string;
             /**
@@ -6501,6 +6349,8 @@ export interface components {
             is_verified: boolean;
             /** Last Login */
             last_login: string | null;
+            /** Locked Until */
+            locked_until?: string | null;
             /** Permissions */
             permissions: string[];
             /** Role */
@@ -6613,6 +6463,19 @@ export interface components {
             } | null;
         };
         /**
+         * VariationExpression
+         * @description One syntax-tagged rendering of the described variation.
+         */
+        VariationExpression: {
+            /**
+             * Syntax
+             * @enum {string}
+             */
+            syntax: "hgvs.c" | "hgvs.g" | "hgvs.p" | "vcf" | "spdi" | "ga4gh" | "iscn";
+            /** Value */
+            value: string;
+        };
+        /**
          * VersionResponse
          * @description Application and database schema version information.
          */
@@ -6686,11 +6549,28 @@ export interface components {
         };
         /**
          * VrsDescriptor
-         * @description A stable VRS descriptor whose GA4GH identifier names its exact variation.
+         * @description A stable GA4GH descriptor whose identifier names its exact variation.
+         *
+         *     Alleles with literal sequence carry a computed ``ga4gh:VA`` digest.
+         *     Symbolic copy-number events and variants known only by coding notation have
+         *     no such digest and use the corpus-wide ``var:HNF1B:<notation>`` form.
          */
         VrsDescriptor: {
+            /** Description */
+            description?: string | null;
+            /**
+             * Expressions
+             * @default []
+             */
+            expressions: components["schemas"]["VariationExpression"][];
+            geneContext?: components["schemas"]["GeneDescriptor"] | null;
             /** Id */
             id: string;
+            /** Label */
+            label?: string | null;
+            /** Moleculecontext */
+            moleculeContext?: ("genomic" | "transcript" | "protein") | null;
+            structuralType?: components["schemas"]["OntologyTerm"] | null;
             variation: components["schemas"]["VrsTextVariation"];
         };
         /**
@@ -7532,296 +7412,6 @@ export interface operations {
             };
         };
     };
-    get_diabetes_cases_api_v2_clinical_diabetes_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by diabetes type */
-                diabetes_type?: "Type 1" | "Type 2" | "MODY";
-                /** @description Only cases with complications */
-                with_complications?: boolean | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_genital_abnormalities_api_v2_clinical_genital_abnormalities_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by sex */
-                sex_filter?: "FEMALE" | "MALE";
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_hypomagnesemia_cases_api_v2_clinical_hypomagnesemia_get: {
-        parameters: {
-            query?: {
-                /** @description Only cases with measurements */
-                with_measurements?: boolean | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_kidney_morphology_api_v2_clinical_kidney_morphology_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by morphology type (cysts, dysplasia, hypoplasia) */
-                morphology_type?: string | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_liver_abnormalities_api_v2_clinical_liver_abnormalities_get: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_multisystem_involvement_api_v2_clinical_multisystem_involvement_get: {
-        parameters: {
-            query?: {
-                /** @description Minimum number of systems involved */
-                min_systems?: number;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_pancreatic_abnormalities_api_v2_clinical_pancreatic_abnormalities_get: {
-        parameters: {
-            query?: {
-                /** @description Include cases with diabetes */
-                include_diabetes?: boolean | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_renal_insufficiency_cases_api_v2_clinical_renal_insufficiency_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by CKD stage (e.g., '3', '4', '5') */
-                stage?: string | null;
-                /** @description Include transplant cases */
-                include_transplant?: boolean | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_comments_api_v2_comments_get: {
         parameters: {
             query: {
@@ -8228,169 +7818,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorEnvelope"];
-                };
-            };
-        };
-    };
-    autocomplete_hpo_terms_api_v2_hpo_autocomplete_get: {
-        parameters: {
-            query: {
-                /** @description Partial term to complete */
-                q: string;
-                /** @description Maximum suggestions */
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_common_hpo_terms_api_v2_hpo_common_terms_get: {
-        parameters: {
-            query?: {
-                /** @description Category filter: renal, metabolic, developmental */
-                category?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    search_hpo_terms_api_v2_hpo_search_get: {
-        parameters: {
-            query: {
-                /** @description Search query */
-                q: string;
-                /** @description Maximum results */
-                max_results?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_hpo_term_api_v2_hpo_term__term_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                term_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    validate_hpo_terms_api_v2_hpo_validate_get: {
-        parameters: {
-            query: {
-                /** @description Comma-separated list of HPO term IDs */
-                term_ids: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -8904,6 +8331,26 @@ export interface operations {
             };
         };
     };
+    get_ckd_summary_api_v2_phenopackets_aggregate_ckd_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CkdSummary"];
+                };
+            };
+        };
+    };
     aggregate_kidney_stages_api_v2_phenopackets_aggregate_kidney_stages_get: {
         parameters: {
             query?: never;
@@ -9267,13 +8714,13 @@ export interface operations {
             query?: {
                 /** @description Type of variant comparison to perform */
                 comparison?: "truncating_vs_non_truncating" | "truncating_vs_non_truncating_excl_cnv" | "cnv_vs_point_mutation" | "cnv_deletion_vs_duplication";
-                /** @description Minimum prevalence (0-1) in at least one group to include phenotype */
+                /** @description Minimum prevalence (0-1) in at least one group for a phenotype to be tested. Narrowing the set also relaxes the FDR correction */
                 min_prevalence?: number;
                 /** @description Maximum number of phenotypes to return */
                 limit?: number;
                 /** @description Sort phenotypes by this metric */
                 sort_by?: "p_value" | "effect_size" | "prevalence_diff";
-                /** @description all_cases: Include unreported phenotypes as absent (assumes not-reported = absent). reported_only: Only count explicitly reported present/absent cases */
+                /** @description reported_only (default): only people for whom the phenotype was recorded as present or excluded count, so totals differ per phenotype. all_cases: everybody in the group counts and a phenotype that was not reported is taken as absent */
                 reporting_mode?: "all_cases" | "reported_only";
             };
             header?: never;
@@ -9406,7 +8853,19 @@ export interface operations {
     search_phenopackets_api_v2_phenopackets_search_get: {
         parameters: {
             query?: {
-                /** @description Full-text search query */
+                /** @description Comma-separated fields, prefix with '-' for desc. Same fields as the list endpoint; requires page[number]. */
+                sort?: string | null;
+                /** @description Return only {'id': ...} as each item's attributes; raises the page[size] limit from 100 to 1000. */
+                ids_only?: boolean;
+                /** @description Page number (1-indexed). Selects offset pagination, with totals in meta.page; omit it for cursor pagination. */
+                "page[number]"?: number | null;
+                /** @description Page size (max 100, or more with ids_only) */
+                "page[size]"?: number;
+                /** @description Cursor for next page */
+                "page[after]"?: string | null;
+                /** @description Cursor for previous page */
+                "page[before]"?: string | null;
+                /** @description Full-text query over identifiers, present phenotypes, diseases, variants and publications. Supports "quoted phrases", OR and -exclusion. */
                 q?: string | null;
                 /** @description Filter by HPO term ID */
                 hpo_id?: string | null;
@@ -9416,14 +8875,10 @@ export interface operations {
                 sex?: string | null;
                 /** @description Filter by gene symbol */
                 gene?: string | null;
-                /** @description Filter by publication PMID */
+                /** @description Filter by publication PMID (with or without 'PMID:') */
                 pmid?: string | null;
-                /** @description Page size */
-                "page[size]"?: number;
-                /** @description Cursor for next page */
-                "page[after]"?: string | null;
-                /** @description Cursor for previous page */
-                "page[before]"?: string | null;
+                /** @description Filter by variant presence */
+                has_variants?: boolean | null;
             };
             header?: never;
             path?: never;
@@ -9437,7 +8892,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JsonApiCursorResponse"];
+                    "application/json": components["schemas"]["JsonApiResponse"] | components["schemas"]["JsonApiCursorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9454,16 +8909,20 @@ export interface operations {
     get_search_facets_api_v2_phenopackets_search_facets_get: {
         parameters: {
             query?: {
-                /** @description Full-text search query */
+                /** @description Full-text query over identifiers, present phenotypes, diseases, variants and publications. Supports "quoted phrases", OR and -exclusion. */
                 q?: string | null;
                 /** @description Filter by HPO term ID */
                 hpo_id?: string | null;
+                /** @description When False (default) an HPO match requires the feature to be PRESENT (excluded=false); when True, also match features annotated excluded=true (confirmed-absent). */
+                include_excluded?: boolean;
                 /** @description Filter by subject sex */
                 sex?: string | null;
                 /** @description Filter by gene symbol */
                 gene?: string | null;
-                /** @description Filter by publication PMID */
+                /** @description Filter by publication PMID (with or without 'PMID:') */
                 pmid?: string | null;
+                /** @description Filter by variant presence */
+                has_variants?: boolean | null;
             };
             header?: never;
             path?: never;
@@ -9873,6 +9332,79 @@ export interface operations {
             };
         };
     };
+    post_discard_draft_api_v2_phenopackets__phenopacket_id__discard_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                phenopacket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscardDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+        };
+    };
     export_phenopacket_api_v2_phenopackets__phenopacket_id__export_get: {
         parameters: {
             query?: {
@@ -9969,6 +9501,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CurationErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_phenopacket_api_v2_phenopackets__phenopacket_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                phenopacket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PhenopacketRestore"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhenopacketResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -10362,7 +9929,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successfully retrieved metadata (from cache or PubMed) */
+            /** @description Successfully retrieved metadata (stored or from PubMed) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10385,7 +9952,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description PMID not found in PubMed */
+            /** @description PMID not cited by this database or not in PubMed */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10408,28 +9975,21 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Rate limit exceeded */
+            /** @description Too many requests from this client */
             429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "detail": "Rate limit exceeded, retry after 60 seconds"
-                     *     }
-                     */
-                    "application/json": unknown;
-                };
-            };
-            /** @description Internal server error */
-            500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Gateway timeout fetching from PubMed */
+            /** @description PubMed is unavailable or rate limits this server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description PubMed did not answer in time */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10975,15 +10535,15 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "allele_string": "A/G",
+                     *       "allele_string": "G/A",
                      *       "assembly": "GRCh38",
                      *       "cadd_score": 34,
                      *       "chromosome": "17",
                      *       "full_annotation": {
                      *         "colocated_variants": [
                      *           {
-                     *             "gnomad_af": 0.0001,
-                     *             "id": "rs56116432"
+                     *             "allele_string": "C/T",
+                     *             "id": "rs1568670479"
                      *           }
                      *         ],
                      *         "transcript_consequences": [
@@ -10993,19 +10553,18 @@ export interface operations {
                      *             ],
                      *             "gene_symbol": "HNF1B",
                      *             "impact": "HIGH",
-                     *             "mane_select": "ENST00000366667.8"
+                     *             "mane_select": "NM_000458.4"
                      *           }
                      *         ]
                      *       },
-                     *       "gene_id": "ENSG00000108753",
+                     *       "gene_id": "ENSG00000275410",
                      *       "gene_symbol": "HNF1B",
-                     *       "gnomad_af": 0.0001,
-                     *       "hgvsc": "ENST00000366667.8:c.544+1G>A",
+                     *       "hgvsc": "ENST00000617811.5:c.544+1G>A",
                      *       "impact": "HIGH",
                      *       "input": "NM_000458.4:c.544+1G>A",
                      *       "most_severe_consequence": "splice_donor_variant",
-                     *       "position": 36459258,
-                     *       "transcript_id": "ENST00000366667"
+                     *       "position": 37739439,
+                     *       "transcript_id": "ENST00000617811"
                      *     }
                      */
                     "application/json": {
@@ -11013,7 +10572,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid variant format or annotation failed */
+            /** @description Invalid variant format or unknown variant */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11021,7 +10580,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "detail": "Variant annotation failed. Check format: VCF (17-36459258-A-G) or HGVS (NM_000458.4:c.544+1G>A)"
+                     *       "detail": "Variant annotation failed. Check format: VCF (17-37739439-C-T) or HGVS (NM_000458.4:c.544+1G>A)"
                      *     }
                      */
                     "application/json": unknown;
@@ -11035,6 +10594,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Ensembl is not available; the variant may be valid */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11059,27 +10625,24 @@ export interface operations {
                     /**
                      * @example {
                      *       "full_response": {
-                     *         "input": "rs56116432"
+                     *         "input": "rs1568670479"
                      *       },
                      *       "hgvsc": [
-                     *         "ENST00000366667.8:c.544+1G>A",
+                     *         "ENST00000617811.5:c.544+1G>A",
                      *         "NM_000458.4:c.544+1G>A"
                      *       ],
                      *       "hgvsg": [
-                     *         "NC_000017.11:g.36459258A>G"
+                     *         "NC_000017.11:g.37739439C>T"
                      *       ],
                      *       "hgvsp": [],
                      *       "id": [
-                     *         "rs56116432"
+                     *         "rs1568670479"
                      *       ],
-                     *       "input": "rs56116432",
-                     *       "spdi": {
-                     *         "deleted_sequence": "A",
-                     *         "inserted_sequence": "G",
-                     *         "position": 36459257,
-                     *         "seq_id": "NC_000017.11"
-                     *       },
-                     *       "vcf_string": "17:36459258-36459258:A:G"
+                     *       "input": "rs1568670479",
+                     *       "spdi": [
+                     *         "NC_000017.11:37739438:C:T"
+                     *       ],
+                     *       "vcf_string": "17-37739439-C-T"
                      *     }
                      */
                     "application/json": {
@@ -11095,7 +10658,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "detail": "Variant recoding failed. Supported formats: HGVS (NM_000458.4:c.544G>A), VCF (17-36459258-A-G), rsID (rs56116432)"
+                     *       "detail": "Variant recoding failed. Supported formats: HGVS (NM_000458.4:c.544+1G>A), VCF (17-37739439-C-T), rsID (rs1568670479)"
                      *     }
                      */
                     "application/json": unknown;
@@ -11109,6 +10672,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Ensembl is not available; the variant may be valid */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11135,15 +10705,15 @@ export interface operations {
                      * @example {
                      *       "failed_count": 1,
                      *       "results": {
-                     *         "rs56116432": {
+                     *         "rs1568670479": {
                      *           "hgvsc": [
                      *             "NM_000458.4:c.544+1G>A"
                      *           ],
                      *           "hgvsg": [
-                     *             "NC_000017.11:g.36459258A>G"
+                     *             "NC_000017.11:g.37739439C>T"
                      *           ],
-                     *           "input": "rs56116432",
-                     *           "vcf_string": "17-36459258-A-G"
+                     *           "input": "rs1568670479",
+                     *           "vcf_string": "17-37739439-C-T"
                      *         }
                      *       },
                      *       "success_count": 1
@@ -11160,6 +10730,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Ensembl is not available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

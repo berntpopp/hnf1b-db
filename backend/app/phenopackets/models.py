@@ -6,11 +6,12 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Column,
     Computed,
     DateTime,
     ForeignKey,
@@ -19,9 +20,10 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from sqlalchemy.schema import conv
 
 from app.database import Base
@@ -78,7 +80,7 @@ class Phenopacket(Base):
         comment="Revision counter for optimistic locking (increments on each update)",
     )
 
-    # Denormalized fields (computed from JSONB)
+    # Copies of ``phenopacket.subject``, kept in step by ``_sync_subject_columns``
     subject_id: Mapped[Optional[str]] = mapped_column(String(100), index=True)
     subject_sex: Mapped[Optional[str]] = mapped_column(String(20), index=True)
     provenance_status: Mapped[str] = mapped_column(
@@ -89,9 +91,10 @@ class Phenopacket(Base):
         comment="Operational provenance only: source_bound, legacy_unbound, or manual",
     )
 
-    # Full-text search vector
+    # Full-text search vector of the working copy, filled by a database trigger
+    # that calls phenopacket_search_vector(). Deferred: only SQL ever uses it.
     search_vector: Mapped[Optional[Any]] = mapped_column(
-        TSVECTOR, nullable=True, index=True
+        TSVECTOR, nullable=True, deferred=True
     )
 
     # Generated columns for server-side sorting (computed by PostgreSQL)
@@ -202,6 +205,21 @@ class Phenopacket(Base):
         viewonly=True,
         primaryjoin="Phenopacket.editing_revision_id==PhenopacketRevision.id",
     )
+
+    @validates("phenopacket")
+    def _sync_subject_columns(self, _key: str, value: Any) -> Any:
+        """Copy the subject into its columns whenever the document is assigned.
+
+        Doing this on assignment covers every write path. Like the generated
+        columns, the copies describe ``phenopacket``: while a published record
+        has an open draft they keep its published values, because public search
+        reads them too.
+        """
+        subject = value.get("subject") if isinstance(value, dict) else None
+        if isinstance(subject, dict):
+            self.subject_id = subject.get("id")
+            self.subject_sex = subject.get("sex", "UNKNOWN_SEX")
+        return value
 
 
 class Family(Base):
@@ -337,7 +355,22 @@ class PhenopacketRevision(Base):
             "parent_revision_id",
         ),
         Index("idx_phenopacket_revisions_actor_id", "actor_id"),
+        # Curated searchable text, computed by PostgreSQL.
+        Column(
+            "search_vector",
+            TSVECTOR,
+            Computed("phenopacket_search_vector(content_jsonb)", persisted=True),
+        ),
+        Index(
+            "idx_phenopacket_revisions_search_vector",
+            "search_vector",
+            postgresql_using="gin",
+            postgresql_where=text("state = 'published'"),
+        ),
     )
+    # A mapped generated column is read back by every INSERT. Only searches need
+    # this one; they reach it through __table__.
+    __mapper_args__ = {"exclude_properties": ["search_vector"]}
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     record_id: Mapped[uuid.UUID] = mapped_column(
@@ -413,190 +446,6 @@ class PhenopacketRevision(Base):
 from app.models.user import User  # noqa: E402,F401
 
 
-# Pydantic Schemas for API
-class OntologyClass(BaseModel):
-    """Ontology term reference."""
-
-    id: str
-    label: Optional[str] = None
-
-
-class TimeElement(BaseModel):
-    """Time element for onset, age, and other temporal data."""
-
-    age: Optional[Dict[str, str]] = None  # iso8601duration
-    age_range: Optional[Dict[str, Any]] = None
-    ontology_class: Optional[OntologyClass] = None
-    timestamp: Optional[str] = None
-    interval: Optional[Dict[str, Any]] = None
-
-
-class Evidence(BaseModel):
-    """Evidence for an assertion."""
-
-    evidence_code: OntologyClass
-    reference: Optional[Dict[str, str]] = None
-
-
-class PhenotypicFeature(BaseModel):
-    """Phenotypic feature observation."""
-
-    type: OntologyClass
-    excluded: Optional[bool] = False
-    severity: Optional[OntologyClass] = None
-    modifiers: Optional[List[OntologyClass]] = None
-    onset: Optional[TimeElement] = None
-    resolution: Optional[TimeElement] = None
-    evidence: Optional[List[Evidence]] = None
-
-
-class Measurement(BaseModel):
-    """Clinical measurement."""
-
-    assay: OntologyClass
-    value: Dict[str, Any]  # Can be Quantity, OntologyClass, or other types
-    time_observed: Optional[TimeElement] = None
-    procedure: Optional[Dict[str, Any]] = None
-    interpretation: Optional[OntologyClass] = None
-
-
-class Disease(BaseModel):
-    """Disease diagnosis."""
-
-    term: OntologyClass
-    excluded: Optional[bool] = False
-    onset: Optional[TimeElement] = None
-    resolution: Optional[TimeElement] = None
-    disease_stage: Optional[List[OntologyClass]] = None
-    clinical_tnm_finding: Optional[List[OntologyClass]] = None
-    primary_site: Optional[OntologyClass] = None
-
-
-class VariationDescriptor(BaseModel):
-    """Genomic variation descriptor."""
-
-    id: Optional[str] = None
-    variation: Optional[Dict[str, Any]] = None
-    label: Optional[str] = None
-    description: Optional[str] = None
-    gene_context: Optional[Dict[str, str]] = None
-    expressions: Optional[List[Dict[str, Any]]] = None
-    vcf_record: Optional[Dict[str, Any]] = None
-    molecule_context: Optional[str] = None
-    structural_type: Optional[OntologyClass] = None
-    allelic_state: Optional[OntologyClass] = None
-
-
-class VariantInterpretation(BaseModel):
-    """Interpretation of a genomic variant."""
-
-    acmg_pathogenicity_classification: Optional[str] = None
-    therapeutic_actionability: Optional[str] = None
-    variation_descriptor: VariationDescriptor
-
-
-class GenomicInterpretation(BaseModel):
-    """Genomic interpretation."""
-
-    subject_or_biosample_id: str
-    interpretation_status: str
-    variant_interpretation: Optional[VariantInterpretation] = None
-
-
-class Diagnosis(BaseModel):
-    """Clinical diagnosis with genomic interpretations."""
-
-    disease: OntologyClass
-    genomic_interpretations: Optional[List[GenomicInterpretation]] = None
-
-
-class Interpretation(BaseModel):
-    """Clinical interpretation."""
-
-    id: str
-    progress_status: str
-    diagnosis: Optional[Diagnosis] = None
-
-
-class Treatment(BaseModel):
-    """Medical treatment."""
-
-    agent: OntologyClass
-    route_of_administration: Optional[OntologyClass] = None
-    dose_intervals: Optional[List[Dict[str, Any]]] = None
-    drug_type: Optional[str] = None
-
-
-class MedicalAction(BaseModel):
-    """Medical action taken."""
-
-    treatment: Optional[Treatment] = None
-    procedure: Optional[Dict[str, Any]] = None
-    radiation_therapy: Optional[Dict[str, Any]] = None
-    therapeutic_regimen: Optional[OntologyClass] = None
-    treatment_target: Optional[OntologyClass] = None
-    treatment_intent: Optional[OntologyClass] = None
-    response_to_treatment: Optional[OntologyClass] = None
-    adverse_events: Optional[List[OntologyClass]] = None
-    treatment_termination_reason: Optional[OntologyClass] = None
-
-
-class Individual(BaseModel):
-    """Individual/subject information."""
-
-    id: str
-    alternate_ids: Optional[List[str]] = None
-    date_of_birth: Optional[str] = None
-    time_at_last_encounter: Optional[TimeElement] = None
-    vital_status: Optional[Dict[str, Any]] = None
-    sex: Optional[str] = None
-    karyotypic_sex: Optional[str] = None
-    gender: Optional[OntologyClass] = None
-    taxonomy: Optional[OntologyClass] = None
-
-
-class File(BaseModel):
-    """File reference."""
-
-    uri: str
-    individual_to_file_identifiers: Optional[Dict[str, str]] = None
-    file_attributes: Optional[Dict[str, str]] = None
-
-
-class MetaData(BaseModel):
-    """Metadata for the phenopacket."""
-
-    created: str
-    created_by: str
-    submitted_by: Optional[str] = None
-    resources: List[Dict[str, str]]
-    phenopacket_schema_version: str = "2.0.0"
-    external_references: Optional[List[Dict[str, str]]] = None
-
-
-class PhenopacketSchema(BaseModel):
-    """Complete phenopacket schema."""
-
-    id: str
-    subject: Individual
-    phenotypic_features: Optional[List[PhenotypicFeature]] = None
-    measurements: Optional[List[Measurement]] = None
-    biosamples: Optional[List[Dict[str, Any]]] = None
-    interpretations: Optional[List[Interpretation]] = None
-    diseases: Optional[List[Disease]] = None
-    medical_actions: Optional[List[MedicalAction]] = None
-    files: Optional[List[File]] = None
-    meta_data: MetaData
-
-    @field_validator("id")
-    @classmethod
-    def validate_id(cls, v: str) -> str:
-        """Validate phenopacket ID format."""
-        if not v.startswith("phenopacket:"):
-            v = f"phenopacket:HNF1B:{v}"
-        return v
-
-
 # API Request/Response Models
 class PhenopacketCreate(BaseModel):
     """Request model for creating a phenopacket.
@@ -649,6 +498,34 @@ class PhenopacketDelete(BaseModel):
     )
 
 
+class PhenopacketRestore(BaseModel):
+    """Request model for undoing a soft delete."""
+
+    change_reason: str = Field(
+        ..., min_length=1, description="Reason for the restore (audit trail)"
+    )
+    revision: int = Field(
+        ...,
+        description=(
+            "Revision reported when the record was deleted. Restore returns "
+            "409 Conflict when the current row revision differs."
+        ),
+    )
+
+
+class DiscardDraftRequest(BaseModel):
+    """Request model for abandoning the open draft of a published record."""
+
+    reason: str = Field(..., min_length=1, max_length=500)
+    revision: int = Field(
+        ...,
+        description=(
+            "Required optimistic-locking revision. Discard returns 409 Conflict "
+            "when the current row revision differs."
+        ),
+    )
+
+
 class PhenopacketResponse(BaseModel):
     """Response model for phenopacket queries."""
 
@@ -676,26 +553,6 @@ class PhenopacketResponse(BaseModel):
     transition_capabilities: List[ActionCapability] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
-
-
-class PhenopacketSearchQuery(BaseModel):
-    """Search query parameters."""
-
-    phenotypes: Optional[List[str]] = Field(
-        None, description="HPO term IDs to search for"
-    )
-    diseases: Optional[List[str]] = Field(
-        None, description="MONDO disease IDs to search for"
-    )
-    variants: Optional[List[str]] = Field(
-        None, description="Variant labels to search for"
-    )
-    measurements: Optional[List[Dict[str, str]]] = Field(
-        None, description="LOINC codes for measurements"
-    )
-    sex: Optional[str] = Field(None, description="Subject sex filter")
-    min_age: Optional[int] = Field(None, description="Minimum age in years")
-    max_age: Optional[int] = Field(None, description="Maximum age in years")
 
 
 class PhenopacketAuditResponse(BaseModel):

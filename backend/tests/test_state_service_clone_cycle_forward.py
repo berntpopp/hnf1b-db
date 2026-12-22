@@ -11,11 +11,8 @@ async def test_submit_from_clone_cycle_keeps_pp_state_published(
 ):
     """Submit after clone advances revision state but not pp.state.
 
-    Task 4 rewires _simple_transition: from_state = effective_state(pp), and
-    pp.state is sticky under I8 (only advances for never-published records OR
-    on archive). Task 5 will fix the transition() guard so that check_transition
-    receives the effective state instead of pp.state — at that point this test
-    will pass and the xfail marker should be removed.
+    A published record stays published while a clone of it goes through review.
+    The transition is checked against the effective state of the open revision.
     """
     svc = PhenopacketStateService(db_session)
     pp = published_record

@@ -28,10 +28,17 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --group dev
 
+# Security: Create non-root user (same UID as Dockerfile.prod)
+RUN groupadd -r -g 10001 hnf1b && \
+    useradd -r -u 10001 -g hnf1b -d /app -s /sbin/nologin hnf1b
+
 # Set PATH to include the virtualenv for proper module imports
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app/src" \
     PYTHONUNBUFFERED=1
+
+# Switch to non-root user
+USER hnf1b:hnf1b
 
 EXPOSE 8788
 

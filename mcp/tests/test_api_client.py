@@ -171,3 +171,33 @@ async def test_cache_bounded_lru_eviction(monkeypatch: pytest.MonkeyPatch) -> No
     assert not any("/phenopackets/0?" in k for k in c._cache)
     assert any("/phenopackets/3?" in k for k in c._cache)
     await c.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    ("detail", "field", "message"),
+    [
+        (
+            "query.limit: Input should be less than or equal to 50",
+            "limit",
+            "Input should be less than or equal to 50",
+        ),
+        (
+            "query.page[size]: too big; query.sort: unknown; try again",
+            "page[size]",
+            "too big",
+        ),
+    ],
+)
+async def test_422_of_this_backend_names_the_field(detail, field, message):
+    """The backend joins its validation errors into one string."""
+    respx.get(f"{BASE}/ontology/hpo/autocomplete").mock(
+        return_value=httpx.Response(422, json={"detail": detail})
+    )
+    c = ApiClient(base_url=BASE)
+    with pytest.raises(McpToolError) as ei:
+        await c.get("/ontology/hpo/autocomplete")
+    assert ei.value.details["field"] == field
+    assert ei.value.message == f"invalid value for '{field}': {message}"
+    await c.aclose()

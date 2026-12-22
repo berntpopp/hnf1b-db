@@ -12,60 +12,47 @@ Public surface:
   :mod:`._generated_paths` (re-exported via ``*``).
 - The enum :class:`typing.Literal` aliases and their ``*_VALUES`` tuples from
   :mod:`._generated_enums` (re-exported via ``*``).
-- The pydantic response models from :mod:`._generated_models` (imported as
-  :data:`models` for namespaced access; key models also re-exported by name).
+
+The pydantic response models in :mod:`._generated_models` are used by the contract
+tests only and are deliberately not imported here: the server never needs them.
 """
 
 from __future__ import annotations
 
-from . import _generated_models as models
 from ._generated_enums import (
     COMPARISON_VALUES,
-    DIABETES_TYPE_VALUES,
     MOLECULAR_CONSEQUENCE_VALUES,
     PROTEIN_DOMAIN_VALUES,
     REPORTING_MODE_VALUES,
-    SEX_FILTER_VALUES,
     SORT_BY_VALUES,
     VARIANT_CLASSIFICATION_VALUES,
     VARIANT_TYPE_VALUES,
     Comparison,
-    DiabetesType,
     MolecularConsequence,
     ProteinDomain,
     ReportingMode,
-    SexFilter,
     SortBy,
     VariantClassification,
     VariantType,
 )
-from ._generated_models import GeneDetailSchema, ProteinDomainsResponse
 from ._generated_paths import ALL_PATHS
 
 __all__ = [
     "ALL_PATHS",
-    "models",
     # enum value tuples
     "COMPARISON_VALUES",
-    "DIABETES_TYPE_VALUES",
     "MOLECULAR_CONSEQUENCE_VALUES",
     "PROTEIN_DOMAIN_VALUES",
     "REPORTING_MODE_VALUES",
-    "SEX_FILTER_VALUES",
     "SORT_BY_VALUES",
     "VARIANT_CLASSIFICATION_VALUES",
     "VARIANT_TYPE_VALUES",
     # enum Literal aliases
     "Comparison",
-    "DiabetesType",
     "MolecularConsequence",
     "ProteinDomain",
     "ReportingMode",
-    "SexFilter",
     "SortBy",
     "VariantClassification",
     "VariantType",
-    # response models
-    "GeneDetailSchema",
-    "ProteinDomainsResponse",
 ]

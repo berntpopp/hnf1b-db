@@ -1,30 +1,18 @@
 """PhenopacketService: business rules and orchestration for phenopacket CRUD.
 
-Extracted during Wave 4 from the old monolithic
-``app/phenopackets/routers/crud.py``. The router now delegates to this
-class for everything that is not pure HTTP plumbing:
+The router and the batch importer delegate here for everything that is not
+HTTP plumbing: preparing a submitted document (sanitise, stamp, canonicalize,
+validate), creating a record with its first revision and audit entry, and
+soft-deleting or restoring one. Edits and workflow transitions belong to
+``PhenopacketStateService``.
 
-- ``create_phenopacket`` → sanitise + validate + insert + map
-  SQLAlchemy integrity errors to the right HTTP status
-- ``update_phenopacket`` → optimistic-locking check, sanitise +
-  validate, copy old state, increment revision, create an audit
-  entry, commit
-- ``soft_delete_phenopacket`` → set ``deleted_at`` / ``deleted_by``,
-  create an audit entry, commit
-
-Each method returns either the updated ORM instance or raises a
-``ServiceError`` / ``ServiceConflict`` / ``ServiceNotFound`` —
-lightweight subclasses that the router converts to the matching
-``HTTPException`` status code.
-
-This layering keeps business rules reusable (future: batch import
-script, admin CLI) without dragging FastAPI types into the service.
+Transactions belong to the caller: nothing here commits, and nothing rolls back
+more than the savepoint it opened. Failures surface as ``ServiceError``
+subclasses, which callers translate for their own audience.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -37,18 +25,15 @@ from app.models.user import User
 from app.phenopackets.models import (
     Phenopacket,
     PhenopacketCreate,
-    PhenopacketRevision,
-    PhenopacketUpdate,
 )
 from app.phenopackets.repositories import PhenopacketRepository
-from app.phenopackets.services.revision_ledger import (
-    build_ledger_v2_payload,
-    content_sha256,
-    ledger_sha256,
-)
 from app.phenopackets.services.state_service import PhenopacketStateService
 from app.phenopackets.validation.domain import DomainValidator
-from app.phenopackets.validator import PhenopacketSanitizer, PhenopacketValidator
+from app.phenopackets.validator import (
+    PhenopacketSanitizer,
+    PhenopacketValidator,
+    storage_errors,
+)
 from app.utils.audit import create_audit_entry
 
 logger = logging.getLogger(__name__)
@@ -91,11 +76,12 @@ class ServiceConflict(ServiceError):
 
     ``detail`` is the structured JSON payload the HTTP layer will use
     as the ``HTTPException.detail``. ``code`` distinguishes the two
-    conflict flavours the router cares about:
+    flavours callers care about:
 
     - ``"duplicate_id"``    → request tried to create a phenopacket with
-      an id that already exists
+      an id that already exists (soft-deleted records keep their id)
     - ``"revision_mismatch"`` → optimistic locking failed
+    - ``"not_deleted"``     → restore was asked for a record that is live
     """
 
     def __init__(self, detail: Any, *, code: str) -> None:
@@ -106,7 +92,18 @@ class ServiceConflict(ServiceError):
 
 
 class ServiceDatabaseError(ServiceError):
-    """Raised for unexpected SQLAlchemy errors that aren't integrity issues."""
+    """Raised for database failures that no caller input explains.
+
+    The message is safe to show: SQL and parameters go to the log only.
+    """
+
+
+def deleted_id_message(phenopacket_id: str) -> str:
+    """Return the message for an id that a soft-deleted record still holds."""
+    return (
+        f"Phenopacket with ID '{phenopacket_id}' already exists but was deleted; "
+        "an administrator can restore it"
+    )
 
 
 def stamp_curated_at(sanitized: Dict[str, Any]) -> None:
@@ -126,10 +123,11 @@ def stamp_curated_at(sanitized: Dict[str, Any]) -> None:
     the sanitized payload. Never synthesizes an ``hnf1bCuration`` block for
     a caller that submitted none (e.g. non-curation writers), and never
     touches ``curatedBy`` or any other field -- those are out of scope for
-    this task (plan Task 9 §c).
+    this task (plan Task 9 §c). The v2 source ledger has no ``curatedAt``
+    either: its closed schema stamps each correction instead.
     """
     block = sanitized.get("hnf1bCuration")
-    if isinstance(block, dict):
+    if isinstance(block, dict) and "observationsById" not in block:
         block["curatedAt"] = datetime.now(timezone.utc).isoformat()
 
 
@@ -152,7 +150,7 @@ class PhenopacketService:
         self._validator = PhenopacketValidator()
         self._sanitizer = PhenopacketSanitizer()
 
-    async def _resolve_revision_actor_id(self, actor_id: Optional[int]) -> int:
+    async def _resolve_revision_actor(self, actor_id: Optional[int]) -> User:
         """Return an attributable actor for an immutable revision.
 
         API requests provide a real user id.  The legacy service API also
@@ -161,9 +159,15 @@ class PhenopacketService:
         invalid anonymous revision.  The upsert is safe when two import
         workers initialise a previously empty database concurrently.
         """
-        if actor_id is not None:
-            return actor_id
+        if actor_id is None:
+            actor_id = await self._system_actor_id()
+        actor = await self._repo.session.get(User, actor_id)
+        if actor is None:
+            raise ServiceDatabaseError("revision actor could not be resolved")
+        return actor
 
+    async def _system_actor_id(self) -> int:
+        """Return the id of the disabled ``system`` user, creating it if needed."""
         stmt = (
             insert(User)
             .values(
@@ -205,13 +209,70 @@ class PhenopacketService:
             phenopacket_id, include_deleted=include_deleted
         )
 
+    async def prepare(
+        self, document: Dict[str, Any], *, expected_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Turn a submitted document into the exact content to persist.
+
+        Create, legacy edit, and both batch-import modes go through here, so a
+        dry run cannot accept a document that the live run then refuses.
+
+        Args:
+            document: Untrusted phenopacket document; never modified.
+            expected_id: Id the document must carry when it replaces a record.
+
+        Raises:
+            ServiceValidationError: The document cannot be persisted.
+        """
+        try:
+            sanitized = self._check_document(document, expected_id)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # The checks assume the general shape of a phenopacket, so a string
+            # where they expect a list raises. That is the client's error.
+            logger.warning("Document could not be checked", exc_info=True)
+            raise ServiceValidationError(
+                ["Validation error: the document structure is not supported"]
+            ) from exc
+        # Reference-data checks that need the database (spec §4.5).
+        domain_errors = await DomainValidator(self._repo.session).validate(sanitized)
+        if domain_errors:
+            raise ServiceValidationError(domain_errors)
+        return sanitized
+
+    def _check_document(
+        self, document: Dict[str, Any], expected_id: Optional[str]
+    ) -> Dict[str, Any]:
+        """Run the checks of :meth:`prepare` that need no database."""
+        sanitized = self._sanitizer.sanitize_phenopacket(document)
+        errors = storage_errors(sanitized)
+        if errors:
+            raise ServiceValidationError(errors)
+        stamp_curated_at(sanitized)
+        try:
+            sanitized = PhenopacketStateService._canonicalize_for_persistence(
+                sanitized, publish=False
+            )
+        except PhenopacketStateService.InvalidTransition as exc:
+            raise ServiceValidationError([str(exc)]) from exc
+        errors = self._validator.validate(sanitized)
+        if errors:
+            raise ServiceValidationError(errors)
+        if expected_id is None and sanitized["id"] != sanitized["id"].strip():
+            # "P1 " would become a second record for the person behind "P1".
+            raise ServiceValidationError(["id: must not start or end with whitespace"])
+        if expected_id is not None and sanitized["id"] != expected_id:
+            raise ServiceValidationError(
+                [f"id: must match the record being updated ({expected_id})"]
+            )
+        return sanitized
+
     async def create(
         self,
         payload: PhenopacketCreate,
         *,
         actor_id: Optional[int],
     ) -> Phenopacket:
-        """Create a new phenopacket.
+        """Validate a document and create its record.
 
         The ``actor_id`` is the authenticated user's ``users.id``.
         Nullable so batch import scripts can pass ``None`` for
@@ -220,147 +281,100 @@ class PhenopacketService:
         Raises:
         ------
         ServiceValidationError
-            Sanitised phenopacket fails schema validation.
+            The document cannot be persisted; see :meth:`prepare`.
         ServiceConflict (code="duplicate_id")
-            A phenopacket with the same id already exists.
+            A live or soft-deleted phenopacket already uses the id.
         ServiceDatabaseError
-            Any other SQLAlchemy error during commit.
+            Any other database error.
         """
-        sanitized = self._sanitizer.sanitize_phenopacket(payload.phenopacket)
-        stamp_curated_at(sanitized)
-        sanitized = PhenopacketStateService._canonicalize_for_persistence(
-            sanitized, publish=False
-        )
-        errors = self._validator.validate(sanitized)
-        if errors:
-            raise ServiceValidationError(errors)
+        document = await self.prepare(payload.phenopacket)
+        phenopacket = await self.insert_prepared(document, actor_id=actor_id)
+        self._schedule_search_refresh()
+        # Re-fetch via the repository so the actor FK relationships are
+        # eager-loaded for the response renderer.
+        reloaded = await self._repo.get_by_id(document["id"])
+        return reloaded if reloaded is not None else phenopacket
 
-        # Reference-data checks that need the database (spec §4.5).
-        domain_errors = await DomainValidator(self._repo.session).validate(sanitized)
-        if domain_errors:
-            raise ServiceValidationError(domain_errors)
+    async def insert_prepared(
+        self, document: Dict[str, Any], *, actor_id: Optional[int]
+    ) -> Phenopacket:
+        """Insert a :meth:`prepare` result with its first revision and audit row.
 
-        revision_actor_id = await self._resolve_revision_actor_id(actor_id)
-        revision_actor_role = await self._repo.session.scalar(
-            select(User.role).where(User.id == revision_actor_id)
-        )
-        if revision_actor_role is None:
-            raise ServiceDatabaseError("revision actor could not be resolved")
-
-        phenopacket = Phenopacket(
-            phenopacket_id=sanitized["id"],
-            phenopacket=sanitized,
-            subject_id=sanitized["subject"]["id"],
-            subject_sex=sanitized["subject"].get("sex", "UNKNOWN_SEX"),
-            created_by_id=actor_id,
-            draft_owner_id=revision_actor_id,
-        )
-        self._repo.add(phenopacket)
-
-        # Emit CREATE audit row BEFORE the commit so it lands in the same
-        # transaction as the phenopacket row.  If either fails, both roll back.
+        Runs in its own savepoint. On failure only this record is undone, so
+        earlier rows of the caller's transaction survive.
+        """
+        session = self._repo.session
         try:
-            await self._repo.session.flush()
-            projection_payload = {
-                field: sanitized.get(field)
-                for field in (
-                    "id",
-                    "subject",
-                    "phenotypicFeatures",
-                    "diseases",
-                    "interpretations",
-                    "measurements",
-                    "metaData",
+            async with session.begin_nested():
+                actor = await self._resolve_revision_actor(actor_id)
+                phenopacket = Phenopacket(
+                    phenopacket_id=document["id"],
+                    phenopacket=document,
+                    # ``_append_revision`` advances this to 1.
+                    revision=0,
+                    created_by_id=actor_id,
+                    draft_owner_id=actor.id,
                 )
-                if field in sanitized
-            }
-            projection_hash = hashlib.sha256(
-                json.dumps(
-                    projection_payload, sort_keys=True, separators=(",", ":")
-                ).encode()
-            ).hexdigest()
-            full_content_sha256 = content_sha256(sanitized)
-            ledger_payload = build_ledger_v2_payload(
-                parent_revision_id=None,
-                revision_number=phenopacket.revision,
-                state="draft",
-                event_type="created",
-                from_state=None,
-                to_state="draft",
-                change_reason="Initial creation",
-                change_patch=None,
-                content_sha256=full_content_sha256,
-                projection_hash=projection_hash,
-                actor_id=revision_actor_id,
-                actor_role=revision_actor_role,
-                decision_metadata=None,
-            )
-            initial_revision = PhenopacketRevision(
-                record_id=phenopacket.id,
-                revision_number=phenopacket.revision,
-                state="draft",
-                content_jsonb=sanitized,
-                change_reason="Initial creation",
-                actor_id=revision_actor_id,
-                from_state=None,
-                to_state="draft",
-                event_type="created",
-                profile_schema_version=str(
-                    sanitized.get("hnf1bCuration", {}).get("schemaVersion", "legacy")
-                ),
-                projection_version=str(
-                    sanitized.get("hnf1bCuration", {})
-                    .get("projection", {})
-                    .get("algorithmVersion", "legacy")
-                ),
-                ledger_hash=ledger_sha256(ledger_payload),
-                projection_hash=projection_hash,
-                actor_role=revision_actor_role,
-                decision_metadata=None,
-                content_sha256=full_content_sha256,
-                ledger_version=2,
-            )
-            self._repo.session.add(initial_revision)
-            await self._repo.session.flush()
-            phenopacket.editing_revision_id = initial_revision.id
-            await create_audit_entry(
-                db=self._repo.session,
-                phenopacket_id=phenopacket.phenopacket_id,
-                action="CREATE",
-                old_value=None,
-                new_value=sanitized,
-                changed_by_id=actor_id,
-                change_reason="Initial creation",
-            )
-            await self._repo.commit_and_refresh(phenopacket)
+                self._repo.add(phenopacket)
+                await session.flush()
+                revision = await PhenopacketStateService(session)._append_revision(
+                    phenopacket,
+                    state="draft",
+                    content=document,
+                    change_patch=None,
+                    change_reason="Initial creation",
+                    actor=actor,
+                    from_state=None,
+                    to_state="draft",
+                    event_type="created",
+                )
+                phenopacket.editing_revision_id = revision.id
+                await create_audit_entry(
+                    db=session,
+                    phenopacket_id=phenopacket.phenopacket_id,
+                    action="CREATE",
+                    old_value=None,
+                    new_value=document,
+                    changed_by_id=actor_id,
+                    change_reason="Initial creation",
+                )
+                await self._repo.flush_and_refresh(phenopacket)
         except IntegrityError as exc:
-            await self._repo.rollback()
             # Postgres SQLSTATE 23505 = unique_violation (PEP 249 compliant).
             # Prefer the structured sqlstate over substring matching because
             # error text varies across locales and driver versions.
             sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
             if sqlstate == "23505":
-                raise ServiceConflict(
-                    f"Phenopacket with ID '{sanitized['id']}' already exists",
-                    code="duplicate_id",
-                ) from exc
-            raise ServiceDatabaseError(f"Database error: {exc}") from exc
-        except ValueError as exc:
-            # Wave 5b Task 4: audit.create_audit_entry raises ValueError
-            # when its post-INSERT SELECT returns None. Map to
-            # ServiceDatabaseError so the router returns 500 cleanly
-            # instead of leaking AssertionError through the test client.
-            await self._repo.rollback()
-            raise ServiceDatabaseError(f"Audit entry error: {exc}") from exc
-        except SQLAlchemyError as exc:
-            await self._repo.rollback()
-            raise ServiceDatabaseError(f"Database error: {exc}") from exc
+                raise await self._duplicate_id_conflict(document["id"]) from exc
+            raise self._database_error("create", document["id"], exc) from exc
+        except (SQLAlchemyError, ValueError) as exc:
+            # ``create_audit_entry`` reports a missing audit row as ValueError.
+            raise self._database_error("create", document["id"], exc) from exc
+        return phenopacket
 
-        # Re-fetch via the repository so the actor FK relationships are
-        # eager-loaded for the response renderer.
-        reloaded = await self._repo.get_by_id(sanitized["id"])
-        result_record = reloaded if reloaded is not None else phenopacket
+    async def _duplicate_id_conflict(self, phenopacket_id: str) -> ServiceConflict:
+        """Explain an id collision, including with a record nobody can see."""
+        existing = await self._repo.get_by_id(phenopacket_id, include_deleted=True)
+        if existing is not None and existing.deleted_at is not None:
+            detail = deleted_id_message(phenopacket_id)
+        else:
+            detail = f"Phenopacket with ID '{phenopacket_id}' already exists"
+        return ServiceConflict(detail, code="duplicate_id")
 
+    @staticmethod
+    def _database_error(
+        operation: str, phenopacket_id: str, exc: Exception
+    ) -> ServiceDatabaseError:
+        """Log the cause and return an error that carries no SQL."""
+        logger.error(
+            "Failed to %s phenopacket %s", operation, phenopacket_id, exc_info=exc
+        )
+        return ServiceDatabaseError(
+            f"Database error: could not {operation} the phenopacket"
+        )
+
+    def _schedule_search_refresh(self) -> None:
+        """Queue a materialized-view refresh when the caller supplied a queue."""
         if self.background_tasks is not None and hasattr(
             self.background_tasks, "add_task"
         ):
@@ -368,127 +382,21 @@ class PhenopacketService:
 
             self.background_tasks.add_task(schedule_refresh_if_stale)
 
-        return result_record
-
-    async def update(
-        self,
-        phenopacket_id: str,
-        payload: PhenopacketUpdate,
-        *,
-        actor_id: Optional[int],
-    ) -> Phenopacket:
-        """Update an existing phenopacket with optimistic locking + audit.
-
-        Raises:
-        ------
-        ServiceNotFound
-            Phenopacket does not exist or has been soft-deleted.
-        ServiceConflict (code="revision_mismatch")
-            The optimistic-locking revision check failed.
-        ServiceValidationError
-            Sanitised phenopacket fails schema validation.
-        ServiceDatabaseError
-            Any other SQLAlchemy error during commit.
-        """
-        existing = await self._repo.get_by_id(phenopacket_id)
-        if existing is None:
-            raise ServiceNotFound(f"Phenopacket {phenopacket_id} not found")
-
-        if payload.revision is None or existing.revision != payload.revision:
-            raise ServiceConflict(
-                {
-                    "error": "Conflict detected",
-                    "message": (
-                        f"Phenopacket was modified by another user. "
-                        f"Expected revision {payload.revision}, "
-                        f"but current revision is {existing.revision}"
-                    ),
-                    "current_revision": existing.revision,
-                    "expected_revision": payload.revision,
-                },
-                code="revision_mismatch",
-            )
-
-        old_phenopacket = existing.phenopacket.copy()
-        sanitized = self._sanitizer.sanitize_phenopacket(payload.phenopacket)
-        stamp_curated_at(sanitized)
-        errors = self._validator.validate(sanitized)
-        if errors:
-            raise ServiceValidationError(errors)
-
-        existing.phenopacket = sanitized
-        existing.subject_id = sanitized["subject"]["id"]
-        existing.subject_sex = sanitized["subject"].get("sex", "UNKNOWN_SEX")
-        existing.updated_by_id = actor_id
-        existing.revision += 1
-
-        try:
-            await create_audit_entry(
-                db=self._repo.session,
-                phenopacket_id=phenopacket_id,
-                action="UPDATE",
-                old_value=old_phenopacket,
-                new_value=sanitized,
-                changed_by_id=actor_id,
-                change_reason=payload.change_reason,
-            )
-            await self._repo.commit_and_refresh(existing)
-        except ValueError as exc:
-            # Wave 5b Task 4: audit.create_audit_entry raises ValueError
-            # when its post-INSERT SELECT returns None. Map to
-            # ServiceDatabaseError so the router returns 500 cleanly
-            # instead of leaking AssertionError through the test client.
-            await self._repo.rollback()
-            logger.error(
-                "Audit entry error updating phenopacket %s: %s", phenopacket_id, exc
-            )
-            raise ServiceDatabaseError(f"Audit entry error: {exc}") from exc
-        except SQLAlchemyError as exc:
-            await self._repo.rollback()
-            logger.error("Failed to update phenopacket %s: %s", phenopacket_id, exc)
-            raise ServiceDatabaseError(f"Database error: {exc}") from exc
-
-        # Re-fetch so the actor FK relationships are eager-loaded for
-        # the response renderer (refresh by itself does not re-apply
-        # ``selectinload`` options attached at the query level).
-        reloaded = await self._repo.get_by_id(phenopacket_id)
-        return reloaded if reloaded is not None else existing
-
-    async def soft_delete(
-        self,
-        phenopacket_id: str,
-        change_reason: str,
-        *,
-        actor_id: Optional[int],
-        actor_username: Optional[str] = None,
-        expected_revision: int,
-    ) -> Dict[str, Optional[str]]:
-        """Soft-delete a phenopacket and create an audit entry.
-
-        Returns a dict with the deletion metadata the router renders
-        directly. ``actor_username`` is echoed back in the response
-        under the ``deleted_by`` key for display purposes — the
-        persisted FK is ``actor_id``. Raises ``ServiceNotFound`` if
-        the row is missing or already soft-deleted; raises
-        ``ServiceConflict`` (code="revision_mismatch") if
-        ``expected_revision`` does not match the current row
-        revision; raises ``ServiceDatabaseError`` on commit failure.
-        """
-        lock_stmt = (
+    async def _lock_for_lifecycle_change(
+        self, phenopacket_id: str
+    ) -> Optional[Phenopacket]:
+        """Lock one record, soft-deleted or not, and read its current row."""
+        stmt = (
             select(Phenopacket)
-            .where(
-                Phenopacket.phenopacket_id == phenopacket_id,
-                Phenopacket.deleted_at.is_(None),
-            )
+            .where(Phenopacket.phenopacket_id == phenopacket_id)
             .with_for_update()
-            .execution_options(populate_existing=True)
+            .execution_options(populate_existing=True, include_deleted=True)
         )
-        phenopacket = (await self._repo.session.execute(lock_stmt)).scalar_one_or_none()
-        if phenopacket is None:
-            raise ServiceNotFound(
-                f"Phenopacket {phenopacket_id} not found or already deleted"
-            )
+        return (await self._repo.session.execute(stmt)).scalar_one_or_none()
 
+    @staticmethod
+    def _require_revision(phenopacket: Phenopacket, expected_revision: int) -> None:
+        """Raise when the caller acted on an outdated revision."""
         if phenopacket.revision != expected_revision:
             raise ServiceConflict(
                 {
@@ -504,45 +412,117 @@ class PhenopacketService:
                 code="revision_mismatch",
             )
 
-        old_phenopacket = phenopacket.phenopacket.copy()
-        phenopacket.deleted_at = datetime.now(timezone.utc)
-        phenopacket.deleted_by_id = actor_id
+    async def soft_delete(
+        self,
+        phenopacket_id: str,
+        change_reason: str,
+        *,
+        actor_id: Optional[int],
+        actor_username: Optional[str] = None,
+        expected_revision: int,
+    ) -> Dict[str, Any]:
+        """Soft-delete a phenopacket and create an audit entry.
 
+        Workflow state and revision pointers stay as they are, so
+        :meth:`restore` brings the record back exactly as it was.
+
+        Returns the deletion metadata the router renders directly:
+        ``deleted_by`` echoes ``actor_username`` for display (the persisted FK
+        is ``actor_id``) and ``revision`` is what a restore has to present.
+
+        Raises:
+        ------
+        ServiceNotFound
+            The record is missing or already soft-deleted.
+        ServiceConflict (code="revision_mismatch")
+            ``expected_revision`` is not the current revision.
+        ServiceDatabaseError
+            Any other database error.
+        """
+        phenopacket = await self._lock_for_lifecycle_change(phenopacket_id)
+        if phenopacket is None or phenopacket.deleted_at is not None:
+            raise ServiceNotFound(
+                f"Phenopacket {phenopacket_id} not found or already deleted"
+            )
+        self._require_revision(phenopacket, expected_revision)
+
+        deleted_at = datetime.now(timezone.utc)
         try:
-            await create_audit_entry(
-                db=self._repo.session,
-                phenopacket_id=phenopacket_id,
-                action="DELETE",
-                old_value=old_phenopacket,
-                new_value=None,
-                changed_by_id=actor_id,
-                change_reason=change_reason,
-            )
-            await self._repo.session.flush()
-        except ValueError as exc:
-            # Wave 5b Task 4: audit.create_audit_entry raises ValueError
-            # when its post-INSERT SELECT returns None. Map to
-            # ServiceDatabaseError so the router returns 500 cleanly
-            # instead of leaking AssertionError through the test client.
-            await self._repo.rollback()
-            logger.error(
-                "Audit entry error deleting phenopacket %s: %s", phenopacket_id, exc
-            )
-            raise ServiceDatabaseError(f"Audit entry error: {exc}") from exc
-        except SQLAlchemyError as exc:
-            await self._repo.rollback()
-            logger.error("Failed to delete phenopacket %s: %s", phenopacket_id, exc)
-            raise ServiceDatabaseError(f"Database error: {exc}") from exc
+            async with self._repo.session.begin_nested():
+                phenopacket.deleted_at = deleted_at
+                phenopacket.deleted_by_id = actor_id
+                await create_audit_entry(
+                    db=self._repo.session,
+                    phenopacket_id=phenopacket_id,
+                    action="DELETE",
+                    old_value=phenopacket.phenopacket,
+                    new_value=None,
+                    changed_by_id=actor_id,
+                    change_reason=change_reason,
+                )
+        except (SQLAlchemyError, ValueError) as exc:
+            raise self._database_error("delete", phenopacket_id, exc) from exc
 
-        if self.background_tasks is not None and hasattr(
-            self.background_tasks, "add_task"
-        ):
-            from app.search.mv_refresh import schedule_refresh_if_stale
-
-            self.background_tasks.add_task(schedule_refresh_if_stale)
-
+        self._schedule_search_refresh()
         return {
             "message": f"Phenopacket {phenopacket_id} deleted successfully",
-            "deleted_at": phenopacket.deleted_at.isoformat(),
+            "deleted_at": deleted_at.isoformat(),
             "deleted_by": actor_username,
+            "revision": expected_revision,
         }
+
+    async def restore(
+        self,
+        phenopacket_id: str,
+        change_reason: str,
+        *,
+        actor_id: int,
+        expected_revision: int,
+    ) -> Phenopacket:
+        """Undo a soft delete and record who did it (spec invariant I7).
+
+        Only the deletion marker changes. A record that was published is public
+        again at once, and an open draft continues with its owner.
+
+        Raises:
+        ------
+        ServiceNotFound
+            No record, live or deleted, has this id.
+        ServiceConflict
+            ``not_deleted`` when the record is live, ``revision_mismatch`` when
+            ``expected_revision`` is not the current revision.
+        ServiceDatabaseError
+            Any other database error.
+        """
+        phenopacket = await self._lock_for_lifecycle_change(phenopacket_id)
+        if phenopacket is None:
+            raise ServiceNotFound(f"Phenopacket {phenopacket_id} not found")
+        if phenopacket.deleted_at is None:
+            raise ServiceConflict(
+                {
+                    "code": "not_deleted",
+                    "message": f"Phenopacket {phenopacket_id} is not deleted",
+                },
+                code="not_deleted",
+            )
+        self._require_revision(phenopacket, expected_revision)
+
+        try:
+            async with self._repo.session.begin_nested():
+                phenopacket.deleted_at = None
+                phenopacket.deleted_by_id = None
+                await create_audit_entry(
+                    db=self._repo.session,
+                    phenopacket_id=phenopacket_id,
+                    action="RESTORE",
+                    old_value=None,
+                    new_value=phenopacket.phenopacket,
+                    changed_by_id=actor_id,
+                    change_reason=change_reason,
+                )
+        except (SQLAlchemyError, ValueError) as exc:
+            raise self._database_error("restore", phenopacket_id, exc) from exc
+
+        self._schedule_search_refresh()
+        reloaded = await self._repo.get_by_id(phenopacket_id)
+        return reloaded if reloaded is not None else phenopacket

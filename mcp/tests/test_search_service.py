@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 import respx
 
 from hnf1b_mcp.client.api_client import ApiClient
 from hnf1b_mcp.services.errors import McpToolError
 from hnf1b_mcp.services.search import search
+
+from .backend_shapes import global_search
 
 BASE = "http://api.test/api/v2"
 
@@ -65,7 +66,7 @@ _EMPTY_RESPONSE: dict = {"results": []}
 @respx.mock
 async def test_search_uri_individual_prefix():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -81,7 +82,7 @@ async def test_search_uri_individual_prefix():
 @respx.mock
 async def test_search_uri_variant_prefix():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -97,7 +98,7 @@ async def test_search_uri_variant_prefix():
 @respx.mock
 async def test_search_uri_publication_prefix():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -113,7 +114,7 @@ async def test_search_uri_publication_prefix():
 @respx.mock
 async def test_search_uri_gene_prefix():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B", types=("gene",))
@@ -134,7 +135,7 @@ async def test_search_uri_gene_prefix():
 @respx.mock
 async def test_search_filter_variant_only():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B", types=("variant",))
@@ -151,7 +152,7 @@ async def test_search_filter_variant_only():
 @respx.mock
 async def test_search_filter_individual_and_publication():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B", types=("individual", "publication"))
@@ -168,7 +169,7 @@ async def test_search_filter_individual_and_publication():
 async def test_search_default_types_excludes_gene():
     """Default types=(individual, variant, publication) excludes gene hits."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -188,7 +189,7 @@ async def test_search_default_types_excludes_gene():
 @respx.mock
 async def test_search_counts_per_type():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(
@@ -208,7 +209,7 @@ async def test_search_counts_per_type():
 @respx.mock
 async def test_search_result_structure():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -229,7 +230,7 @@ async def test_search_result_structure():
 async def test_search_hit_fields():
     """Each hit contains type, id, label, uri."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -251,7 +252,7 @@ async def test_search_hit_fields():
 @respx.mock
 async def test_search_empty_results():
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_EMPTY_RESPONSE)
+        side_effect=global_search(_EMPTY_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="nonexistent_xyz_query_123")
@@ -271,7 +272,7 @@ async def test_search_empty_results():
 @respx.mock
 async def test_search_passes_query_and_page_size():
     route = respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_EMPTY_RESPONSE)
+        side_effect=global_search(_EMPTY_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     await search(c, query="kidney", limit=15)
@@ -288,7 +289,7 @@ async def test_search_passes_query_and_page_size():
 async def test_search_single_type_passes_type_param():
     """When types has a single entry, the type param is sent to the backend."""
     route = respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_EMPTY_RESPONSE)
+        side_effect=global_search(_EMPTY_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     await search(c, query="HNF1B", types=("variant",))
@@ -347,38 +348,6 @@ async def test_search_invalid_limit_raises():
     assert exc_info.value.details.get("argument") == "limit"
 
 
-# ---------------------------------------------------------------------------
-# JSON:API envelope support
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_search_jsonapi_data_envelope():
-    """Backend may wrap results in {data: [...]} JSON:API style."""
-    jsonapi_response = {
-        "data": [
-            {
-                "id": "pp_999",
-                "label": "Individual 999",
-                "type": "individual",
-                "subtype": None,
-                "extra_info": None,
-                "score": 0.9,
-            }
-        ]
-    }
-    respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=jsonapi_response)
-    )
-    c = ApiClient(base_url=BASE)
-    result = await search(c, query="test", types=("individual",))
-    await c.aclose()
-
-    assert len(result["hits"]) == 1
-    assert result["hits"][0]["uri"] == "hnf1b://individual/999"
-
-
 def test_pub_uri_not_double_prefixed():
     from hnf1b_mcp.services.search import _derive_uri
 
@@ -410,7 +379,7 @@ def test_single_type_token_is_backend_capitalized():
 async def test_search_hits_carry_resolve_with():
     """Each typed hit carries an explicit tool+argument handoff descriptor."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(
@@ -439,7 +408,7 @@ _PUB_ONLY_RESPONSE = {
 async def test_search_publication_only_emits_phenotype_hint():
     """A phenotype-ish query matching only publications nudges to the HPO path."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_PUB_ONLY_RESPONSE)
+        side_effect=global_search(_PUB_ONLY_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     # Default types include individual + variant, but only publications matched.
@@ -457,7 +426,7 @@ async def test_search_publication_only_emits_phenotype_hint():
 async def test_search_with_individual_hits_omits_phenotype_hint():
     """The nudge is suppressed when individuals/variants are among the hits."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B")
@@ -478,7 +447,7 @@ async def test_search_with_individual_hits_omits_phenotype_hint():
 async def test_search_hit_forwards_backend_score():
     """A hit's backend ``score`` is forwarded verbatim onto the shaped hit."""
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_SEARCH_RESPONSE)
+        side_effect=global_search(_SEARCH_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(
@@ -515,7 +484,7 @@ async def test_search_hit_without_score_omits_key():
     fabricates a value (e.g. a misleading 0).
     """
     respx.get(f"{BASE}/search/global").mock(
-        return_value=httpx.Response(200, json=_NO_SCORE_RESPONSE)
+        side_effect=global_search(_NO_SCORE_RESPONSE["results"])
     )
     c = ApiClient(base_url=BASE)
     result = await search(c, query="HNF1B", types=("individual",))
@@ -525,3 +494,56 @@ async def test_search_hit_without_score_omits_key():
     hit = result["hits"][0]
     assert hit["id"] == "pp_777"
     assert "score" not in hit
+
+
+# ---------------------------------------------------------------------------
+# Several types at once
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_weaker_matching_type_is_not_crowded_out():
+    """A page full of publications must not make the individuals disappear."""
+    items = [
+        {"id": f"pub_{n}", "label": f"Paper {n}", "score": 0.9} for n in range(50)
+    ] + [{"id": f"pp_{n}", "label": f"Person {n}", "score": 0.95} for n in range(3)]
+    route = respx.get(f"{BASE}/search/global").mock(side_effect=global_search(items))
+    c = ApiClient(base_url=BASE)
+    result = await search(c, query="renal", types=("individual", "publication"))
+    await c.aclose()
+
+    assert {call.request.url.params["type"] for call in route.calls} == {
+        "Phenopacket",
+        "Publication",
+    }
+    assert result["counts"] == {"individual": 3, "publication": 7}
+    assert result["totals"] == {"individual": 3, "publication": 50}
+    assert result["total"] == 53
+    assert result["has_more"] is True
+    assert "phenotype_hint" not in result
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_merge_keeps_the_backend_order_within_a_type():
+    """Exact matches come first even when a partial match has a higher score."""
+    items = [
+        {"id": "pp_exact", "label": "exact", "score": 0.1},
+        {"id": "pp_partial", "label": "partial", "score": 0.9},
+        {"id": "pub_1", "label": "paper", "score": 0.5},
+    ]
+    respx.get(f"{BASE}/search/global").mock(side_effect=global_search(items))
+    c = ApiClient(base_url=BASE)
+    result = await search(c, query="x", types=("individual", "publication"))
+    await c.aclose()
+    assert [h["id"] for h in result["hits"]] == ["pub_1", "pp_exact", "pp_partial"]
+
+
+@pytest.mark.asyncio
+async def test_search_limit_above_the_backend_page_is_refused():
+    c = ApiClient(base_url=BASE)
+    with pytest.raises(McpToolError) as exc_info:
+        await search(c, query="HNF1B", limit=101)
+    await c.aclose()
+    assert exc_info.value.details["argument"] == "limit"

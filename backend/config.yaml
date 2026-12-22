@@ -38,15 +38,7 @@ external_apis:
     max_retries: 3
     retry_backoff_factor: 2.0
     cache_enabled: true
-    cache_size_limit: 1000
     cache_ttl_seconds: 86400  # 24 hours
-
-  # OLS API for HPO terms
-  ols:
-    base_url: "https://www.ebi.ac.uk/ols4/api"
-    timeout_seconds: 10
-    cache_size_limit: 100
-    cache_ttl_seconds: 3600  # 1 hour
 
   # PubMed API
   pubmed:
@@ -70,14 +62,11 @@ http_cache:
 materialized_views:
   # Enable using materialized views for aggregation queries
   enabled: true
-  # Refresh views automatically after phenopacket import
-  auto_refresh_after_import: true
   # List of views to manage
   views:
     - mv_feature_aggregation
     - mv_disease_aggregation
     - mv_sex_distribution
-    - mv_summary_statistics
 
 # Security settings (non-secret values only)
 security:
@@ -87,6 +76,9 @@ security:
   password_min_length: 8
   max_login_attempts: 5
   account_lockout_minutes: 15
+  # A refresh token presented again within this time of its rotation gets a
+  # retryable 401 (two tabs refreshing at once) instead of ending the session.
+  refresh_race_grace_seconds: 20
 
 # Email delivery — "console" logs token URLs to stdout (dev default);
 # "smtp" sends real emails (requires SMTP_* env vars in .env).

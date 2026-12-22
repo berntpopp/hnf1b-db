@@ -42,7 +42,7 @@ vi.mock('vue-router', () => ({
   useRoute: vi.fn(),
 }));
 
-import { exportPhenopacket, getPhenopacket } from '@/api';
+import { deletePhenopacket, exportPhenopacket, getPhenopacket } from '@/api';
 import { getReviewContext } from '@/api/domain/reviews';
 import { useAuthStore } from '@/stores/authStore';
 import { usePhenopacketState } from '@/composables/usePhenopacketState';
@@ -868,5 +868,77 @@ describe('PagePhenopacket', () => {
       const cloneBtn = wrapper.find('[data-testid="clone-cohort-btn"]');
       expect(cloneBtn.exists()).toBe(false);
     });
+  });
+
+  function mountPage(role = 'curator') {
+    const authStore = createAuthStore(role);
+    useAuthStore.mockReturnValue(authStore);
+    const push = vi.fn();
+    const wrapper = shallowMount(PagePhenopacket, {
+      global: {
+        mocks: {
+          $route: { params: { phenopacket_id: 'PP-001' }, path: '/phenopackets/PP-001' },
+          $router: { push, back: vi.fn() },
+        },
+      },
+    });
+    return { wrapper, authStore, push };
+  }
+
+  it('reloads the record when a curator session is restored after mounting', async () => {
+    const { authStore } = mountPage('viewer');
+    await flushPromises();
+    expect(getPhenopacket).toHaveBeenCalledTimes(1);
+    expect(getReviewContext).not.toHaveBeenCalled();
+
+    authStore.isCurator = true;
+    await flushPromises();
+    expect(getPhenopacket).toHaveBeenCalledTimes(2);
+    expect(getReviewContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the curator view of the record on sign-out', async () => {
+    const { wrapper, authStore } = mountPage();
+    await flushPromises();
+    getPhenopacket.mockRejectedValue({ message: 'not found', response: { status: 404 } });
+    authStore.isCurator = false;
+    await flushPromises();
+    expect(wrapper.vm.phenopacket).toBe(null);
+    expect(wrapper.vm.error).toContain('not found');
+  });
+
+  it.each([
+    ['downloadJSON', { status: 404 }, 'Download is only available for published records.'],
+    ['copyToClipboard', { status: 500 }, 'Copy failed: broken'],
+  ])('%s says why the export failed', async (method, response, message) => {
+    const { wrapper } = mountPage();
+    await flushPromises();
+    exportPhenopacket.mockRejectedValue({ message: 'broken', response });
+    await wrapper.vm[method]();
+    expect(wrapper.vm.transitionErrorSnackbar).toBe(true);
+    expect(wrapper.vm.transitionErrorMessage).toBe(message);
+  });
+
+  it('tells the list about a deletion through the history state', async () => {
+    const { wrapper, push } = mountPage();
+    await flushPromises();
+    deletePhenopacket.mockResolvedValue({});
+    await wrapper.vm.handleDeleteConfirm('duplicate');
+    expect(push).toHaveBeenCalledWith({
+      path: '/phenopackets',
+      state: { toast: 'Individual PP-001 was deleted.' },
+    });
+  });
+
+  it('shows a refused deletion readably', async () => {
+    const { wrapper, push } = mountPage();
+    await flushPromises();
+    deletePhenopacket.mockRejectedValue({
+      message: 'conflict',
+      response: { status: 409, data: { detail: { code: 'x', message: 'Changed meanwhile' } } },
+    });
+    await wrapper.vm.handleDeleteConfirm('duplicate');
+    expect(wrapper.vm.transitionErrorMessage).toContain('Changed meanwhile');
+    expect(push).not.toHaveBeenCalled();
   });
 });

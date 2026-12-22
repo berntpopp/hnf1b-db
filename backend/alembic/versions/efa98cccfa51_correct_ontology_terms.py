@@ -1,7 +1,7 @@
 """Correct five wrong ontology terms stored in the corpus.
 
 docs/ontology-defect-report-2026-07-30.md T2-T5 and
-docs/superpowers/plans/2026-07-30-ontology-data-quality.md Task 3.
+.planning/archive/plans/2026-07-30-ontology-data-quality.md Task 3.
 
 Corrects, in both authoritative copies of every affected record:
 

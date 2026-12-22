@@ -38,7 +38,7 @@ something other than what it claims:
 
 Neither function repairs a disagreement. Both only report it — the decision
 belongs to a human curator, not to code. See
-docs/superpowers/specs/2026-07-30-ontology-data-quality-design.md §3.3 and
+.planning/archive/specs/2026-07-30-ontology-data-quality-design.md §3.3 and
 docs/ontology-defect-report-2026-07-30.md.
 """
 
@@ -73,7 +73,7 @@ _BACKEND_ROOT = _DATA_DIR.parents[2]
 class OntologySourceError(Exception):
     """A curation-sheet row's identifier disagrees with its own description.
 
-    Raised by the importer (`migration.phenopackets.hpo_mapper`) after
+    Raised by the importer (`app.ontology.hpo_mapper`) after
     collecting every offending row via `check_source_row`, so one failed
     import reports every bad row a curator needs to fix — not just the
     first one encountered.
@@ -179,8 +179,7 @@ ONTOLOGY_PATHS: list[str] = [
     ".variantInterpretation.variationDescriptor.structuralType",
     "interpretations[].diagnosis.genomicInterpretations[]"
     ".variantInterpretation.variationDescriptor.allelicState",
-    # SO terms written by `migration/phenopackets/extractors.py`'s
-    # `_add_molecular_consequence` and, since this branch,
+    # SO terms written by the original corpus import and, since 2026-07-30,
     # `frontend/src/utils/soTerms.js`'s `SO_TERMS` map (via the variant
     # annotation UI). Omitted before 2026-07-30: a wrong SO id/label pair at
     # this path would have been stored and never checked by A3, and

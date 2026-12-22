@@ -5,20 +5,27 @@ Routes delegate to services for business logic.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_admin
 from app.database import get_db
+from app.search.mv_refresh import refresh_global_search_index
 from app.search.schemas import AutocompleteResponse, GlobalSearchResponse
 from app.search.services import GlobalSearchService, PaginationParams
+from app.utils.search_text import MAX_PAGE_NUMBER, SearchText
 
 router = APIRouter(tags=["search"])
 
 
 @router.get("/search/autocomplete", response_model=AutocompleteResponse)
 async def autocomplete(
-    q: str = Query(..., min_length=2, description="Search query (min 2 chars)"),
+    q: Annotated[
+        SearchText,
+        Query(min_length=2, max_length=500, description="Search query (min 2 chars)"),
+    ],
     limit: int = Query(10, ge=1, le=50, description="Max suggestions"),
     db: AsyncSession = Depends(get_db),
 ) -> AutocompleteResponse:
@@ -48,18 +55,21 @@ async def autocomplete(
 
 @router.get("/search/global", response_model=GlobalSearchResponse)
 async def global_search(
-    q: str = Query(..., min_length=1, description="Search query"),
-    type: str | None = Query(
+    q: Annotated[
+        SearchText, Query(min_length=1, max_length=500, description="Search query")
+    ],
+    type: SearchText | None = Query(
         None,
         description="Filter by type (Gene, Variant, Phenopacket, Publication)",
     ),
-    page: int = Query(1, ge=1, description="Page number"),
+    page: int = Query(1, ge=1, le=MAX_PAGE_NUMBER, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Results per page"),
     db: AsyncSession = Depends(get_db),
 ) -> GlobalSearchResponse:
     """Perform global full-text search across all entity types.
 
-    Supports websearch query syntax:
+    Plain words rank full matches first, then matches of any word or part of a
+    label. Queries that use search operators match exactly what they say:
     - Quotes for exact phrases: `"HNF1B deletion"`
     - OR for alternatives: `deletion OR duplication`
     - Minus for exclusion: `HNF1B -missense`
@@ -97,12 +107,13 @@ async def global_search(
 async def refresh_search_index(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """Manually refresh the search index (admin only).
+    """Refresh the search index and aggregation views (admin only).
 
-    This endpoint refreshes the global_search_index materialized view.
-    Normally this happens automatically, but can be triggered manually
-    after bulk data imports.
+    Normally this happens automatically after a change, but can be triggered
+    manually after bulk data imports.
     """
-    service = GlobalSearchService(db)
-    await service.refresh_index()
+    if not await refresh_global_search_index(db):
+        raise HTTPException(
+            status_code=503, detail="Search index refresh failed; see server log"
+        )
     return {"status": "ok", "message": "Search index refreshed"}

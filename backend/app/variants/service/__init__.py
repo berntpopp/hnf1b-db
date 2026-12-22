@@ -4,7 +4,6 @@ Split from the old 824-LOC flat module during Wave 4. The public
 import path is unchanged, so every caller keeps working::
 
     from app.variants.service import (
-        get_variant_annotation,
         get_variant_annotations_batch,
         VEPError,
         VEPRateLimitError,
@@ -24,14 +23,13 @@ Submodules:
 - ``validators``  — ``is_cnv_variant``, ``validate_variant_id``,
   ``_format_variant_for_vep`` (pure regex, no I/O)
 - ``cache_ops``   — ``variant_annotations`` table read/write helpers
-- ``vep_api``     — Ensembl VEP REST client + response parser
-- ``api``         — public ``get_variant_annotation`` /
-  ``get_variant_annotations_batch`` orchestration
+- ``ensembl``     — HTTP client shared by all Ensembl REST calls
+- ``vep_api``     — VEP batch request + response parser
+- ``api``         — public ``get_variant_annotations_batch`` orchestration
 """
 
-from .api import get_variant_annotation, get_variant_annotations_batch
+from .api import get_variant_annotations_batch
 from .cache_ops import (
-    _get_cached_annotation,
     _get_cached_annotations_batch,
     _row_to_dict,
     _store_annotations_batch,
@@ -53,7 +51,6 @@ from .vep_api import (
 
 __all__ = [
     # Public API
-    "get_variant_annotation",
     "get_variant_annotations_batch",
     # Exception hierarchy
     "VEPError",
@@ -71,7 +68,6 @@ __all__ = [
     "_extract_gnomad_frequencies",
     "_fetch_from_vep",
     # Cache helpers
-    "_get_cached_annotation",
     "_get_cached_annotations_batch",
     "_row_to_dict",
     "_store_annotations_batch",

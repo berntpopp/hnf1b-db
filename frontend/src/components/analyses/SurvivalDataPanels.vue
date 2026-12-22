@@ -189,7 +189,8 @@ export default {
           if (d.time > maxTime) maxTime = d.time;
         });
       });
-      const step = Math.ceil(maxTime / 8);
+      // At least one year: a step of 0 (every time is 0) would never end.
+      const step = Math.max(1, Math.ceil(maxTime / 8));
       const points = [];
       for (let t = 0; t <= maxTime; t += step) {
         points.push(t);
@@ -198,11 +199,12 @@ export default {
     },
   },
   methods: {
+    /**
+     * People still under observation just before `time`: everyone whose own time
+     * is not earlier. Each data point carries that count for its own time.
+     */
     getAtRiskCount(group, time) {
-      const dataPoint = group.survival_data
-        .filter((d) => d.time <= time)
-        .sort((a, b) => b.time - a.time)[0];
-      return dataPoint ? dataPoint.at_risk : '—';
+      return group.survival_data.find((d) => d.time >= time)?.at_risk ?? 0;
     },
     formatPValue(pValue) {
       if (pValue < 0.0001) return '< 0.0001';

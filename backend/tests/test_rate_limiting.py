@@ -14,7 +14,6 @@ from app.core.config import settings
 from app.middleware.rate_limiter import (
     check_rate_limit,
     get_client_ip,
-    get_rate_limit_status,
     reset_rate_limits,
 )
 
@@ -35,6 +34,7 @@ class MockRequest:
     ):
         """Initialize mock request with client host and optional forwarded headers."""
         self.client = type("obj", (object,), {"host": client_host})
+        self.url = type("obj", (object,), {"path": "/limited"})
         self.headers = {}
         if forwarded_for:
             self.headers["X-Forwarded-For"] = forwarded_for
@@ -162,18 +162,6 @@ class TestRateLimiting:
         # Should be able to make requests again
         for i in range(RATE_LIMIT):
             await check_rate_limit(request)  # Should not raise
-
-
-class TestRateLimitStatus:
-    """Test rate limit status query (synchronous helper)."""
-
-    def test_status_returns_config_values(self):
-        """Test status returns configured rate limit values."""
-        request = MockRequest(client_host="192.168.1.200")
-        status = get_rate_limit_status(request)
-
-        assert status["X-RateLimit-Limit"] == RATE_LIMIT
-        assert status["X-RateLimit-Window"] == RATE_WINDOW
 
 
 @pytest.mark.asyncio

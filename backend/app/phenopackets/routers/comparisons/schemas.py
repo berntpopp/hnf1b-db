@@ -12,13 +12,29 @@ class PhenotypeComparison(BaseModel):
 
     hpo_id: str = Field(..., description="HPO term identifier")
     hpo_label: str = Field(..., description="Human-readable phenotype name")
-    group1_present: int = Field(..., description="Count present in group 1")
-    group1_absent: int = Field(..., description="Count absent in group 1")
-    group1_total: int = Field(..., description="Total individuals in group 1")
+    group1_present: int = Field(..., description="People in group 1 with the term")
+    group1_absent: int = Field(
+        ...,
+        description=(
+            "People in group 1 without the term: recorded as excluded, or also not "
+            "reported when reporting_mode is all_cases"
+        ),
+    )
+    group1_total: int = Field(
+        ..., description="Denominator for this term in group 1 (present + absent)"
+    )
     group1_percentage: float = Field(..., description="Percentage present in group 1")
-    group2_present: int = Field(..., description="Count present in group 2")
-    group2_absent: int = Field(..., description="Count absent in group 2")
-    group2_total: int = Field(..., description="Total individuals in group 2")
+    group2_present: int = Field(..., description="People in group 2 with the term")
+    group2_absent: int = Field(
+        ...,
+        description=(
+            "People in group 2 without the term: recorded as excluded, or also not "
+            "reported when reporting_mode is all_cases"
+        ),
+    )
+    group2_total: int = Field(
+        ..., description="Denominator for this term in group 2 (present + absent)"
+    )
     group2_percentage: float = Field(..., description="Percentage present in group 2")
     p_value: Optional[float] = Field(
         None, description="Raw p-value from Fisher's exact test"
@@ -45,8 +61,8 @@ class ComparisonResult(BaseModel):
 
     group1_name: str = Field(..., description="Name of first group")
     group2_name: str = Field(..., description="Name of second group")
-    group1_count: int = Field(..., description="Total individuals in group 1")
-    group2_count: int = Field(..., description="Total individuals in group 2")
+    group1_count: int = Field(..., description="Distinct people in group 1")
+    group2_count: int = Field(..., description="Distinct people in group 2")
     phenotypes: List[PhenotypeComparison] = Field(
         ..., description="List of phenotype comparisons"
     )

@@ -2,11 +2,11 @@
 
 import pytest
 
-from app.phenopackets.curation.models import AssessmentStatus
-from migration.phenopackets.laterality import (
+from app.phenopackets.curation.laterality import (
     ModifierVocabularyError,
     modifier_vocabulary_from_rows,
 )
+from app.phenopackets.curation.models import AssessmentStatus
 from migration.phenopackets.observation_extractor import (
     ObservationExtractionError,
     extract_observation,
@@ -295,3 +295,102 @@ def test_extractor_rejects_nonpseudonymous_reviewer_mapping_values(reviewer):
             reviewer_mapping={"reviewer@example.test": reviewer},
             modifier_vocabulary=_modifier_vocabulary(),
         )
+
+
+def _extract(**cells):
+    """Extract the realistic row with the named source cells replaced."""
+    return extract_observation(
+        {**_row(), **cells},
+        row_number=7,
+        source_system="local_fixture",
+        dataset_key="hnf1b-registry",
+        manifest_sha256="sha256:fixture",
+        row_hmac_key=b"test-only-key",
+        reviewer_mapping={"reviewer@example.test": ("reviewer-1", "Source reviewer 1")},
+        modifier_vocabulary=_modifier_vocabulary(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("f", "FEMALE"), ("female", "FEMALE"), ("M", "MALE"), ("male", "MALE")],
+)
+def test_sex_is_normalized_to_the_ga4gh_enum_and_keeps_its_raw_cell(raw, expected):
+    sex = _extract(Sex=raw).identifiers.sex
+    assert (sex.raw, sex.value) == (raw, expected)
+
+
+def test_unstated_sex_is_not_normalized_to_a_clinical_value():
+    assert _extract(Sex="unknown").identifiers.sex.value is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Pathogenic", "PATHOGENIC"),
+        ("likely_pathogenic", "LIKELY_PATHOGENIC"),
+        ("VUS", "UNCERTAIN_SIGNIFICANCE"),
+        ("Uncertain Significance", "UNCERTAIN_SIGNIFICANCE"),
+        ("Likely benign", "LIKELY_BENIGN"),
+    ],
+)
+def test_verdict_is_normalized_to_the_acmg_enum(raw, expected):
+    verdict = _extract(verdict_classification=raw).classification.verdict
+    assert (verdict.raw, verdict.value) == (raw, expected)
+
+
+def test_controlled_curation_values_use_the_stored_vocabulary():
+    observation = _extract(PublicationType="Case report", system_classification="ACMG")
+    assert observation.publication.publication_type.value == "case_report"
+    assert observation.classification.system.value == "acmg"
+
+
+@pytest.mark.parametrize(
+    ("header", "raw"),
+    [
+        ("Sex", "fmale"),
+        ("verdict_classification", "possibly pathogenic"),
+        ("PublicationType", "blog"),
+        ("system_classification", "in-house"),
+        ("date_classification", "09/08/2026"),
+    ],
+)
+def test_unknown_controlled_values_fail_and_name_only_the_column(header, raw):
+    with pytest.raises(ObservationExtractionError, match=header) as error:
+        _extract(**{header: raw})
+    assert raw not in str(error.value)
+
+
+def test_stated_variant_carries_a_normalized_descriptor():
+    normalized = _extract().variant.normalized
+    assert normalized.id.startswith("ga4gh:VA.")
+    assert normalized.label == "HNF1B:c.1A>G"
+
+
+def test_stated_variant_that_identifies_nothing_is_rejected():
+    with pytest.raises(ObservationExtractionError, match="variant"):
+        _extract(hg38="NR", hg38_INFO="NR", Varsome="NR", VariantReported="gene loss")
+
+
+def test_row_without_any_variant_statement_has_no_descriptor():
+    unstated = {
+        header: "NR"
+        for header in (
+            "VariantType",
+            "VariantReported",
+            "ID",
+            "hg19_INFO",
+            "hg19",
+            "hg38_INFO",
+            "hg38",
+            "Varsome",
+        )
+    }
+    assert _extract(**unstated).variant.normalized is None
+
+
+@pytest.mark.parametrize("header", ["individual_id", "report_id"])
+@pytest.mark.parametrize("raw", ["", "NR", "n/a", "unknown"])
+def test_placeholder_identifiers_cannot_merge_unrelated_people(header, raw):
+    with pytest.raises(ObservationExtractionError, match="required"):
+        _extract(**{header: raw})

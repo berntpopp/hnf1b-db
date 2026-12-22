@@ -1,5 +1,11 @@
-"""Create initial admin user for the application."""
+"""Create the initial admin user, or reset it on explicit request.
 
+Runs on every container start, so by default it only creates a missing
+account: it must never undo a password change, demotion or deactivation. To
+recover a lost admin login, run it by hand with ``--reset``.
+"""
+
+import argparse
 import asyncio
 import sys
 from pathlib import Path
@@ -7,80 +13,93 @@ from pathlib import Path
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.auth.password import get_password_hash
 from app.core.config import settings
 from app.models.user import User
+from app.repositories.refresh_session_repository import RefreshSessionRepository
+from app.repositories.user_repository import UserRepository
 
 
-async def create_admin_user() -> None:
-    """Create or update admin user from environment settings."""
-    admin_username = settings.ADMIN_USERNAME
-    admin_email = settings.ADMIN_EMAIL
-    admin_password = settings.ADMIN_PASSWORD
+async def create_admin_user(reset: bool = False) -> None:
+    """Create the admin from environment settings if it does not exist.
 
-    print(f"Creating/updating admin user: {admin_username}")
+    Args:
+        reset: Give an existing account the configured password and the admin
+            role again, unlock and reactivate it, and end its sessions.
+    """
+    username = settings.ADMIN_USERNAME
 
-    # Create async engine
-    engine = create_async_engine(settings.DATABASE_URL, echo=False)
+    engine = create_async_engine(
+        settings.DATABASE_URL, echo=False, hide_parameters=True
+    )
     async_session_maker = async_sessionmaker(
         engine, class_=AsyncSession, expire_on_commit=False
     )
 
-    async with async_session_maker() as db:
-        try:
-            # Check if admin exists
-            result = await db.execute(
-                select(User).where(
-                    (User.username == admin_username) | (User.email == admin_email)
-                )
-            )
-            existing_admin = result.scalar_one_or_none()
+    try:
+        async with async_session_maker() as db:
+            users = UserRepository(db)
+            existing = await users.get_by_username(username)
 
-            if existing_admin:
-                print(f"Admin user exists (ID: {existing_admin.id}), updating...")
-                existing_admin.hashed_password = get_password_hash(admin_password)
-                existing_admin.role = "admin"
-                existing_admin.is_active = True
-                existing_admin.is_verified = True
-                existing_admin.failed_login_attempts = 0
-                existing_admin.locked_until = None
+            if existing and not reset:
+                print(f"Admin user '{username}' already exists; left unchanged.")
+                return
+
+            if existing:
+                users.set_password(existing, get_password_hash(settings.ADMIN_PASSWORD))
+                existing.role = "admin"
+                existing.is_active = True
+                existing.is_verified = True
+                await RefreshSessionRepository(db).revoke_all_for_user(existing)
                 await db.commit()
-                print(f"✅ Admin user updated: {admin_username}")
-                print("   (password reset from $ADMIN_PASSWORD; not echoed)")
-            else:
-                print("Creating new admin user...")
-                admin_user = User(
-                    email=admin_email,
-                    username=admin_username,
-                    hashed_password=get_password_hash(admin_password),
+                print(f"✅ Admin user '{username}' reset from $ADMIN_PASSWORD.")
+                return
+
+            # Never adopt the account that owns the address: it is somebody
+            # else's, and would silently become an admin.
+            if await users.get_by_email(settings.ADMIN_EMAIL):
+                print(
+                    f"❌ Admin user '{username}' not created: another account "
+                    "already uses $ADMIN_EMAIL."
+                )
+                sys.exit(1)
+
+            db.add(
+                User(
+                    email=settings.ADMIN_EMAIL,
+                    username=username,
+                    hashed_password=get_password_hash(settings.ADMIN_PASSWORD),
                     full_name="Administrator",
                     role="admin",
                     is_active=True,
                     is_verified=True,
                 )
-                db.add(admin_user)
+            )
+            try:
                 await db.commit()
-                await db.refresh(admin_user)
-                print(f"✅ Admin user created: {admin_username} (ID: {admin_user.id})")
-
-                print("\n🔐 Login credentials:")
-                print(f"   Username: {admin_username}")
-                print(f"   Password: {admin_password}")
-                print(
-                    "\n⚠️  SECURITY: Change the admin password immediately "
-                    "after first login!\n"
-                )
-
-        except Exception as e:
-            print(f"❌ Error creating admin user: {e}")
-            await db.rollback()
-            sys.exit(1)
-        finally:
-            await engine.dispose()
+            except IntegrityError:
+                # Another container starting at the same time was faster.
+                await db.rollback()
+                print(f"Admin user '{username}' was created concurrently.")
+                return
+            print(f"✅ Admin user '{username}' created with $ADMIN_PASSWORD.")
+            print("⚠️  Change this password after the first login.")
+    except Exception as e:
+        # The message of a database error can contain the statement's values.
+        print(f"❌ Error creating admin user: {type(e).__name__}")
+        sys.exit(1)
+    finally:
+        await engine.dispose()
 
 
 if __name__ == "__main__":
-    asyncio.run(create_admin_user())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="overwrite the existing admin's password, role and status",
+    )
+    asyncio.run(create_admin_user(reset=parser.parse_args().reset))

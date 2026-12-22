@@ -2,10 +2,9 @@
 
 Owns:
 
-- The phenopacket-to-variant linking CTE (``PHENOPACKET_VARIANT_LINK_CTE``)
+- The public visibility filter (``PUBLIC_FILTER_FRAGMENT``)
 - The "unique variants" CTE pair used by the admin sync endpoints
-  (``VCF_VARIANTS_CTE``, ``INTERNAL_CNV_VARIANTS_CTE``,
-  ``UNIQUE_VARIANTS_CTE``)
+  (``VCF_VARIANTS_CTE``, ``UNIQUE_VARIANTS_CTE``)
 - Three small query-builder helpers that wrap those CTEs for the
   common admin queries: ``get_unique_variants_query``,
   ``get_pending_variants_query``, ``get_variant_sync_status_query``
@@ -62,45 +61,6 @@ PUBLIC_FILTER_FRAGMENT = (
 )
 
 # =============================================================================
-# Phenopacket-Variant Linking CTE (Survival Analysis)
-# =============================================================================
-
-PHENOPACKET_VARIANT_LINK_CTE = f"""
-phenopacket_variant_link AS (
-    SELECT DISTINCT
-        p.phenopacket_id,
-        UPPER(
-            REGEXP_REPLACE(
-                REGEXP_REPLACE(expr->>'value', '^chr', '', 'i'),
-                ':',
-                '-',
-                'g'
-            )
-        ) as variant_id
-    FROM phenopackets p
-         JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-         jsonb_array_elements(r.content_jsonb->'interpretations') as interp,
-         jsonb_array_elements(interp->'diagnosis'->'genomicInterpretations') as gi,
-         jsonb_array_elements(
-             gi->'variantInterpretation'->'variationDescriptor'->'expressions'
-         ) as expr
-    WHERE expr->>'syntax' = 'vcf'
-      AND {PUBLIC_FILTER_FRAGMENT}
-)
-"""
-
-
-def get_phenopacket_variant_link_cte() -> str:
-    """Get CTE for linking phenopackets to ``variant_annotations``.
-
-    The CTE maps ``phenopacket_id`` to a normalised VCF-format
-    ``variant_id`` suitable for joining against the
-    ``variant_annotations`` table.
-    """
-    return PHENOPACKET_VARIANT_LINK_CTE
-
-
-# =============================================================================
 # Unique Variant Extraction CTEs (Admin Sync)
 # =============================================================================
 
@@ -119,14 +79,6 @@ VCF_VARIANT_PATTERNS = """(
     -- CNVs in region format (17:start-end:DEL or 17-start-end-DEL)
     expr->>'value' ~ '^(chr)?[0-9XYM]+[:-][0-9]+-[0-9]+[:-](DEL|DUP|INS|INV|CNV)$'
 )"""
-
-
-# Internal CNV format regex (e.g., var:HNF1B:17:36459258-37832869:DEL).
-# fmt: off
-INTERNAL_CNV_PATTERN = (
-    "'^var:[A-Za-z0-9]+:[0-9XYM]+:[0-9]+-[0-9]+:(DEL|DUP|INS|INV|CNV)$'"
-)
-# fmt: on
 
 
 VCF_VARIANTS_CTE = f"""
@@ -151,25 +103,6 @@ vcf_variants AS (
     WHERE expr->>'syntax' = 'vcf'
       AND {PUBLIC_FILTER_FRAGMENT}
       AND {VCF_VARIANT_PATTERNS}
-)"""
-
-
-INTERNAL_CNV_VARIANTS_CTE = f"""
-internal_cnv_variants AS (
-    -- Variants from variationDescriptor.id (internal CNV format)
-    -- Format: var:GENE:CHROM:START-END:TYPE (e.g., var:HNF1B:17:36459258-37832869:DEL)
-    SELECT DISTINCT vd->>'id' as variant_id
-    FROM phenopackets p
-         JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-         jsonb_array_elements(r.content_jsonb->'interpretations') as interp,
-         jsonb_array_elements(interp->'diagnosis'->'genomicInterpretations') as gi,
-         LATERAL (
-             SELECT gi->'variantInterpretation'->'variationDescriptor' as vd
-         ) vd_lateral
-    WHERE vd_lateral.vd IS NOT NULL
-      AND vd_lateral.vd->>'id' IS NOT NULL
-      AND p.deleted_at IS NULL
-      AND vd_lateral.vd->>'id' ~ {INTERNAL_CNV_PATTERN}
 )"""
 
 

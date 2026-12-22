@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..client.paths import build_path
+from ..config import char_budget
 from ..contract import (
     MOLECULAR_CONSEQUENCE_VALUES,
     PROTEIN_DOMAIN_VALUES,
@@ -16,8 +17,16 @@ from ..contract._generated_paths import (
     PHENOPACKETS_AGGREGATE_ALL_VARIANTS,
     PHENOPACKETS_BY_VARIANT_BY_VARIANT_ID,
 )
+from .classification import acmg_class
 from .errors import McpToolError
-from .shaping import DEFAULT_SAMPLE_SIZE, apply_budget, sample_with_signal
+from .shaping import (
+    DEFAULT_SAMPLE_SIZE,
+    apply_budget,
+    budget_page,
+    check_window,
+    fetch_window,
+    sample_with_signal,
+)
 
 # ---------------------------------------------------------------------------
 # Valid enum values — sourced from the generated API contract (DRY Layer 2).
@@ -29,6 +38,7 @@ _VALID_VARIANT_TYPE = frozenset(VARIANT_TYPE_VALUES)
 _VALID_DOMAIN = frozenset(PROTEIN_DOMAIN_VALUES)
 
 _MAX_PAGE_SIZE = 500
+_CARRIER_PAGE = 1000  # largest page of the by-variant endpoint
 _GENE_SYMBOL = "HNF1B"
 
 # Number of carrier IDs returned by default (include_carriers=False) for any
@@ -36,15 +46,18 @@ _GENE_SYMBOL = "HNF1B"
 # recurrent 17q12 deletion carries ~379 individuals ≈ 7.5 KB of bare IDs) would
 # otherwise dump the ENTIRE list in compact/standard with no opt-out, blowing
 # the token budget the rest of the server respects. The caller recovers the
-# full set via include_carriers=True or hnf1b_find_individuals_by_phenotype.
+# full set via include_carriers=True.
 # Sourced from the shared DEFAULT_SAMPLE_SIZE so the carrier sample stays in
 # lockstep with the citing-individuals sample (both use the same generic helper).
 _CARRIER_SAMPLE_SIZE = DEFAULT_SAMPLE_SIZE
 _CARRIERS_NOTE = (
     "Showing the first {sample} of {total} carrier ids. To get all carriers,"
-    " re-call hnf1b_get_variant with include_carriers=true, or use"
-    " hnf1b_find_individuals_by_phenotype for the matched cohort with phenotype"
-    " detail."
+    " re-call hnf1b_get_variant with include_carriers=true, then pass the ids to"
+    " hnf1b_get_individuals(ids=[...]) for phenotype detail."
+)
+_CARRIERS_TRIMMED_NOTE = (
+    "The carrier list was cut to the response_mode's size limit; use"
+    " response_mode='full' for a longer one."
 )
 
 
@@ -296,6 +309,7 @@ _DETAIL_ALWAYS = (
     "uri",
     "carrier_count",
     "carriers",
+    "classification_conflict",
 )
 _DETAIL_FIELDS_BY_MODE: dict[str, tuple[str, ...]] = {
     "minimal": _DETAIL_ALWAYS + ("classification", "consequence"),
@@ -369,14 +383,18 @@ def _shape_variant(item: dict[str, Any]) -> dict[str, Any]:
     Returns:
         A shaped variant dict with the canonical field names (all fields).
     """
-    variant_id: str = item.get("variant_id", "") or ""
-    return {
+    variant_id: str = item.get("variant_id") or ""
+    if not variant_id:
+        raise McpToolError(
+            "temporarily_unavailable", "the data API returned a variant without an id"
+        )
+    shaped = {
         "simple_id": item.get("simple_id"),
         "variant_id": variant_id,
         "label": item.get("label"),
         "gene_symbol": item.get("gene_symbol"),
         "structural_type": item.get("structural_type"),
-        "classification": item.get("pathogenicity"),
+        "classification": acmg_class(item.get("pathogenicity")),
         "consequence": item.get("molecular_consequence"),
         "hg38": item.get("hg38"),
         "transcript": item.get("transcript"),
@@ -384,6 +402,11 @@ def _shape_variant(item: dict[str, Any]) -> dict[str, Any]:
         "carrier_count": item.get("phenopacket_count"),
         "uri": f"hnf1b://variant/{variant_id}",
     }
+    # Reports of one variant can disagree; the classification shown is then the
+    # most severe one, which a reader must be able to tell.
+    if item.get("classification_conflict") is not None:
+        shaped["classification_conflict"] = item["classification_conflict"]
+    return shaped
 
 
 def _project_row(row: dict[str, Any], mode: str) -> dict[str, Any]:
@@ -397,7 +420,9 @@ def _project_row(row: dict[str, Any], mode: str) -> dict[str, Any]:
         A new dict containing only the fields permitted in *mode*.
     """
     allowed = _ROW_FIELDS_BY_MODE.get(mode, _ROW_FIELDS_BY_MODE["compact"])
-    return {key: row[key] for key in allowed if key in row}
+    return {
+        key: row[key] for key in (*allowed, "classification_conflict") if key in row
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +435,7 @@ async def build_variant_id_index(
 ) -> dict[str, dict[str, Any]]:
     """Map every accepted variant-id form to its full aggregate row.
 
-    Pages the all-variants aggregate endpoint once (~200 rows; the
+    Reads every page of the all-variants aggregate endpoint (~200 rows; the
     :class:`ApiClient` 300 s cache means a sibling call in the same window — e.g.
     ``get_variant`` — reuses the warm fetch) and indexes each row under BOTH its
     canonical ``variant_id`` and the friendly ``str(simple_id)`` (e.g. ``"Var6"``).
@@ -426,11 +451,16 @@ async def build_variant_id_index(
         ``{accepted_id: row}`` where *accepted_id* is the canonical ``variant_id``
         or ``str(simple_id)``; the canonical key wins on collision.
     """
-    listing: dict[str, Any] = await client.get(
-        PHENOPACKETS_AGGREGATE_ALL_VARIANTS,
-        params={"page[number]": 1, "page[size]": _MAX_PAGE_SIZE},
-    )
-    rows: list[dict[str, Any]] = listing.get("data") or []
+    rows: list[dict[str, Any]] = []
+    page = 0
+    while True:
+        page += 1
+        batch, total = await _fetch_page(
+            client, {"page[number]": page, "page[size]": _MAX_PAGE_SIZE}
+        )
+        rows.extend(batch)
+        if not batch or page * _MAX_PAGE_SIZE >= total:
+            break
     index: dict[str, dict[str, Any]] = {}
     for item in rows:
         vid = item.get("variant_id")
@@ -443,34 +473,43 @@ async def build_variant_id_index(
     return index
 
 
-async def resolve_variant_ids(
-    client: ApiClient, raw_ids: list[str]
-) -> tuple[dict[str, str], list[str]]:
-    """Resolve caller-supplied variant ids (canonical OR ``simple_id``) to canonical.
+async def _fetch_page(
+    client: ApiClient, params: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int]:
+    """Fetch one page of the all-variants aggregate; return its rows and total."""
+    body: dict[str, Any] = await client.get(
+        PHENOPACKETS_AGGREGATE_ALL_VARIANTS, params=params
+    )
+    return body["data"], int(body["meta"]["page"]["totalRecords"])
 
-    Thin convenience wrapper over :func:`build_variant_id_index`.
+
+async def fetch_carriers(
+    client: ApiClient, variant_id: str, limit: int | None = None
+) -> list[dict[str, Any]]:
+    """Fetch the carrier records of a variant.
 
     Args:
         client: Authenticated :class:`ApiClient` instance.
-        raw_ids: The caller-supplied ids (any mix of canonical / ``simple_id``).
+        variant_id: The CANONICAL variant id; the endpoint answers an empty list
+            for a ``simple_id``.
+        limit: Read only this many records; ``None`` reads all of them.
 
     Returns:
-        ``(canonical_by_input, unmatched)`` — *canonical_by_input* maps each
-        resolvable input id to its canonical ``variant_id`` (input order is the
-        caller's responsibility); *unmatched* lists well-formed ids that name no
-        known variant (a typo / stale id), so a caller can distinguish them from a
-        real variant with zero carriers.
+        ``{phenopacket_id, phenopacket, …}`` rows, each individual once.
     """
-    index = await build_variant_id_index(client)
-    canonical_by_input: dict[str, str] = {}
-    unmatched: list[str] = []
-    for rid in raw_ids:
-        row = index.get(rid) or index.get(str(rid))
-        if row is not None:
-            canonical_by_input[rid] = row["variant_id"]
-        else:
-            unmatched.append(rid)
-    return canonical_by_input, unmatched
+    endpoint = build_path(PHENOPACKETS_BY_VARIANT_BY_VARIANT_ID, variant_id=variant_id)
+    by_id: dict[str, dict[str, Any]] = {}
+    offset = 0
+    while True:
+        rows: list[dict[str, Any]] = await client.get(
+            endpoint, params={"limit": limit or _CARRIER_PAGE, "offset": offset}
+        )
+        # Keyed by id: records created at the same moment can move between pages.
+        for row in rows:
+            by_id.setdefault(row["phenopacket_id"], row)
+        if limit is not None or len(rows) < _CARRIER_PAGE:
+            return list(by_id.values())
+        offset += len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -488,14 +527,16 @@ async def search_variants(
     consequence: str | None = None,
     domain: str | None = None,
     page: int = 1,
+    offset: int | None = None,
     page_size: int = 25,
     sort: str | None = None,
     response_mode: str = "compact",
 ) -> dict[str, Any]:
     """Browse the all-variants aggregate endpoint with optional filters.
 
-    Validates the *classification*, *consequence*, and *domain* enums before
-    issuing the request.  Returns a plain dict (no meta/data_class wrapper).
+    Validates the *variant_type*, *classification*, *consequence*, and *domain*
+    enums before issuing the request.  Returns a plain dict (no meta/data_class
+    wrapper).
 
     Token efficiency: in ``minimal``/``compact`` modes the invariant
     ``gene_symbol`` is hoisted to a single top-level ``gene_symbol_all`` header
@@ -516,7 +557,8 @@ async def search_variants(
     Args:
         client: Authenticated :class:`ApiClient` instance.
         query: Free-text search query forwarded to the API.
-        variant_type: Free-form variant type filter (e.g. "SNV", "DEL").
+        variant_type: Variant type filter; one of the ``VariantType`` values
+            (e.g. ``"SNV"``, ``"deletion"``).
         classification: Pathogenicity classification filter.  Must be one of
             ``PATHOGENIC``, ``LIKELY_PATHOGENIC``, ``UNCERTAIN_SIGNIFICANCE``,
             ``LIKELY_BENIGN``, or ``BENIGN``.
@@ -527,7 +569,8 @@ async def search_variants(
         domain: Protein domain filter.  Must be one of ``"Dimerization Domain"``,
             ``"POU-Specific Domain"``, ``"POU Homeodomain"``, or
             ``"Transactivation Domain"``.
-        page: 1-based page number (default 1).
+        page: 1-based page number (default 1); ignored when *offset* is given.
+        offset: 0-based index of the first result.
         page_size: Number of results per page (default 25, capped at 500).
         sort: Optional MCP-friendly sort expression (a key of
             :data:`VARIANT_SORT_FIELDS`, optionally ``-``-prefixed for
@@ -540,8 +583,10 @@ async def search_variants(
             (default ``compact``).  Controls the per-row field set.
 
     Returns:
-        A dict with keys ``variants``, ``total``, ``total_pages``, ``has_more``,
-        ``page``, ``page_size`` (and, when *consequence* is set, a
+        A dict with keys ``variants``, ``total``, ``total_pages``, ``page``,
+        ``page_size``, ``offset``, ``returned``, ``has_more``, ``next_offset``.
+        The rows are trimmed to the mode's char budget; ``next_offset`` then points
+        at the first row left out (and, when *consequence* is set, a
         ``filtered_count`` equal to the server-side filtered ``total``).
         When ``gene_symbol`` is invariant across rows it is hoisted to
         ``gene_symbol_all`` in ``minimal``/``compact`` modes.
@@ -551,6 +596,7 @@ async def search_variants(
             set; ``not_found`` / ``temporarily_unavailable`` propagated from
             :class:`ApiClient`.
     """
+    _validate_enum(variant_type, _VALID_VARIANT_TYPE, "variant_type")
     _validate_enum(classification, _VALID_CLASSIFICATION, "classification")
     _validate_enum(consequence, _VALID_CONSEQUENCE, "consequence")
     _validate_enum(domain, _VALID_DOMAIN, "domain")
@@ -559,11 +605,12 @@ async def search_variants(
     # server-side (pre-pagination) and returns an honest meta.page.totalRecords,
     # so we forward every filter and trust the server's data + totals — no
     # client-side post-filtering or pagination shimming.
-    effective_page_size = min(page_size, _MAX_PAGE_SIZE)
-    params: dict[str, Any] = {
-        "page[number]": page,
-        "page[size]": effective_page_size,
-    }
+    if offset is None:
+        if page < 1:
+            raise McpToolError("invalid_input", "page must be >= 1", argument="page")
+        offset = (page - 1) * min(max(page_size, 1), _MAX_PAGE_SIZE)
+    size = check_window(offset, page_size, _MAX_PAGE_SIZE)
+    params: dict[str, Any] = {"page[size]": size}
     if query is not None:
         params["query"] = query
     if variant_type is not None:
@@ -580,40 +627,18 @@ async def search_variants(
     if backend_sort is not None:
         params["sort"] = backend_sort
 
-    raw: dict[str, Any] = await client.get(
-        PHENOPACKETS_AGGREGATE_ALL_VARIANTS, params=params
+    rows, total = await fetch_window(
+        lambda number: _fetch_page(client, {**params, "page[number]": number}),
+        offset,
+        size,
     )
-
-    data: list[dict[str, Any]] = raw.get("data") or []
-    meta: dict[str, Any] = raw.get("meta") or {}
-    page_meta: dict[str, Any] = meta.get("page") or {}
-
-    # Authoritative total: the API returns it at meta.page.totalRecords (already
-    # filtered server-side). Fall back to legacy locations, then to len(data) so
-    # total is NEVER 0 when rows are present.
-    total: int = (
-        page_meta.get("totalRecords")
-        or meta.get("total")
-        or meta.get("pagination", {}).get("total")
-        or 0
-    )
-    total_pages: int = page_meta.get("totalPages") or 0
-    current_page: int = page_meta.get("currentPage") or page
-
-    if total == 0 and data:
-        total = len(data)
-
-    shaped_full = [_shape_variant(item) for item in data]
-    if total_pages == 0 and total and effective_page_size:
-        total_pages = -(-total // effective_page_size)  # ceil division
-    has_more = current_page < total_pages if total_pages else False
+    shaped_full = [_shape_variant(item) for item in rows]
     result: dict[str, Any] = {
         "variants": [_project_row(row, response_mode) for row in shaped_full],
         "total": total,
-        "total_pages": total_pages,
-        "page": current_page,
-        "page_size": effective_page_size,
-        "has_more": has_more,
+        "total_pages": -(-total // size),  # ceil division
+        "page": offset // size + 1,
+        "page_size": size,
     }
     if consequence is not None:
         # The server filtered by consequence; total is the full filtered count.
@@ -672,9 +697,11 @@ async def search_variants(
                 f" fields: {sorted(VARIANT_SORT_FIELDS)}"
             )
 
+    result = budget_page(
+        result, "variants", offset=offset, total=total, response_mode=response_mode
+    )
     # extra_meta always carries the carrier_count basis, so it is never empty.
     result["_meta"] = extra_meta
-
     return result
 
 
@@ -687,9 +714,8 @@ async def get_variant(
 ) -> dict[str, Any]:
     """Fetch the FULL authoritative record for a single variant.
 
-    Enriches the variant by (1) paging through the all-variants aggregate
-    endpoint and matching the row whose ``variant_id`` equals *variant_id*
-    (the upstream ``query`` param does not match variant_id reliably and the
+    Enriches the variant by (1) looking *variant_id* up in the index of all
+    variants (the upstream ``query`` param does not match variant_id reliably and the
     dataset is small ~200 rows), and (2) merging the carrier phenopacket IDs
     from ``/phenopackets/by-variant/{id}``.
 
@@ -702,8 +728,7 @@ async def get_variant(
       ``carrier_count`` is always kept, and when the full set exceeds the sample
       the response meta carries ``carriers_total`` (== carrier_count),
       ``carriers_returned``, ``carriers_truncated: true``, and a ``carriers_note``
-      telling the caller how to recover the rest (``include_carriers=true`` or
-      ``hnf1b_find_individuals_by_phenotype``).
+      telling the caller how to recover the rest (``include_carriers=true``).
     * ``include_carriers=True`` — the FULL carriers list is returned, still
       bounded by the response mode's char budget; if it must be trimmed to fit,
       ``carriers_truncated`` + a ``dropped_summary`` are emitted (mode-independent).
@@ -756,32 +781,18 @@ async def get_variant(
     # aggregate count (a silent disagreement that breaks the documented
     # carriers -> hnf1b_get_individuals workflow).
     shaped = _shape_variant(match)
-    endpoint = PHENOPACKETS_BY_VARIANT_BY_VARIANT_ID.format(
-        variant_id=shaped["variant_id"]
-    )
-    raw_carriers: list[dict[str, Any]] = await client.get(endpoint) or []
-    # If the upstream response hits the default page limit (500), fetch
-    # remaining pages via offset so carrier_count and carriers are complete.
-    if len(raw_carriers) >= 500:
-        offset = len(raw_carriers)
-        while True:
-            page_rows: list[dict[str, Any]] = (
-                await client.get(endpoint, params={"limit": 500, "offset": offset})
-                or []
-            )
-            raw_carriers.extend(page_rows)
-            if len(page_rows) < 500:
-                break
-            offset += len(page_rows)
-    carriers: list[str] = [
-        record["phenopacket_id"]
-        for record in raw_carriers
-        if "phenopacket_id" in record
+    # Carrier rows hold whole phenopackets, so the default summary reads only one
+    # more than it shows: enough to know whether the list is complete.
+    limit = None if include_carriers else _CARRIER_SAMPLE_SIZE + 1
+    carriers = [
+        row["phenopacket_id"]
+        for row in await fetch_carriers(client, shaped["variant_id"], limit)
     ]
-
-    # carrier_count from the live by-variant call is authoritative when present;
-    # fall back to the aggregate phenopacket_count.
-    carrier_count = len(carriers) if carriers else shaped.get("carrier_count") or 0
+    # The live by-variant list is authoritative when it is complete; otherwise
+    # (or when it is empty) the aggregate count is the best answer.
+    carrier_count = len(carriers)
+    if not carriers or (limit is not None and carrier_count >= limit):
+        carrier_count = max(shaped.get("carrier_count") or 0, carrier_count)
 
     result: dict[str, Any] = {
         "variant_id": shaped["variant_id"],
@@ -797,6 +808,7 @@ async def get_variant(
         "carrier_count": carrier_count,
         "carriers": carriers,
         "uri": shaped["uri"],
+        **{k: v for k, v in shaped.items() if k == "classification_conflict"},
         "data_provenance": "curated HNF1B-db variant record",
         "note": (
             "Call hnf1b_get_individuals with the `carriers` ids for"
@@ -831,9 +843,7 @@ async def get_variant(
         # heavily-carried variant (~379 ids ≈ 7.5 KB) otherwise dumped the entire
         # list in compact/standard with no opt-out, blowing the token budget the
         # rest of the server respects. The full set is recoverable via
-        # include_carriers=True or hnf1b_find_individuals_by_phenotype (named in
-        # the carriers_note). Reuses _summarize_carriers — the shared
-        # sample/signal helper get_publications.citing_individuals will adopt next.
+        # include_carriers=True (named in the carriers_note).
         result["carriers"], carrier_signal = _summarize_carriers(
             result["carriers"], carrier_count
         )
@@ -845,13 +855,14 @@ async def get_variant(
         # it survives the projection above in every mode), so this genuinely trims
         # the LIST. ``carrier_count`` stays accurate; the truncation signal +
         # dropped_summary fire in ANY mode when a trim happens.
-        budget = Settings().mode_char_budgets.get(response_mode, 12000)
-        result, dropped = apply_budget(result, budget, ["carriers"])
+        result, dropped = apply_budget(result, char_budget(response_mode), ["carriers"])
         if dropped:
             result["_dropped"] = dropped
             extra_meta["carriers_truncated"] = True
             extra_meta["carriers_total"] = carrier_count
             extra_meta["carriers_returned"] = len(result["carriers"])
+            if response_mode != "full":
+                extra_meta["carriers_note"] = _CARRIERS_TRIMMED_NOTE
 
     result["_meta"] = extra_meta
     return result

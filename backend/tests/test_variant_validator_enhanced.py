@@ -22,6 +22,8 @@ import pytest
 from app.core.cache import cache
 from app.core.config import settings
 from app.phenopackets.validation.variant_validator import VariantValidator
+from app.variants.service import VEPAPIError, VEPRateLimitError, VEPTimeoutError
+from tests.ensembl_responses import recoder_response
 
 
 @pytest.fixture(autouse=True)
@@ -227,7 +229,7 @@ class TestVEPAnnotation:
             mock_response.status_code = 400
             mock_response.headers = {}
 
-            mock_client.return_value.__aenter__.return_value.post = AsyncMock(
+            mock_client.return_value.__aenter__.return_value.get = AsyncMock(
                 return_value=mock_response
             )
 
@@ -266,21 +268,23 @@ class TestVEPAnnotation:
             )
 
             # Test annotation
-            result = await validator.annotate_variant_with_vep("NM_000458.4:c.544G>A")
-
-            # Should return None for unexpected status
-            assert result is None
+            with pytest.raises(VEPAPIError):
+                await validator.annotate_variant_with_vep("NM_000458.4:c.544G>A")
 
     @pytest.mark.asyncio
-    async def test_annotate_rate_limit_warning(self):
-        """Test rate limit warning is printed when < 10% remaining."""
+    async def test_annotate_rate_limit_warning(self, caplog):
+        """Test rate limit warning is logged when < 10% remaining."""
         validator = VariantValidator()
 
         with patch("httpx.AsyncClient") as mock_client:
             # Mock successful response with low rate limit
             mock_response = AsyncMock()
             mock_response.status_code = 200
-            mock_response.json = MagicMock(return_value=[{"id": "test"}])
+            mock_response.json = MagicMock(
+                return_value=[
+                    {"id": "test", "most_severe_consequence": "intron_variant"}
+                ]
+            )
             mock_response.headers = {
                 "X-RateLimit-Remaining": "5",  # 5 remaining
                 "X-RateLimit-Limit": "100",  # out of 100 (5% remaining)
@@ -290,13 +294,9 @@ class TestVEPAnnotation:
                 return_value=mock_response
             )
 
-            # Capture print output
-            with patch("builtins.print") as mock_print:
-                await validator.annotate_variant_with_vep("NM_000458.4:c.544G>A")
+            await validator.annotate_variant_with_vep("NM_000458.4:c.544G>A")
 
-                # Should print rate limit warning
-                mock_print.assert_called_once()
-                assert "Rate limit warning" in str(mock_print.call_args)
+            assert "Rate limit warning: 5/100" in caplog.text
 
     @pytest.mark.asyncio
     async def test_extract_cadd_score_missing(self):
@@ -435,7 +435,11 @@ class TestCaching:
         """Test cache miss triggers API call and stores result."""
         validator = VariantValidator()
 
-        mock_response_data = {"cadd_phred": 28.5, "test": "data"}
+        mock_response_data = {
+            "most_severe_consequence": "missense_variant",
+            "cadd_phred": 28.5,
+            "test": "data",
+        }
 
         with (
             patch("httpx.AsyncClient") as mock_client,
@@ -472,7 +476,10 @@ class TestCaching:
 
         # With Redis, cache eviction is handled by Redis TTL
         # We just verify TTL is passed to set_json
-        mock_response_data = {"cadd_phred": 28.5}
+        mock_response_data = {
+            "most_severe_consequence": "missense_variant",
+            "cadd_phred": 28.5,
+        }
 
         with (
             patch("httpx.AsyncClient") as mock_client,
@@ -541,10 +548,8 @@ class TestErrorHandling:
             )
 
             # Test annotation (should retry and fail)
-            result = await validator.annotate_variant_with_vep("17-36459258-A-G")
-
-            # Should return None after exhausting retries
-            assert result is None
+            with pytest.raises(VEPTimeoutError):
+                await validator.annotate_variant_with_vep("17-36459258-A-G")
 
             # Should have attempted retries
             assert mock_client.return_value.__aenter__.return_value.post.call_count == 2
@@ -566,7 +571,8 @@ class TestErrorHandling:
 
             with patch("asyncio.sleep") as mock_sleep:
                 # Test annotation
-                await validator.annotate_variant_with_vep("17-36459258-A-G")
+                with pytest.raises(VEPRateLimitError):
+                    await validator.annotate_variant_with_vep("17-36459258-A-G")
 
                 # Should respect Retry-After header
                 mock_sleep.assert_called()
@@ -591,10 +597,8 @@ class TestErrorHandling:
 
             with patch("asyncio.sleep") as mock_sleep:
                 # Test annotation
-                result = await validator.annotate_variant_with_vep("17-36459258-A-G")
-
-                # Should return None after retries
-                assert result is None
+                with pytest.raises(VEPAPIError):
+                    await validator.annotate_variant_with_vep("17-36459258-A-G")
 
                 # Should have attempted retries with backoff
                 assert mock_sleep.call_count == 1  # Backoff sleep between retries
@@ -612,10 +616,8 @@ class TestErrorHandling:
             )
 
             # Test annotation
-            result = await validator.annotate_variant_with_vep("17-36459258-A-G")
-
-            # Should return None after exhausting retries
-            assert result is None
+            with pytest.raises(VEPAPIError):
+                await validator.annotate_variant_with_vep("17-36459258-A-G")
 
     @pytest.mark.asyncio
     async def test_vep_api_retry_success_after_failure(self):
@@ -654,77 +656,50 @@ class TestVariantRecoding:
 
     @pytest.mark.asyncio
     async def test_recode_variant_success(self):
-        """Test successful variant recoding to multiple formats."""
+        """VCF input is sent as SPDI in one request; the answer gets flat."""
         validator = VariantValidator()
 
-        # Mock VEP annotation response (needed for VCF input)
-        mock_annotation = {"id": "rs56116432"}
-
-        # Mock VEP recoder response
-        mock_recoded = {
-            "id": ["rs56116432"],
-            "hgvsg": ["NC_000017.11:g.36459258A>G"],
-            "hgvsc": ["NM_000458.4:c.544G>A"],
-            "hgvsp": ["NP_000449.3:p.Gly182Ser"],
-            "spdi": {"NC_000017.11": {"36459257": {"A": {"G": {}}}}},
-            "vcf_string": "17:36459258-36459258:A:G",
-        }
-
         with patch("httpx.AsyncClient") as mock_client:
-            # Mock both annotation and recoder calls
-            mock_annotation_response = MagicMock()
-            mock_annotation_response.status_code = 200
-            mock_annotation_response.json = MagicMock(return_value=[mock_annotation])
-            mock_annotation_response.headers = {}
+            mock_response = MagicMock()
+            mock_response.status_code = 200
+            mock_response.json = MagicMock(return_value=recoder_response("rs1"))
+            mock_response.headers = {}
+            client = mock_client.return_value.__aenter__.return_value
+            client.get = AsyncMock(return_value=mock_response)
 
-            mock_recoder_response = MagicMock()
-            mock_recoder_response.status_code = 200
-            mock_recoder_response.json = MagicMock(return_value=[mock_recoded])
-            mock_recoder_response.headers = {}
+            result = await validator.recode_variant_with_vep("17-37739439-C-T")
 
-            # First call is annotation (POST), second is recoder (GET)
-            mock_post = AsyncMock(return_value=mock_annotation_response)
-            mock_get = AsyncMock(return_value=mock_recoder_response)
-            mock_client.return_value.__aenter__.return_value.post = mock_post
-            mock_client.return_value.__aenter__.return_value.get = mock_get
-
-            # Test recoding
-            result = await validator.recode_variant_with_vep("17-36459258-A-G")
-
-            # Assertions
-            assert result is not None
-            assert "rs56116432" in result["id"]
-            assert "NM_000458.4:c.544G>A" in result["hgvsc"]
-            assert "NC_000017.11:g.36459258A>G" in result["hgvsg"]
+            [call] = client.get.call_args_list
+            assert call.args[0].endswith(
+                "/variant_recoder/human/NC_000017.11:37739438:C:T"
+            )
+            assert result["id"][0] == "rs1568670479"
+            assert "NM_000458.4:c.544+1G>A" in result["hgvsc"]
+            assert result["hgvsg"] == ["NC_000017.11:g.37739439C>T"]
+            assert result["vcf_string"] == "17-37739439-C-T"
 
     @pytest.mark.asyncio
     async def test_recode_hgvs_variant_success(self):
         """Test recoding HGVS variant (no annotation step needed)."""
         validator = VariantValidator()
 
-        # Mock VEP recoder response
-        mock_recoded = {
-            "id": ["rs56116432"],
-            "hgvsg": ["NC_000017.11:g.36459258A>G"],
-            "hgvsc": ["NM_000458.4:c.544G>A"],
-            "vcf_string": "17:36459258-36459258:A:G",
-        }
-
         with patch("httpx.AsyncClient") as mock_client:
             mock_response = MagicMock()
             mock_response.status_code = 200
-            mock_response.json = MagicMock(return_value=[mock_recoded])
+            mock_response.json = MagicMock(
+                return_value=recoder_response("NM_000458.4:c.544+1G>A")
+            )
             mock_response.headers = {}
 
             mock_get = AsyncMock(return_value=mock_response)
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
-            # Test recoding HGVS (should skip annotation step)
-            result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
+            # Test recoding HGVS
+            result = await validator.recode_variant_with_vep("NM_000458.4:c.544+1G>A")
 
             # Assertions
             assert result is not None
-            assert "rs56116432" in result["id"]
+            assert "rs1568670479" in result["id"]
 
     @pytest.mark.asyncio
     async def test_recode_variant_429_rate_limit(self):
@@ -742,7 +717,8 @@ class TestVariantRecoding:
 
             with patch("asyncio.sleep") as mock_sleep:
                 # Test recoding HGVS variant (no annotation step)
-                await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
+                with pytest.raises(VEPRateLimitError):
+                    await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
                 # Should have tried to wait for Retry-After
                 mock_sleep.assert_called_with(1)
@@ -786,10 +762,8 @@ class TestVariantRecoding:
 
             with patch("asyncio.sleep") as mock_sleep:
                 # Test recoding
-                result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-                # Should return None after retries
-                assert result is None
+                with pytest.raises(VEPAPIError):
+                    await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
                 # Should have attempted backoff sleep
                 assert mock_sleep.call_count >= 1
@@ -811,10 +785,8 @@ class TestVariantRecoding:
 
             with patch("asyncio.sleep"):
                 # Test recoding
-                result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-                # Should return None after retries
-                assert result is None
+                with pytest.raises(VEPAPIError):
+                    await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
     @pytest.mark.asyncio
     async def test_recode_variant_timeout_error(self):
@@ -829,10 +801,8 @@ class TestVariantRecoding:
 
             with patch("asyncio.sleep") as mock_sleep:
                 # Test recoding
-                result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-                # Should return None after retries
-                assert result is None
+                with pytest.raises(VEPTimeoutError):
+                    await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
                 # Should have attempted retries with backoff
                 assert mock_sleep.call_count >= 1
@@ -850,22 +820,15 @@ class TestVariantRecoding:
 
             with patch("asyncio.sleep") as mock_sleep:
                 # Test recoding
-                result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-                # Should return None after retries
-                assert result is None
+                with pytest.raises(VEPAPIError):
+                    await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
                 # Should have attempted retries with backoff
                 assert mock_sleep.call_count >= 1
 
     @pytest.mark.asyncio
     async def test_recode_variant_unexpected_exception(self):
-        """Test recoding gracefully handles parser/value errors from responses.
-
-        Simulates a malformed response that trips value/key/type errors
-        during parsing. The narrowed except clause in recode_variant_with_vep
-        must swallow these and return None (logged at error level).
-        """
+        """An unreadable response is an outage, not an unknown variant."""
         validator = VariantValidator()
 
         with patch("httpx.AsyncClient") as mock_client:
@@ -875,10 +838,8 @@ class TestVariantRecoding:
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
             # Test recoding
-            result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-            # Should return None for unexpected error
-            assert result is None
+            with pytest.raises(VEPAPIError):
+                await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
     @pytest.mark.asyncio
     async def test_recode_variant_unexpected_status_code(self):
@@ -895,10 +856,8 @@ class TestVariantRecoding:
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
             # Test recoding
-            result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-            # Should return None for unexpected status
-            assert result is None
+            with pytest.raises(VEPAPIError):
+                await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
     @pytest.mark.asyncio
     async def test_recode_variant_invalid_response_format(self):
@@ -916,10 +875,8 @@ class TestVariantRecoding:
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
             # Test recoding
-            result = await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
-
-            # Should return None for invalid response format
-            assert result is None
+            with pytest.raises(VEPAPIError):
+                await validator.recode_variant_with_vep("NM_000458.4:c.544G>A")
 
     @pytest.mark.asyncio
     async def test_recode_variant_empty_response_list(self):
@@ -943,46 +900,28 @@ class TestVariantRecoding:
             assert result is None
 
     @pytest.mark.asyncio
-    async def test_recode_variant_vcf_annotation_fails(self):
-        """Test recoding VCF format when annotation step fails."""
+    async def test_recode_variant_vcf_rejected(self):
+        """Ensembl answers 400 when the reference allele is wrong."""
         validator = VariantValidator()
 
         with patch("httpx.AsyncClient") as mock_client:
-            # Mock annotation failure (400 error)
             mock_response = MagicMock()
             mock_response.status_code = 400
             mock_response.headers = {}
+            mock_client.return_value.__aenter__.return_value.get = AsyncMock(
+                return_value=mock_response
+            )
 
-            mock_post = AsyncMock(return_value=mock_response)
-            mock_client.return_value.__aenter__.return_value.post = mock_post
-
-            # Test recoding VCF format (which requires annotation first)
-            result = await validator.recode_variant_with_vep("17-36459258-A-G")
-
-            # Should return None when annotation fails
-            assert result is None
+            assert await validator.recode_variant_with_vep("17-37739439-A-G") is None
 
     @pytest.mark.asyncio
-    async def test_recode_variant_vcf_no_variant_id(self):
-        """Test recoding VCF format when annotation returns no variant ID."""
+    async def test_recode_variant_vcf_unknown_chromosome(self):
+        """No request is made for a chromosome that does not exist."""
         validator = VariantValidator()
 
         with patch("httpx.AsyncClient") as mock_client:
-            # Mock annotation response without 'id' field
-            mock_annotation = {"allele_string": "A/G"}  # Missing 'id'
-            mock_annotation_response = MagicMock()
-            mock_annotation_response.status_code = 200
-            mock_annotation_response.json = MagicMock(return_value=[mock_annotation])
-            mock_annotation_response.headers = {}
-
-            mock_post = AsyncMock(return_value=mock_annotation_response)
-            mock_client.return_value.__aenter__.return_value.post = mock_post
-
-            # Test recoding VCF format
-            result = await validator.recode_variant_with_vep("17-36459258-A-G")
-
-            # Should return None when no variant ID in annotation
-            assert result is None
+            assert await validator.recode_variant_with_vep("99-100-A-G") is None
+            mock_client.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_recode_variant_with_cache_hit(self):
@@ -1071,11 +1010,15 @@ class TestPhenopacketValidation:
             mock_get = AsyncMock(return_value=mock_response)
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
-            is_valid, vep_data, suggestions = await validator.validate_variant_with_vep(
-                "ENST00000269305:c.544G>A"
-            )
+            with patch("asyncio.sleep"):
+                (
+                    is_valid,
+                    vep_data,
+                    suggestions,
+                ) = await validator.validate_variant_with_vep("NM_000458.4:c.544G>A")
 
-            assert is_valid is False
+            # An outage says nothing about the variant: only the format counts.
+            assert is_valid is True
             assert vep_data is None
             assert "VEP service temporarily unavailable" in suggestions
 
@@ -1095,14 +1038,17 @@ class TestPhenopacketValidation:
             mock_client.return_value.__aenter__.return_value.get = mock_get
 
             # Test with valid HGVS notation (should pass fallback validation)
-            is_valid, vep_data, suggestions = await validator.validate_variant_with_vep(
-                "NM_000458.4:c.544G>A"
-            )
+            with patch("asyncio.sleep"):
+                (
+                    is_valid,
+                    vep_data,
+                    suggestions,
+                ) = await validator.validate_variant_with_vep("NM_000458.4:c.544G>A")
 
             # Should fall back to regex validation
             assert is_valid is True  # Valid HGVS c. notation passes regex
             assert vep_data is None  # No VEP data from fallback
-            assert suggestions == []  # No suggestions from fallback
+            assert suggestions == ["VEP service temporarily unavailable"]
 
     def test_validate_variant_formats_valid(self):
         """Test validate_variant_formats with valid variant descriptor."""

@@ -12,14 +12,16 @@ caller (``coverage.py``) maps them onto the canonical taxonomy.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
+import aiohttp
 from lxml import etree  # type: ignore[import-untyped]
 
 from app.publications.fulltext.types import (
     BIOC_SECTION_MAP,
     FullTextResult,
     RawSection,
+    UpstreamFetchError,
 )
 
 # --- JATS section heuristics ----------------------------------------------
@@ -29,6 +31,9 @@ from app.publications.fulltext.types import (
 #: specific markers should precede broader ones.
 _JATS_TITLE_HEURISTICS: tuple[tuple[str, str], ...] = (
     ("introduc", "intro"),
+    ("background", "intro"),
+    ("case presentation", "results"),
+    ("case report", "results"),
     ("method", "methods"),
     ("result", "results"),
     ("discus", "discussion"),
@@ -133,7 +138,7 @@ def _bioc_ids(doc: dict) -> tuple[str, str | None]:
     return bare, (pmcid or None)
 
 
-def parse_europepmc_core(data: dict) -> tuple[bool, str | None]:
+def parse_europepmc_core(data: dict) -> tuple[bool, str | None] | None:
     """Parse an EuropePMC search ``core`` result into OA + raw license.
 
     Args:
@@ -144,11 +149,13 @@ def parse_europepmc_core(data: dict) -> tuple[bool, str | None]:
         A ``(is_open_access, raw_license)`` tuple. ``is_open_access`` is
         ``True`` only when the record's ``isOpenAccess`` equals ``"Y"``.
         ``raw_license`` is the upstream string verbatim (e.g. ``"cc by"``) or
-        ``None``. An empty result list yields ``(False, None)``.
+        ``None``. The whole result is ``None`` when there is no record or the
+        record does not say whether it is open access: that is a gap in the
+        answer, not a statement about the rights.
     """
     results = data.get("resultList", {}).get("result", [])
-    if not results:
-        return (False, None)
+    if not results or results[0].get("isOpenAccess") not in ("Y", "N"):
+        return None
     result = results[0]
     is_open_access = result.get("isOpenAccess") == "Y"
     raw_license = result.get("license")
@@ -158,11 +165,12 @@ def parse_europepmc_core(data: dict) -> tuple[bool, str | None]:
 def parse_jats(xml: bytes | str) -> tuple[RawSection, ...]:
     """Best-effort parse of EuropePMC JATS ``fullTextXML`` into sections.
 
-    This is a rarely-used fallback path, so it never raises on malformed or
-    incomplete documents: anything unparseable yields an empty tuple. Body
-    ``<sec>`` nodes are mapped onto canonical labels via their ``sec-type`` or
-    ``<title>`` text, and ``<table-wrap>`` captions are emitted as ``"table"``
-    sections. Reference lists and back matter are skipped.
+    This never raises on malformed or incomplete documents: anything
+    unparseable yields an empty tuple. Body ``<sec>`` nodes are mapped onto
+    canonical labels via their ``sec-type`` or ``<title>`` text. A subsection
+    without a recognised label of its own ("Results > Renal phenotype")
+    inherits the label of its parent. ``<table-wrap>`` captions are emitted as
+    ``"table"`` sections. Reference lists and back matter are skipped.
 
     Args:
         xml: The raw JATS document as bytes or text.
@@ -172,34 +180,44 @@ def parse_jats(xml: bytes | str) -> tuple[RawSection, ...]:
         tuple when nothing parseable is found.
     """
     root = _parse_xml(xml)
-    if root is None:
-        return ()
-
-    sections: list[RawSection] = []
-    order = 0
-    body = root.find(".//body")
+    body = root.find(".//body") if root is not None else None
     if body is None:
         return ()
+    return tuple(
+        RawSection(section=label, text=text, order=order)
+        for order, (label, text) in enumerate(_walk_jats(body, None))
+    )
 
-    for node in body.iter():
-        tag = etree.QName(node).localname if node.tag is not etree.Comment else ""
+
+def _walk_jats(
+    node: etree._Element, inherited: str | None
+) -> Iterator[tuple[str, str]]:
+    """Yield ``(label, text)`` for the sections and tables below *node*.
+
+    Args:
+        node: The element whose children are visited.
+        inherited: The label of the closest labelled ancestor section.
+
+    Yields:
+        Non-empty sections and table captions in document order.
+    """
+    for child in node:
+        # Comments and processing instructions have a callable tag, not a name.
+        if not isinstance(child.tag, str):
+            continue
+        tag = etree.QName(child).localname
+        label = inherited
         if tag == "sec":
-            canonical = _jats_section_label(node)
-            if canonical is None:
-                continue
-            text = _jats_sec_text(node)
-            if not text:
-                continue
-            sections.append(RawSection(section=canonical, text=text, order=order))
-            order += 1
+            label = _jats_section_label(child) or inherited
+            text = _jats_sec_text(child)
+            if label is not None and text:
+                yield label, text
         elif tag == "table-wrap":
-            text = _jats_table_text(node)
-            if not text:
-                continue
-            sections.append(RawSection(section="table", text=text, order=order))
-            order += 1
-
-    return tuple(sections)
+            text = _jats_table_text(child)
+            if text:
+                yield "table", text
+            continue
+        yield from _walk_jats(child, label)
 
 
 def _parse_xml(xml: bytes | str) -> etree._Element | None:
@@ -235,8 +253,8 @@ def _jats_section_label(sec: etree._Element) -> str | None:
     if sec_type:
         candidates.append(sec_type.lower())
     title = sec.find("title")
-    if title is not None and title.text:
-        candidates.append(title.text.lower())
+    if title is not None:
+        candidates.append(_node_text(title).lower())
     for candidate in candidates:
         for marker, label in _JATS_TITLE_HEURISTICS:
             if marker in candidate:
@@ -255,8 +273,21 @@ def _jats_sec_text(sec: etree._Element) -> str:
     """
     parts = []
     for para in sec.findall("p"):
-        parts.append("".join(para.itertext()))
+        parts.append(_node_text(para))
     return " ".join(part.strip() for part in parts if part.strip()).strip()
+
+
+def _node_text(node: etree._Element) -> str:
+    """Return all text below *node* without comments and instructions.
+
+    Args:
+        node: The element to read.
+
+    Returns:
+        The concatenated text nodes. ``itertext`` would also return the
+        content of comments and processing instructions.
+    """
+    return "".join(node.xpath(".//text()"))
 
 
 def _jats_table_text(table_wrap: etree._Element) -> str:
@@ -271,14 +302,41 @@ def _jats_table_text(table_wrap: etree._Element) -> str:
     parts = []
     label = table_wrap.find("label")
     if label is not None:
-        parts.append("".join(label.itertext()))
+        parts.append(_node_text(label))
     caption = table_wrap.find("caption")
     if caption is not None:
-        parts.append("".join(caption.itertext()))
+        parts.append(_node_text(caption))
     return " ".join(part.strip() for part in parts if part.strip()).strip()
 
 
 # --- Async I/O wrappers ----------------------------------------------------
+
+
+async def _read_json(resp, service: str) -> dict:
+    """Decode a JSON object body or raise :class:`UpstreamFetchError`.
+
+    Args:
+        resp: The aiohttp response.
+        service: Service name used in the error message.
+
+    Returns:
+        The decoded JSON object.
+
+    Raises:
+        UpstreamFetchError: When the body is not a JSON object.
+    """
+    try:
+        data = await resp.json()
+    except (aiohttp.ContentTypeError, ValueError) as exc:
+        raise UpstreamFetchError(f"{service} did not return JSON") from exc
+    if not isinstance(data, dict):
+        raise UpstreamFetchError(f"{service} returned an unexpected JSON shape")
+    return data
+
+
+def _is_transient(status: int) -> bool:
+    """Return whether an HTTP *status* says nothing about the content."""
+    return status in (408, 429) or status >= 500
 
 
 async def resolve_pmcids(
@@ -306,6 +364,10 @@ async def resolve_pmcids(
 
     Returns:
         A merged mapping from bare PMID to PMCID (or ``None`` when unresolved).
+
+    Raises:
+        UpstreamFetchError: When the converter does not answer the request or
+            leaves out an id.
     """
     ids = [str(pmid) for pmid in pmids]
     out: dict[str, str | None] = {}
@@ -318,8 +380,18 @@ async def resolve_pmcids(
             "email": email,
         }
         async with session.get(base_url, params=params, timeout=timeout) as resp:
-            data = await resp.json()
-        out.update(parse_idconv(data))
+            if resp.status != 200:
+                raise UpstreamFetchError(f"idconv returned HTTP {resp.status}")
+            data = await _read_json(resp, "idconv")
+        try:
+            resolved = parse_idconv(data)
+        except (TypeError, AttributeError) as exc:
+            raise UpstreamFetchError("idconv returned unreadable records") from exc
+        # The converter answers every id, with an error record if it is not in
+        # PMC. A missing record is therefore not a "no PMCID" answer.
+        if missing := set(batch) - resolved.keys():
+            raise UpstreamFetchError(f"idconv left out {len(missing)} ids")
+        out.update(resolved)
     return out
 
 
@@ -339,18 +411,25 @@ async def fetch_bioc(
         timeout: Request timeout in seconds.
 
     Returns:
-        A :class:`FullTextResult`, or ``None`` when the response is unusable or
-        yields no body sections.
+        A :class:`FullTextResult`, or ``None`` when PubTator3 has no document
+        for the PMID (it answers 400) or the document has no usable sections.
+
+    Raises:
+        UpstreamFetchError: When PubTator3 is unavailable or rate limits.
     """
     digits = str(pmid).replace("PMID:", "")
     params = {"pmids": digits, "full": "true"}
     async with session.get(base_url, params=params, timeout=timeout) as resp:
+        if _is_transient(resp.status):
+            raise UpstreamFetchError(f"PubTator3 returned HTTP {resp.status}")
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await _read_json(resp, "PubTator3")
+    if "PubTator3" not in data:
+        raise UpstreamFetchError("PubTator3 returned no document list")
     try:
         result = parse_bioc(data)
-    except (KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError, AttributeError):
         return None
     if not result.sections:
         return None
@@ -363,7 +442,7 @@ async def fetch_europepmc_core(
     session,
     base_url: str,
     timeout: float = 30.0,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, str | None] | None:
     """Fetch the EuropePMC ``core`` record for a PMID and parse OA + license.
 
     Args:
@@ -373,7 +452,11 @@ async def fetch_europepmc_core(
         timeout: Request timeout in seconds.
 
     Returns:
-        A ``(is_open_access, raw_license)`` tuple; ``(False, None)`` on misses.
+        A ``(is_open_access, raw_license)`` tuple; ``None`` when EuropePMC has
+        no usable record for the PMID.
+
+    Raises:
+        UpstreamFetchError: When EuropePMC does not answer the search.
     """
     digits = str(pmid).replace("PMID:", "")
     params = {
@@ -384,37 +467,42 @@ async def fetch_europepmc_core(
     url = f"{base_url}/search"
     async with session.get(url, params=params, timeout=timeout) as resp:
         if resp.status != 200:
-            return (False, None)
-        data = await resp.json()
-    return parse_europepmc_core(data)
+            raise UpstreamFetchError(f"EuropePMC search returned HTTP {resp.status}")
+        data = await _read_json(resp, "EuropePMC search")
+    try:
+        return parse_europepmc_core({"resultList": data["resultList"]})
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise UpstreamFetchError("EuropePMC search returned no result list") from exc
 
 
 async def fetch_jats(
-    pmcid_or_id: str,
-    source: str,
+    pmcid: str,
     *,
     session,
     base_url: str,
     timeout: float = 30.0,
 ) -> tuple[RawSection, ...]:
-    """Fetch and parse EuropePMC JATS ``fullTextXML`` for a record.
+    """Fetch and parse EuropePMC JATS ``fullTextXML`` for an open-access record.
 
     Args:
-        pmcid_or_id: The record id used in the URL path (e.g. a PMCID).
-        source: The EuropePMC source segment (e.g. ``"PMC"`` or ``"MED"``).
+        pmcid: The PMCID, e.g. ``"PMC6385394"``.
         session: An injected :class:`aiohttp.ClientSession`.
         base_url: The EuropePMC REST base URL.
         timeout: Request timeout in seconds.
 
     Returns:
-        Ordered :class:`RawSection` objects, or an empty tuple on any failure.
+        Ordered :class:`RawSection` objects, or an empty tuple when EuropePMC
+        has no full text for the record.
+
+    Raises:
+        UpstreamFetchError: When EuropePMC does not answer the request.
     """
-    url = f"{base_url}/{source}/{pmcid_or_id}/fullTextXML"
-    try:
-        async with session.get(url, timeout=timeout) as resp:
-            if resp.status != 200:
-                return ()
-            xml = await resp.read()
-    except Exception:
-        return ()
+    # The path has no source segment: ``/PMC/PMC6385394/fullTextXML`` is a 404.
+    url = f"{base_url}/{pmcid}/fullTextXML"
+    async with session.get(url, timeout=timeout) as resp:
+        if resp.status == 404:
+            return ()
+        if resp.status != 200:
+            raise UpstreamFetchError(f"EuropePMC JATS returned HTTP {resp.status}")
+        xml = await resp.read()
     return parse_jats(xml)

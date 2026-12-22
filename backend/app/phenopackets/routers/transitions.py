@@ -5,6 +5,9 @@ Endpoints:
       Perform a state transition.  Delegates to
       ``PhenopacketStateService.transition``.  Requires curator or admin.
 
+  POST /{phenopacket_id}/discard-draft
+      Abandon the open draft of a published record.  Draft owner or admin.
+
   GET  /{phenopacket_id}/revisions
       List immutable revision rows for a phenopacket.  Curator/admin only;
       non-curator callers receive 404 (spec §7.2: "state is not exposed to
@@ -23,13 +26,14 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.auth.dependencies import get_current_user, is_curator_or_admin, require_curator
 from app.core.api_models import ApiErrorEnvelope
 from app.database import get_db
 from app.models.user import User
 from app.phenopackets.models import (
+    DiscardDraftRequest,
     Phenopacket,
     PhenopacketRevision,
     RevisionResponse,
@@ -37,8 +41,12 @@ from app.phenopackets.models import (
 )
 from app.phenopackets.query_builders import build_phenopacket_response
 from app.phenopackets.repositories import PhenopacketRepository
-from app.phenopackets.review.policy import ReviewPolicyError
+from app.phenopackets.routers.state_errors import (
+    STATE_SERVICE_ERRORS,
+    state_http_exception,
+)
 from app.phenopackets.services.state_service import PhenopacketStateService
+from app.utils.search_text import MAX_PAGE_NUMBER
 
 router = APIRouter(tags=["phenopackets-state"])
 logger = logging.getLogger(__name__)
@@ -86,13 +94,45 @@ def _build_revision_response(
 async def _get_phenopacket_or_404(
     db: AsyncSession,
     phenopacket_id: str,
+    *,
+    include_deleted: bool = False,
 ) -> Phenopacket:
-    """Fetch the phenopacket row (any state, no soft-delete filter) or 404."""
+    """Fetch the phenopacket row in any workflow state, or raise 404."""
     repo = PhenopacketRepository(db)
-    pp = await repo.get_by_id(phenopacket_id)
+    pp = await repo.get_by_id(phenopacket_id, include_deleted=include_deleted)
     if pp is None:
         raise HTTPException(status_code=404, detail="Phenopacket not found")
     return pp
+
+
+async def _transition_response(
+    db: AsyncSession, pp: Phenopacket, rev: PhenopacketRevision
+) -> Dict[str, Any]:
+    """Render a committed transition as ``{"phenopacket": …, "revision": …}``."""
+    # Re-fetch to get eager-loaded actor relationships for the response builder
+    pp_reloaded = await PhenopacketRepository(db).get_by_id(pp.phenopacket_id) or pp
+
+    # Builder now populates all state fields including effective_state (spec §4.2.4–6).
+    pp_response = build_phenopacket_response(pp_reloaded, include_state=True)
+    pp_dict = pp_response.model_dump()
+
+    # Reload the revision with actor eager-loaded
+    rev_reloaded = (
+        await db.execute(
+            select(PhenopacketRevision)
+            .where(PhenopacketRevision.id == rev.id)
+            .options(selectinload(PhenopacketRevision.actor))
+        )
+    ).scalar_one()
+
+    rev_response = _build_revision_response(
+        rev_reloaded, pp_reloaded, include_content=True
+    )
+
+    return {
+        "phenopacket": pp_dict,
+        "revision": rev_response.model_dump(),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -121,13 +161,7 @@ async def post_transition(
 
     Returns ``{"phenopacket": PhenopacketResponse, "revision": RevisionResponse}``.
 
-    HTTP error mapping:
-    - ``RecordNotFound``     → 404
-    - ``RevisionMismatch``    → 409  code=revision_mismatch
-    - ``InvalidTransition``   → 409  code=invalid_transition
-    - ``ForbiddenNotOwner``   → 403  code=forbidden_not_owner
-    - ``PermissionError``     → 403  code=forbidden_role
-    - unexpected ``RuntimeError`` → 500
+    ``routers/state_errors.py`` maps service failures to HTTP errors.
     """
     pp = await _get_phenopacket_or_404(db, phenopacket_id)
 
@@ -146,98 +180,53 @@ async def post_transition(
             attestation=body.attestation,
         )
         await db.commit()
-    except PhenopacketStateService.RecordNotFound as exc:
+    except STATE_SERVICE_ERRORS as exc:
         await db.rollback()
-        raise HTTPException(status_code=404, detail="Phenopacket not found") from exc
-    except PhenopacketStateService.RevisionMismatch as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "revision_mismatch", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.ReviewRevisionMismatch as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "review_revision_mismatch", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.InvalidRationale as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "invalid_rationale", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.AttestationRequired as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "attestation_required", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.InvalidTransition as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "invalid_transition", "message": str(exc)},
-        ) from exc
-    except PhenopacketStateService.ForbiddenNotOwner as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "forbidden_not_owner", "message": str(exc)},
-        ) from exc
-    except ReviewPolicyError as exc:
-        await db.rollback()
-        status_code = (
-            409
-            if exc.code
-            in {
-                "review_closed",
-                "unresolved_review_issues",
-            }
-            else 403
-        )
-        raise HTTPException(
-            status_code=status_code,
-            detail={"code": exc.code, "message": exc.message, **exc.context},
-        ) from exc
-    except PermissionError as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "forbidden_role", "message": str(exc)},
-        ) from exc
+        raise state_http_exception(exc) from exc
     except RuntimeError as exc:
         await db.rollback()
         logger.exception("Unexpected error during transition of %s", phenopacket_id)
         raise HTTPException(status_code=500, detail="Transition failed") from exc
 
-    # Re-fetch to get eager-loaded actor relationships for the response builder
-    repo = PhenopacketRepository(db)
-    pp_reloaded = await repo.get_by_id(phenopacket_id)
-    if pp_reloaded is None:
-        pp_reloaded = pp
+    return await _transition_response(db, pp, rev)
 
-    # Builder now populates all state fields including effective_state (spec §4.2.4–6).
-    pp_response = build_phenopacket_response(pp_reloaded, include_state=True)
-    pp_dict = pp_response.model_dump()
 
-    # Reload the revision with actor eager-loaded
-    rev_reloaded = (
-        await db.execute(
-            select(PhenopacketRevision)
-            .where(PhenopacketRevision.id == rev.id)
-            .options(selectinload(PhenopacketRevision.actor))
+@router.post(
+    "/{phenopacket_id}/discard-draft",
+    response_model=Dict[str, Any],
+    responses={
+        status: {"model": ApiErrorEnvelope} for status in (401, 403, 404, 409, 422)
+    },
+    summary="Discard the open draft of a published phenopacket",
+)
+async def post_discard_draft(
+    phenopacket_id: str,
+    body: DiscardDraftRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_curator),
+) -> Dict[str, Any]:
+    """Abandon a published record's open draft (draft owner or admin).
+
+    Public content does not change, and the discarded revisions stay in the
+    history. Only a ``draft`` or ``changes_requested`` draft qualifies: withdraw
+    a candidate, or reopen an approved one, before discarding it. A record that
+    was never published returns 409 as well; delete or archive that instead.
+
+    Returns the same body as ``POST /{phenopacket_id}/transitions``.
+    """
+    pp = await _get_phenopacket_or_404(db, phenopacket_id)
+    try:
+        pp, rev = await PhenopacketStateService(db).discard_draft(
+            pp.id,
+            reason=body.reason,
+            expected_revision=body.revision,
+            actor=current_user,
         )
-    ).scalar_one()
-
-    rev_response = _build_revision_response(
-        rev_reloaded, pp_reloaded, include_content=True
-    )
-
-    return {
-        "phenopacket": pp_dict,
-        "revision": rev_response.model_dump(),
-    }
+        await db.commit()
+    except STATE_SERVICE_ERRORS as exc:
+        await db.rollback()
+        raise state_http_exception(exc) from exc
+    return await _transition_response(db, pp, rev)
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +242,7 @@ async def post_transition(
 async def list_revisions(
     phenopacket_id: str,
     page_size: int = Query(50, alias="page[size]", ge=1, le=500),
-    page_number: int = Query(1, alias="page[number]", ge=1),
+    page_number: int = Query(1, alias="page[number]", ge=1, le=MAX_PAGE_NUMBER),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
@@ -268,7 +257,8 @@ async def list_revisions(
     if not is_curator_or_admin(current_user):
         raise HTTPException(status_code=404, detail="Phenopacket not found")
 
-    pp = await _get_phenopacket_or_404(db, phenopacket_id)
+    # Deleted records keep their history; a restore needs their revision.
+    pp = await _get_phenopacket_or_404(db, phenopacket_id, include_deleted=True)
 
     # Count
     count_result = await db.execute(
@@ -283,8 +273,14 @@ async def list_revisions(
     rows_result = await db.execute(
         select(PhenopacketRevision)
         .where(PhenopacketRevision.record_id == pp.id)
-        .options(selectinload(PhenopacketRevision.actor))
-        .order_by(PhenopacketRevision.created_at.desc())
+        .options(
+            selectinload(PhenopacketRevision.actor),
+            defer(PhenopacketRevision.content_jsonb),
+        )
+        .order_by(
+            PhenopacketRevision.created_at.desc(),
+            PhenopacketRevision.revision_number.desc(),
+        )
         .offset(offset)
         .limit(page_size)
     )
@@ -328,7 +324,8 @@ async def get_revision(
     if not is_curator_or_admin(current_user):
         raise HTTPException(status_code=404, detail="Phenopacket not found")
 
-    pp = await _get_phenopacket_or_404(db, phenopacket_id)
+    # Deleted records keep their history; a restore needs their revision.
+    pp = await _get_phenopacket_or_404(db, phenopacket_id, include_deleted=True)
 
     rev_result = await db.execute(
         select(PhenopacketRevision)

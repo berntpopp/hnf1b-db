@@ -42,6 +42,16 @@ from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
 
+# INCR and EXPIRE must be one step: a failure in between leaves a counter that
+# never expires, i.e. a permanent 429. The TTL check also heals such counters.
+_INCR_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+if tonumber(ARGV[1]) > 0 and redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+"""
+
 
 async def _close_redis_client(redis_client: aioredis.Redis | None) -> None:
     """Close a Redis client if it was created during a failed connect attempt."""
@@ -61,14 +71,16 @@ class InMemoryCache:
     Thread-safe for single-process async applications.
     """
 
-    def __init__(self, max_size: int = 1000) -> None:
+    def __init__(self, max_size: int = 1000, max_counters: int = 10_000) -> None:
         """Initialize in-memory cache.
 
         Args:
             max_size: Maximum number of items to store
+            max_counters: Maximum number of rate-limit counters to keep
         """
         self._cache: OrderedDict[str, tuple[Any, Optional[datetime]]] = OrderedDict()
         self._max_size = max_size
+        self._max_counters = max_counters
         self._counters: dict[str, tuple[int, Optional[datetime]]] = {}
 
     def get(self, key: str) -> Optional[str]:
@@ -106,23 +118,37 @@ class InMemoryCache:
         return False
 
     def incr(self, key: str, ttl: Optional[int] = None) -> int:
-        """Increment counter with optional TTL (for rate limiting)."""
+        """Increment counter with optional TTL (for rate limiting).
+
+        Like Redis, the TTL starts with the first increment and is not renewed,
+        so a client that keeps retrying is not blocked forever.
+        """
         now = datetime.now()
 
-        if key in self._counters:
-            count, existing_expires = self._counters[key]
-            if existing_expires and now > existing_expires:
-                # Expired, reset counter
-                count = 0
+        count, expires = self._counters.get(key, (0, None))
+        if count and expires and now > expires:
+            del self._counters[key]
+            count = 0
+        if count == 0:
+            self._make_room_for_counter(now)
+            expires = now + timedelta(seconds=ttl) if ttl else None
 
-            count += 1
-            new_expires = now + timedelta(seconds=ttl) if ttl else None
-            self._counters[key] = (count, new_expires)
-            return count
-        else:
-            new_expires = now + timedelta(seconds=ttl) if ttl else None
-            self._counters[key] = (1, new_expires)
-            return 1
+        self._counters[key] = (count + 1, expires)
+        return count + 1
+
+    def _make_room_for_counter(self, now: datetime) -> None:
+        """Drop expired counters, then the oldest ones, once the limit is hit."""
+        if len(self._counters) < self._max_counters:
+            return
+        self._counters = {
+            key: value
+            for key, value in self._counters.items()
+            if value[1] is None or value[1] >= now
+        }
+        # Free a tenth at once, so a flood does not rescan on every request.
+        excess = len(self._counters) - self._max_counters * 9 // 10
+        for key in list(self._counters)[: max(excess, 0)]:
+            del self._counters[key]
 
     def clear(self) -> None:
         """Clear all cached data."""
@@ -210,7 +236,7 @@ class CacheService:
             if not settings.ALLOW_REDIS_FALLBACK:
                 raise RuntimeError(
                     "Redis is required in this environment and fallback is disabled. "
-                    f"Unable to connect to {self._redis_url}."
+                    f"Unable to connect to {self._redis_url.split('@')[-1]}."
                 ) from e
 
             logger.warning(
@@ -361,16 +387,14 @@ class CacheService:
 
         Args:
             key: Counter key
-            ttl: Time-to-live in seconds (for sliding window)
+            ttl: Window length in seconds, counted from the first increment
 
         Returns:
             New counter value
         """
         if self._redis:
             try:
-                count = await self._redis.incr(key)
-                if count == 1 and ttl:
-                    await self._redis.expire(key, ttl)
+                count = await self._redis.eval(_INCR_SCRIPT, 1, key, ttl or 0)
                 return int(count)
             except RedisError as e:
                 logger.warning(f"Redis incr error for {key}: {e}")

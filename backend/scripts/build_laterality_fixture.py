@@ -2,7 +2,7 @@
 r"""Build the de-identified laterality-restoration fixture from the source workbook.
 
 docs/ontology-defect-report-2026-07-30.md §3 and
-docs/superpowers/plans/2026-07-30-ontology-data-quality.md Task 4.
+.planning/archive/plans/2026-07-30-ontology-data-quality.md Task 4.
 
 ``extractors.py`` (before its correction) matched laterality cell values
 against four bare tokens (``bilateral``, ``unilateral``, ``left``, ``right``)
@@ -62,7 +62,7 @@ from typing import Any
 import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from migration.phenopackets.laterality import parse_laterality  # noqa: E402
+from app.phenopackets.curation.laterality import parse_laterality  # noqa: E402
 
 # phenotype_column -> hpo_id. Matches app/ontology/data/curation_vocabulary.csv
 # (the committed, verified sheet vocabulary) and what the corpus actually

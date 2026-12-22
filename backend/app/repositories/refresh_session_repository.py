@@ -59,28 +59,17 @@ class RefreshSessionRepository:
         result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 
-    async def get_valid_session(
-        self,
-        *,
-        token_jti: str,
-        user_id: int,
-        current_session_version: int,
-        for_update: bool = False,
-    ) -> RefreshSession | None:
-        """Fetch an active refresh session matching the user's current version."""
-        now = datetime.now(timezone.utc)
-        statement = self._maybe_lock(
-            select(RefreshSession).where(
-                RefreshSession.token_jti == token_jti,
-                RefreshSession.user_id == user_id,
-                RefreshSession.session_version == current_session_version,
+    async def has_active_successor(self, token_jti: str) -> bool:
+        """Tell whether a token was rotated into one that is still current."""
+        result = await self.db.execute(
+            select(RefreshSession.id)
+            .where(
+                RefreshSession.rotated_from_jti == token_jti,
                 RefreshSession.revoked_at.is_(None),
-                RefreshSession.expires_at > now,
-            ),
-            for_update=for_update,
+            )
+            .limit(1)
         )
-        result = await self.db.execute(statement)
-        return result.scalar_one_or_none()
+        return result.scalar_one_or_none() is not None
 
     async def revoke_session(self, session: RefreshSession) -> RefreshSession:
         """Mark one refresh session as revoked."""
@@ -125,20 +114,23 @@ class RefreshSessionRepository:
         await self.db.commit()
         return changed
 
-    async def bump_user_session_version(self, user: User) -> int:
-        """Increment and persist the user's refresh session version."""
-        user.session_version += 1
-        await self.db.commit()
-        await self.db.refresh(user)
-        return user.session_version
-
     async def revoke_all_for_user(self, user: User) -> int:
-        """Revoke all active refresh sessions for a user and bump the version."""
-        current_version = user.session_version
+        """Revoke every session of a user, without committing.
+
+        Bumping ``session_version`` also invalidates access tokens that are
+        already in circulation. The caller commits this together with the
+        change that made it necessary, so neither can land alone.
+
+        Returns:
+            Number of refresh sessions revoked
+        """
+        user.session_version = User.session_version + 1
+        await self.db.flush()
+        await self.db.refresh(user, ["session_version"])
+
         result = await self.db.execute(
             select(RefreshSession).where(
                 RefreshSession.user_id == user.id,
-                RefreshSession.session_version == current_version,
                 RefreshSession.revoked_at.is_(None),
             )
         )
@@ -146,8 +138,5 @@ class RefreshSessionRepository:
         revoked_at = datetime.now(timezone.utc)
         for session in sessions:
             session.revoked_at = revoked_at
-
-        user.session_version += 1
-        await self.db.commit()
-        await self.db.refresh(user)
+        await self.db.flush()
         return len(sessions)

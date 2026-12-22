@@ -20,6 +20,8 @@ from hnf1b_mcp.services.variants import (
     search_variants,
 )
 
+from .backend_shapes import carriers, listing, record
+
 BASE = "http://api.test/api/v2"
 
 # ---------------------------------------------------------------------------
@@ -142,7 +144,7 @@ async def test_search_variants_total_not_zero_when_rows_present():
         )
     )
     client = ApiClient(base_url=BASE)
-    result = await search_variants(client, classification="PATHOGENIC")
+    result = await search_variants(client, classification="PATHOGENIC", page_size=2)
     await client.aclose()
 
     assert result["total"] == 41
@@ -546,12 +548,12 @@ async def test_get_variant_trims_carriers_to_budget_when_included():
     never silent — and this now fires in minimal mode (mode-independent), not
     only there.
     """
-    many = [{"phenopacket_id": f"phenopacket-{i}"} for i in range(400)]
+    many = [record(f"phenopacket-{i}") for i in range(400)]
     respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
-        return_value=httpx.Response(200, json=ALL_VARIANTS_RESPONSE)
+        side_effect=listing([{**VARIANT_1, "phenopacket_count": 400}])
     )
     respx.get(f"{BASE}/phenopackets/by-variant/HNF1B:c.494G>A").mock(
-        return_value=httpx.Response(200, json=many)
+        side_effect=carriers(many)
     )
     client = ApiClient(base_url=BASE)
     result = await get_variant(
@@ -576,12 +578,12 @@ async def test_get_variant_summarizes_carriers_by_default_in_compact():
     _CARRIER_SAMPLE_SIZE carriers and flags carriers_truncated/carriers_total in
     meta, pointing the agent at the full set.
     """
-    many = [{"phenopacket_id": f"phenopacket-{i}"} for i in range(400)]
+    many = [record(f"phenopacket-{i}") for i in range(400)]
     respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
-        return_value=httpx.Response(200, json=ALL_VARIANTS_RESPONSE)
+        side_effect=listing([{**VARIANT_1, "phenopacket_count": 400}])
     )
     respx.get(f"{BASE}/phenopackets/by-variant/HNF1B:c.494G>A").mock(
-        return_value=httpx.Response(200, json=many)
+        side_effect=carriers(many)
     )
     client = ApiClient(base_url=BASE)
     result = await get_variant(client, "HNF1B:c.494G>A", response_mode="compact")
@@ -594,22 +596,23 @@ async def test_get_variant_summarizes_carriers_by_default_in_compact():
     assert meta["carriers_total"] == 400
     assert meta["carriers_returned"] == _CARRIER_SAMPLE_SIZE
     assert "carriers_note" in meta
-    # The pointer names the recovery path: include_carriers or the phenotype tool.
+    # The pointer names the recovery path; the phenotype tool is not one of them.
     note = meta["carriers_note"]
     assert "include_carriers" in note
-    assert "hnf1b_find_individuals_by_phenotype" in note
+    assert "hnf1b_get_individuals(ids=[...])" in note
+    assert "hnf1b_find_individuals_by_phenotype" not in note
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_get_variant_summarizes_carriers_by_default_in_standard():
     """DEFAULT standard mode also samples carriers with the truncation signal."""
-    many = [{"phenopacket_id": f"phenopacket-{i}"} for i in range(400)]
+    many = [record(f"phenopacket-{i}") for i in range(400)]
     respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
-        return_value=httpx.Response(200, json=ALL_VARIANTS_RESPONSE)
+        side_effect=listing([{**VARIANT_1, "phenopacket_count": 400}])
     )
     respx.get(f"{BASE}/phenopackets/by-variant/HNF1B:c.494G>A").mock(
-        return_value=httpx.Response(200, json=many)
+        side_effect=carriers(many)
     )
     client = ApiClient(base_url=BASE)
     result = await get_variant(client, "HNF1B:c.494G>A", response_mode="standard")
@@ -625,12 +628,12 @@ async def test_get_variant_summarizes_carriers_by_default_in_standard():
 @respx.mock
 async def test_get_variant_carrier_count_unchanged_across_modes():
     """carrier_count is the true total in EVERY mode, regardless of sampling."""
-    many = [{"phenopacket_id": f"phenopacket-{i}"} for i in range(400)]
+    many = [record(f"phenopacket-{i}") for i in range(400)]
     respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
-        return_value=httpx.Response(200, json=ALL_VARIANTS_RESPONSE)
+        side_effect=listing([{**VARIANT_1, "phenopacket_count": 400}])
     )
     respx.get(f"{BASE}/phenopackets/by-variant/HNF1B:c.494G>A").mock(
-        return_value=httpx.Response(200, json=many)
+        side_effect=carriers(many)
     )
     c = ApiClient(base_url=BASE)
     counts = []
@@ -646,12 +649,12 @@ async def test_get_variant_carrier_count_unchanged_across_modes():
 @respx.mock
 async def test_get_variant_full_list_via_include_carriers():
     """include_carriers=True returns the FULL carriers list (budget permitting)."""
-    many = [{"phenopacket_id": f"phenopacket-{i}"} for i in range(400)]
+    many = [record(f"phenopacket-{i}") for i in range(400)]
     respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
-        return_value=httpx.Response(200, json=ALL_VARIANTS_RESPONSE)
+        side_effect=listing([{**VARIANT_1, "phenopacket_count": 400}])
     )
     respx.get(f"{BASE}/phenopackets/by-variant/HNF1B:c.494G>A").mock(
-        return_value=httpx.Response(200, json=many)
+        side_effect=carriers(many)
     )
     client = ApiClient(base_url=BASE)
     result = await get_variant(
@@ -845,3 +848,114 @@ async def test_get_variant_meta_carries_carrier_count_basis() -> None:
     meta = result["_meta"]
     assert meta["carrier_count_basis"] == "distinct_carrier_individuals"
     assert meta["carrier_count_note"] == CARRIER_COUNT_NOTE
+
+
+# ---------------------------------------------------------------------------
+# Index over all pages, carrier sampling, conflicting classifications
+# ---------------------------------------------------------------------------
+
+
+def _numbered(n: int, **extra: object) -> dict:
+    return {
+        **VARIANT_1,
+        "simple_id": f"Var{n}",
+        "variant_id": f"ga4gh:VA.{n}",
+        **extra,
+    }
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_variant_beyond_the_first_index_page_is_found():
+    rows = [_numbered(n) for n in range(620)]
+    respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
+        side_effect=listing(rows, max_size=500)
+    )
+    respx.get(f"{BASE}/phenopackets/by-variant/ga4gh:VA.610").mock(
+        side_effect=carriers([record("pp-1")])
+    )
+    client = ApiClient(base_url=BASE)
+    result = await get_variant(client, "Var610")
+    await client.aclose()
+    assert result["variant_id"] == "ga4gh:VA.610"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_default_carrier_sample_does_not_load_the_whole_cohort():
+    """Carrier rows hold whole phenopackets; the summary shows ten ids."""
+    respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
+        side_effect=listing([_numbered(1, phenopacket_count=379)])
+    )
+    route = respx.get(f"{BASE}/phenopackets/by-variant/ga4gh:VA.1").mock(
+        side_effect=carriers([record(f"pp-{i}") for i in range(379)])
+    )
+    client = ApiClient(base_url=BASE)
+    result = await get_variant(client, "Var1")
+    await client.aclose()
+    assert [c.request.url.params["limit"] for c in route.calls] == ["11"]
+    assert result["carrier_count"] == result["_meta"]["carriers_total"] == 379
+    assert len(result["carriers"]) == 10
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_included_carriers_read_every_page_and_count_people_once():
+    ids = [f"p{i}" for i in range(1_500)]
+    rows = [record(i) for i in ids]
+    rows.insert(1_100, rows[3])  # a row that moved between two pages
+    respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
+        side_effect=listing([_numbered(1, phenopacket_count=1_500)])
+    )
+    respx.get(f"{BASE}/phenopackets/by-variant/ga4gh:VA.1").mock(
+        side_effect=carriers(rows)
+    )
+    client = ApiClient(base_url=BASE)
+    result = await get_variant(
+        client, "Var1", response_mode="full", include_carriers=True
+    )
+    await client.aclose()
+    assert result["carrier_count"] == 1_500
+    assert result["carriers"] == ids
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("mode", ["minimal", "compact", "standard", "full"])
+async def test_conflicting_classification_is_shown_in_every_mode(mode: str):
+    respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
+        side_effect=listing([_numbered(1, classification_conflict=True), VARIANT_2])
+    )
+    respx.get(f"{BASE}/phenopackets/by-variant/ga4gh:VA.1").mock(
+        side_effect=carriers([record("pp-1")])
+    )
+    client = ApiClient(base_url=BASE)
+    listed = await search_variants(client, response_mode=mode)
+    single = await get_variant(client, "Var1", response_mode=mode)
+    await client.aclose()
+    assert listed["variants"][0]["classification_conflict"] is True
+    assert "classification_conflict" not in listed["variants"][1]
+    assert single["classification_conflict"] is True
+
+
+@pytest.mark.asyncio
+async def test_variant_type_outside_the_contract_is_refused():
+    """The docs used to suggest "DEL", which matched nothing."""
+    client = ApiClient(base_url=BASE)
+    with pytest.raises(McpToolError) as exc_info:
+        await search_variants(client, variant_type="DEL")
+    await client.aclose()
+    assert "deletion" in exc_info.value.details["choices"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("stored", ["NOT_PROVIDED", "CAUSATIVE", "", None])
+async def test_variant_without_an_acmg_class_has_no_classification(stored: str | None):
+    respx.get(f"{BASE}/phenopackets/aggregate/all-variants").mock(
+        side_effect=listing([_numbered(1, pathogenicity=stored)])
+    )
+    client = ApiClient(base_url=BASE)
+    listed = await search_variants(client)
+    await client.aclose()
+    assert listed["variants"][0]["classification"] is None

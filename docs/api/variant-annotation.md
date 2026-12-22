@@ -1,900 +1,291 @@
-# Variant Annotation API Reference
+# Variant Annotation API
 
-## Overview
+Check, annotate and convert variant notations. Annotations come from
+[Ensembl VEP](https://www.ensembl.org/info/docs/tools/vep/index.html), conversions from
+the Ensembl Variant Recoder, both on GRCh38. The endpoints accept variants of any
+human gene.
 
-The Variant Annotation API provides comprehensive genetic variant validation, annotation, and recoding services using the [Ensembl Variant Effect Predictor (VEP)](https://www.ensembl.org/info/docs/tools/vep/index.html). This API supports multiple variant notations and provides rich annotations including consequence predictions, population frequencies, and clinical significance.
+| Endpoint | Input | Purpose |
+|---|---|---|
+| [`POST /variants/validate`](#validate) | JSON body | Check a notation |
+| [`POST /variants/annotate`](#annotate) | `?variant=` | Consequence, CADD score, gnomAD frequency |
+| [`POST /variants/recode`](#recode) | `?variant=` | Convert between notations |
+| [`POST /variants/recode/batch`](#recode-many-variants) | JSON body | Convert up to 200 variants |
+| [`GET /variants/suggest/{text}`](#suggest) | Path | Examples and format hints for a text field |
 
-**Base URL:** `/api/v2/variants/`
+The base URL is `/api/v2`, for example `http://localhost:8000/api/v2` in development.
+The endpoints are public and need no token. The running server documents the same
+endpoints at `/api/v2/docs`.
 
-**Supported Variant Notations:**
-- **HGVS** (Human Genome Variation Society): `NM_000458.4:c.544+1G>A`, `ENST00000366667.8:c.544+1G>A`
-- **VCF** (Variant Call Format): `17-36459258-A-G`, `chr17-36459258-A-G`
-- **rsID** (dbSNP reference SNP ID): `rs56116432`
+## Notations
 
-**Key Features:**
-- Automatic format detection and conversion
-- VEP annotation with consequence prediction
-- Variant recoding between formats (HGVS ↔ VCF ↔ rsID)
-- Population frequency data (gnomAD)
-- Clinical significance scores (CADD)
-- Rate limiting with automatic retry
-- Response caching for performance
+| Notation | Example | validate | annotate | recode |
+|---|---|---|---|---|
+| HGVS coding | `NM_000458.4:c.544+1G>A` | yes | yes | yes |
+| HGVS genomic | `NC_000017.11:g.37739439C>T` | yes | yes | yes |
+| HGVS protein | `NP_000449.1:p.Arg181Ter` | yes | if Ensembl can map it | if Ensembl can map it |
+| VCF style | `17-37739439-C-T`, `chr17-37739439-C-T` | format only | yes | yes |
+| rsID | `rs1568670479` | no | yes | yes |
+| CNV | `17:36459258-37832869:DEL` | format only | no | no |
 
----
+A notation can have up to 500 characters.
 
-## Authentication
+HGVS notations contain `+` and `>`. In a URL, `+` means a space, so encode the
+`variant` parameter. With curl, use `-G --data-urlencode` as below. A bare
+`?variant=NM_000458.4:c.544+1G>A` is answered with 400.
 
-All endpoints require JWT authentication via Bearer token.
+## Validate
 
-**Request Header:**
-```http
-Authorization: Bearer <your-jwt-token>
-```
-
-**Obtaining a Token:**
 ```bash
-# Login to get JWT token
-curl -X POST http://localhost:8000/api/v2/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "your-password"}'
-
-# Response:
-{
-  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "token_type": "bearer"
-}
-```
-
-**Token Usage:**
-```bash
-# Use token in subsequent requests
 curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." \
   -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
+  -d '{"notation": "NM_000458.4:c.544+1G>A"}'
 ```
 
----
-
-## Endpoints
-
-### 1. Validate Variant
-
-Validates a variant notation and suggests corrections if invalid.
-
-**Endpoint:** `POST /api/v2/variants/validate`
-
-**Request Body:**
 ```json
 {
-  "variant": "NM_000458.4:c.544+1G>A"
+  "is_valid": true,
+  "notation": "NM_000458.4:c.544+1G>A",
+  "notation_type": "hgvs.c",
+  "errors": [],
+  "suggestions": [],
+  "vep_annotation": {
+    "most_severe_consequence": "splice_donor_variant"
+  },
+  "standardized_formats": {
+    "hgvs_c": "ENST00000617811.5:c.544+1G>A",
+    "hgvs_p": null,
+    "consequence": "splice_donor_variant",
+    "gene": "HNF1B",
+    "transcript": "ENST00000617811"
+  }
 }
 ```
 
-**Parameters:**
-- `variant` (string, required): Variant notation in HGVS, VCF, or rsID format
+`vep_annotation` is the complete VEP result; it is shortened here.
 
-**Success Response (200 OK):**
-```json
-{
-  "valid": true,
-  "variant": "NM_000458.4:c.544+1G>A",
-  "format": "hgvs",
-  "message": "Valid variant notation"
-}
+| Body field | |
+|---|---|
+| `notation` | Required |
+| `notation_type` | Optional: `hgvs.c`, `hgvs.p`, `hgvs.g`, `vcf` or `cnv`. Detected when missing. |
+
+An invalid notation is also answered with 200:
+
+```bash
+curl -X POST http://localhost:8000/api/v2/variants/validate \
+  -H "Content-Type: application/json" \
+  -d '{"notation": "17:37739439:C:T"}'
 ```
 
-**Error Response (400 Bad Request):**
 ```json
 {
-  "valid": false,
-  "variant": "NM_000458.4:c544+1G>A",
-  "format": "unknown",
-  "message": "Invalid HGVS notation",
+  "is_valid": false,
+  "notation": "17:37739439:C:T",
+  "notation_type": "unknown",
+  "errors": ["Could not recognize variant format: 17:37739439:C:T"],
   "suggestions": [
-    "Missing ':' after transcript ID",
-    "Did you mean: NM_000458.4:c.544+1G>A?"
-  ]
+    "For VCF format, use: chr17-37739439-C-T",
+    "For HGVS genomic, use: NC_000017.11:g.37739439C>T",
+    "Similar valid formats: NC_000017.11:g.37739439C>T"
+  ],
+  "vep_annotation": null,
+  "standardized_formats": null
 }
 ```
 
-**Format Detection:**
+**`is_valid: true` can mean that only the format is correct.** Ensembl has confirmed
+the variant only if `vep_annotation` is not null. For an HGVS notation, `suggestions`
+says why it is null:
 
-| Input Format | Detected As | Example |
-|--------------|-------------|---------|
-| HGVS (transcript) | `hgvs` | `NM_000458.4:c.544+1G>A` |
-| HGVS (genomic) | `hgvs` | `NC_000017.11:g.36459258A>G` |
-| VCF | `vcf` | `17-36459258-A-G` |
-| VCF (chr prefix) | `vcf` | `chr17-36459258-A-G` |
-| rsID | `rsid` | `rs56116432` |
+- `Ensembl VEP does not accept this notation. Check the transcript and the reference base.`
+- `VEP service temporarily unavailable: only the format was checked`
 
-**Example Requests:**
+## Annotate
 
 ```bash
-# Valid HGVS notation
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
-
-# Valid VCF notation
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G"}'
-
-# Valid rsID
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "rs56116432"}'
-
-# Invalid notation (missing colon)
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4c.544+1G>A"}'
+curl -G -X POST http://localhost:8000/api/v2/variants/annotate \
+  --data-urlencode "variant=NM_000458.4:c.544+1G>A"
 ```
 
-**Validation Rules:**
-
-**HGVS Format:**
-- Must include transcript ID: `NM_*`, `ENST*`, `NC_*`
-- Must have `:` separator between transcript and variant
-- Coding variants use `c.` prefix: `c.544+1G>A`
-- Genomic variants use `g.` prefix: `g.36459258A>G`
-- Protein variants use `p.` prefix: `p.Arg182Trp`
-
-**VCF Format:**
-- Must have 4 parts: `chrom-position-ref-alt`
-- Chromosome can have `chr` prefix: `chr17` or `17`
-- Position must be integer: `36459258`
-- Ref and Alt must be DNA bases: `A`, `G`, `C`, `T`
-
-**rsID Format:**
-- Must start with `rs` prefix
-- Followed by numeric ID: `rs56116432`
-
----
-
-### 2. Annotate Variant
-
-Retrieves comprehensive annotations from Ensembl VEP.
-
-**Endpoint:** `POST /api/v2/variants/annotate`
-
-**Request Body:**
-```json
-{
-  "variant": "NM_000458.4:c.544+1G>A",
-  "include_predictions": true
-}
-```
-
-**Parameters:**
-- `variant` (string, required): Variant notation in HGVS, VCF, or rsID format
-- `include_predictions` (boolean, optional): Include in-silico predictions (default: true)
-
-**Success Response (200 OK):**
 ```json
 {
   "input": "NM_000458.4:c.544+1G>A",
-  "annotation": {
-    "assembly_name": "GRCh38",
-    "seq_region_name": "17",
-    "start": 36459258,
-    "end": 36459258,
-    "allele_string": "A/G",
-    "strand": 1,
-    "id": "rs56116432",
-    "most_severe_consequence": "splice_donor_variant",
-    "transcript_consequences": [
-      {
-        "gene_id": "ENSG00000108753",
-        "gene_symbol": "HNF1B",
-        "transcript_id": "ENST00000366667",
-        "consequence_terms": ["splice_donor_variant"],
-        "impact": "HIGH",
-        "mane_select": "ENST00000366667.8",
-        "hgvsc": "ENST00000366667.8:c.544+1G>A",
-        "hgvsp": null,
-        "cadd_phred": 34.0
-      }
-    ],
-    "colocated_variants": [
-      {
-        "id": "rs56116432",
-        "gnomad_af": 0.0001,
-        "clin_sig": ["pathogenic"]
-      }
-    ]
+  "assembly": "GRCh38",
+  "chromosome": "17",
+  "position": 37739439,
+  "allele_string": "G/A",
+  "most_severe_consequence": "splice_donor_variant",
+  "impact": "HIGH",
+  "gene_symbol": "HNF1B",
+  "gene_id": "ENSG00000275410",
+  "transcript_id": "ENST00000617811",
+  "hgvsc": "ENST00000617811.5:c.544+1G>A",
+  "hgvsp": null,
+  "cadd_score": 34,
+  "gnomad_af": null,
+  "full_annotation": {
+    "most_severe_consequence": "splice_donor_variant"
   }
 }
 ```
 
-**Error Response (404 Not Found):**
-```json
-{
-  "detail": "Variant not found in VEP database"
-}
-```
+| Field | |
+|---|---|
+| `most_severe_consequence` | [Sequence Ontology](http://www.sequenceontology.org/) term, the most severe over **all** transcripts |
+| `impact`, `gene_symbol`, `gene_id`, `transcript_id`, `hgvsc`, `hgvsp`, `cadd_score` | From one transcript: MANE Select, else the canonical one, else the first |
+| `position`, `allele_string` | Start on GRCh38, and the alleles on the strand of the input. HNF1B is on the minus strand, so `c.` input gives `G/A` and VCF input `C/T`. |
+| `cadd_score` | CADD PHRED score, or null |
+| `gnomad_af` | gnomAD allele frequency from the exomes, else the genomes. Null means that VEP reports none, not that it is zero. |
+| `full_annotation` | The complete VEP result, shortened here |
 
-**Error Response (400 Bad Request):**
-```json
-{
-  "detail": "Invalid variant format"
-}
-```
-
-**Annotation Fields:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `assembly_name` | string | Reference genome assembly (GRCh37/GRCh38) |
-| `seq_region_name` | string | Chromosome number |
-| `start` | integer | Variant start position (1-based) |
-| `end` | integer | Variant end position (1-based) |
-| `allele_string` | string | Reference/alternate alleles |
-| `strand` | integer | DNA strand (1=forward, -1=reverse) |
-| `id` | string | dbSNP rsID (if available) |
-| `most_severe_consequence` | string | Most severe predicted consequence |
-| `transcript_consequences` | array | Per-transcript annotations |
-| `colocated_variants` | array | Known variants at same position |
-
-**Transcript Consequence Fields:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `gene_id` | string | Ensembl gene ID (ENSG*) |
-| `gene_symbol` | string | HGNC gene symbol (e.g., HNF1B) |
-| `transcript_id` | string | Ensembl transcript ID (ENST*) |
-| `consequence_terms` | array | Sequence ontology terms |
-| `impact` | string | Impact severity (HIGH/MODERATE/LOW/MODIFIER) |
-| `mane_select` | string | MANE Select transcript (if applicable) |
-| `hgvsc` | string | HGVS coding notation |
-| `hgvsp` | string | HGVS protein notation (if applicable) |
-| `cadd_phred` | float | CADD deleteriousness score |
-
-**Consequence Terms (Sequence Ontology):**
-
-| Term | Impact | Description |
-|------|--------|-------------|
-| `splice_donor_variant` | HIGH | Variant in splice donor site (GT) |
-| `splice_acceptor_variant` | HIGH | Variant in splice acceptor site (AG) |
-| `stop_gained` | HIGH | Introduces premature stop codon |
-| `frameshift_variant` | HIGH | Insertion/deletion causing frameshift |
-| `missense_variant` | MODERATE | Changes amino acid |
-| `synonymous_variant` | LOW | No amino acid change |
-| `intron_variant` | MODIFIER | Variant in intron |
-| `5_prime_UTR_variant` | MODIFIER | Variant in 5' UTR |
-| `3_prime_UTR_variant` | MODIFIER | Variant in 3' UTR |
-
-**Example Requests:**
+## Recode
 
 ```bash
-# Annotate HGVS variant
-curl -X POST http://localhost:8000/api/v2/variants/annotate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
-
-# Annotate VCF variant
-curl -X POST http://localhost:8000/api/v2/variants/annotate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G"}'
-
-# Annotate rsID
-curl -X POST http://localhost:8000/api/v2/variants/annotate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "rs56116432"}'
+curl -G -X POST http://localhost:8000/api/v2/variants/recode \
+  --data-urlencode "variant=rs1568670479"
 ```
 
----
-
-### 3. Recode Variant
-
-Converts variant between different notation formats.
-
-**Endpoint:** `POST /api/v2/variants/recode`
-
-**Request Body:**
 ```json
 {
-  "variant": "rs56116432",
-  "target_format": "hgvs"
+  "input": "rs1568670479",
+  "hgvsg": ["NC_000017.11:g.37739439C>T"],
+  "hgvsc": [
+    "NM_000458.4:c.544+1G>A",
+    "NM_001165923.4:c.544+1G>A",
+    "NM_001304286.2:c.544+1G>A",
+    "NM_001411100.1:c.544+1G>A"
+  ],
+  "hgvsp": [],
+  "spdi": ["NC_000017.11:37739438:C:T"],
+  "vcf_string": "17-37739439-C-T",
+  "id": ["rs1568670479", "CS011060", "CS031000", "CS067124"],
+  "full_response": {
+    "vcf_string": "17-37739439-C-T"
+  }
 }
 ```
 
-**Parameters:**
-- `variant` (string, required): Input variant notation
-- `target_format` (string, optional): Desired output format (`hgvs`, `vcf`, `rsid`, `all`)
-  - Default: `all` (returns all available formats)
+An rsID can stand for several alleles. The lists then contain the notations of all of
+them, and `vcf_string` is the first one. `full_response.alleles` has the notations per
+allele.
 
-**Success Response (200 OK):**
+### Recode many variants
+
+```bash
+curl -X POST http://localhost:8000/api/v2/variants/recode/batch \
+  -H "Content-Type: application/json" \
+  -d '{"variants": ["rs1568670479", "invalid_variant"]}'
+```
+
 ```json
 {
-  "input": "rs56116432",
-  "recoding": {
-    "id": ["rs56116432"],
-    "hgvsg": ["NC_000017.11:g.36459258A>G"],
-    "hgvsc": [
-      "ENST00000366667.8:c.544+1G>A",
-      "NM_000458.4:c.544+1G>A"
-    ],
-    "hgvsp": [],
-    "spdi": {
-      "seq_id": "NC_000017.11",
-      "position": 36459257,
-      "deleted_sequence": "A",
-      "inserted_sequence": "G"
+  "results": {
+    "rs1568670479": {
+      "input": "rs1568670479",
+      "hgvsg": ["NC_000017.11:g.37739439C>T"],
+      "vcf_string": "17-37739439-C-T"
     },
-    "vcf_string": "17:36459258-36459258:A:G"
-  }
+    "invalid_variant": null
+  },
+  "success_count": 1,
+  "failed_count": 1
 }
 ```
 
-**Error Response (404 Not Found):**
-```json
-{
-  "detail": "Unable to recode variant"
-}
-```
+Each result has the fields of `full_response` above; it is shortened here. A variant
+that Ensembl does not know is `null`. `"include_vcf": false` leaves `vcf_string` empty.
+More than 200 variants are answered with 400.
 
-**Recoding Fields:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `id` | array | dbSNP rsIDs |
-| `hgvsg` | array | HGVS genomic notations |
-| `hgvsc` | array | HGVS coding notations (multiple transcripts) |
-| `hgvsp` | array | HGVS protein notations |
-| `spdi` | object | SPDI notation (NCBI Variation Services) |
-| `vcf_string` | string | VCF-style notation |
-
-**SPDI Format:**
-
-SPDI (Sequence Position Deletion Insertion) is an unambiguous variant representation:
-
-```json
-{
-  "seq_id": "NC_000017.11",        // RefSeq sequence ID
-  "position": 36459257,             // 0-based position
-  "deleted_sequence": "A",          // Reference allele
-  "inserted_sequence": "G"          // Alternate allele
-}
-```
-
-**Example Requests:**
+## Suggest
 
 ```bash
-# Recode rsID to all formats
-curl -X POST http://localhost:8000/api/v2/variants/recode \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "rs56116432"}'
-
-# Recode HGVS to VCF format
-curl -X POST http://localhost:8000/api/v2/variants/recode \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A", "target_format": "vcf"}'
-
-# Recode VCF to HGVS format
-curl -X POST http://localhost:8000/api/v2/variants/recode \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "17-36459258-A-G", "target_format": "hgvs"}'
+curl http://localhost:8000/api/v2/variants/suggest/c.544
 ```
-
-**Conversion Examples:**
-
-| Input Format | Input Example | Output Formats |
-|--------------|---------------|----------------|
-| rsID | `rs56116432` | HGVS, VCF, SPDI |
-| HGVS | `NM_000458.4:c.544+1G>A` | rsID, VCF, SPDI |
-| VCF | `17-36459258-A-G` | rsID, HGVS, SPDI |
-
----
-
-### 4. Get Notation Suggestions
-
-Provides helpful suggestions for fixing invalid variant notations.
-
-**Endpoint:** `GET /api/v2/variants/suggest/{notation}`
-
-**Parameters:**
-- `notation` (string, required, path parameter): Invalid or partial variant notation
-
-**Success Response (200 OK):**
-```json
-{
-  "notation": "NM_000458.4c.544+1G>A",
-  "suggestions": [
-    "Missing ':' separator between transcript ID and variant position",
-    "Did you mean: NM_000458.4:c.544+1G>A?",
-    "HGVS format requires colon after transcript ID",
-    "Example: NM_000458.4:c.544+1G>A"
-  ]
-}
-```
-
-**Common Issues Detected:**
-
-| Issue | Input Example | Suggestion |
-|-------|---------------|------------|
-| Missing colon | `NM_000458.4c.544G>A` | Add `:` after transcript ID |
-| Missing dot in protein | `p.Arg182Trp` needs `p.` | Use `p.Arg182Trp` format |
-| Wrong separator | `17:36459258:A:G` | Use `-` for VCF: `17-36459258-A-G` |
-| Missing chr prefix | `17-36459258-A-G` | Optionally add `chr`: `chr17-36459258-A-G` |
-| Invalid bases | `17-36459258-X-Y` | Use valid DNA bases (A, C, G, T) |
-
-**Example Requests:**
-
-```bash
-# Get suggestions for missing colon
-curl -X GET http://localhost:8000/api/v2/variants/suggest/NM_000458.4c.544+1G>A \
-  -H "Authorization: Bearer $TOKEN"
-
-# Get suggestions for wrong separator
-curl -X GET http://localhost:8000/api/v2/variants/suggest/17:36459258:A:G \
-  -H "Authorization: Bearer $TOKEN"
-
-# Get suggestions for incomplete notation
-curl -X GET http://localhost:8000/api/v2/variants/suggest/NM_000458.4 \
-  -H "Authorization: Bearer $TOKEN"
-```
-
----
-
-## Rate Limiting
-
-The API implements rate limiting to comply with Ensembl VEP usage policies.
-
-**Limits:**
-- **Requests per second:** 15
-- **Burst capacity:** 15 tokens
-- **Refill rate:** 15 tokens/second
-
-**Rate Limit Headers:**
-
-Response includes rate limit information:
-
-```http
-X-RateLimit-Limit: 100
-X-RateLimit-Remaining: 95
-X-RateLimit-Reset: 1704067200
-```
-
-**Rate Limit Exceeded (429 Too Many Requests):**
 
 ```json
 {
-  "detail": "Rate limit exceeded. Retry after 2 seconds."
+  "query": "c.544",
+  "suggestions": ["NM_000458.4:c.544+1G>A", "NM_000458.4:c.544C>T"]
 }
 ```
 
-**Automatic Retry:**
+The text is compared with a short built-in list of HNF1B examples, not with the
+database. To search the database, use the [variant search](VARIANT_SEARCH.md). If
+nothing matches, the answer is a format hint such as `Format: NM_000458.4:c.123A>G`, or
+an empty list.
 
-The API automatically retries rate-limited requests with exponential backoff:
+## Errors
 
-1. First retry: Wait 1 second
-2. Second retry: Wait 2 seconds
-3. Third retry: Wait 4 seconds
-4. Maximum retries: 3
-
-**Best Practices:**
-
-- Use batch operations where possible
-- Implement client-side rate limiting
-- Cache responses for repeated queries
-- Monitor `X-RateLimit-Remaining` header
-
----
-
-## Caching
-
-The API implements LRU (Least Recently Used) caching for performance.
-
-**Cache Configuration:**
-- **Cache size:** 1000 variants
-- **Eviction policy:** LRU (least recently used)
-- **Cache hit detection:** Automatic
-
-**Cache Behavior:**
-
-1. **First request:** Fetches from VEP API, stores in cache
-2. **Subsequent requests:** Returns cached data (no VEP call)
-3. **Cache full:** Evicts least recently used variant
-
-**Cache Headers:**
-
-```http
-X-Cache-Hit: true
-X-Cache-Size: 234
-```
-
-**Benefits:**
-
-- Reduced VEP API load
-- Faster response times (< 10ms vs ~500ms)
-- No rate limit consumption for cached queries
-
-**Limitations:**
-
-- Cache persists only during server session
-- Cache cleared on server restart
-- No cache invalidation for stale data
-
----
-
-## Error Handling
-
-### HTTP Status Codes
-
-| Code | Meaning | Description |
-|------|---------|-------------|
-| 200 | OK | Successful request |
-| 400 | Bad Request | Invalid variant format |
-| 401 | Unauthorized | Missing or invalid JWT token |
-| 404 | Not Found | Variant not found in VEP database |
-| 429 | Too Many Requests | Rate limit exceeded |
-| 500 | Internal Server Error | Server error (retry recommended) |
-| 503 | Service Unavailable | VEP service temporarily unavailable |
-
-### Error Response Format
-
-All errors follow consistent JSON structure:
+Errors have this form. `request_id` is also sent as the `X-Request-ID` header.
 
 ```json
 {
-  "detail": "Human-readable error message",
-  "error_code": "VARIANT_NOT_FOUND",
-  "timestamp": "2025-01-15T10:30:00Z"
+  "detail": "Ensembl is not available at the moment. Please try again later.",
+  "error_code": "http_503",
+  "request_id": "987bb2c9-33b4-4cac-a1ac-3bef43511295"
 }
 ```
 
-### Common Errors
+| Status | Meaning | What to do |
+|---|---|---|
+| 400 | Ensembl does not accept the variant, or the batch is too large | Check the notation, the transcript version and the reference base |
+| 422 | `variant` or `notation` is missing or too long | `annotate` and `recode` read the query string, not the body |
+| 429 | More than 5 requests in one second from one client address | Wait for the seconds in the `Retry-After` header |
+| 503 | Ensembl did not answer or its quota is used up. The variant may be valid. | Try again after the seconds in `Retry-After` |
 
-**Invalid Variant Format (400):**
+`validate` does not return 503. It checks the format and says so in `suggestions`.
+
+The limit of 5 requests per second is shared by all rate-limited endpoints of the API;
+`suggest` is not limited. In a 429 response `detail` is an object:
+
 ```json
 {
-  "detail": "Invalid variant format: NM_000458.4c.544G>A",
-  "error_code": "INVALID_FORMAT",
-  "suggestions": ["Missing ':' after transcript ID"]
+  "detail": {
+    "error": "Rate limit exceeded",
+    "message": "Maximum 5 requests per 1 seconds allowed",
+    "retry_after": 1,
+    "current_count": 7
+  },
+  "error_code": "http_429",
+  "request_id": "fec46261-87d6-424e-9a74-56f7372f04cf"
 }
 ```
 
-**Authentication Failed (401):**
-```json
-{
-  "detail": "Invalid authentication credentials",
-  "error_code": "AUTH_FAILED"
-}
-```
+The server sends at most 15 requests per second to Ensembl, tries a failed request up to
+3 times and keeps answers in Redis for 24 hours. These values are in
+`backend/config.yaml` (`rate_limiting`, `external_apis.vep`).
 
-**Variant Not Found (404):**
-```json
-{
-  "detail": "Variant not found in Ensembl VEP database",
-  "error_code": "VARIANT_NOT_FOUND"
-}
-```
-
-**Rate Limit Exceeded (429):**
-```json
-{
-  "detail": "Rate limit exceeded. Please retry after 2 seconds.",
-  "error_code": "RATE_LIMIT_EXCEEDED",
-  "retry_after": 2
-}
-```
-
-**VEP Service Unavailable (503):**
-```json
-{
-  "detail": "Ensembl VEP service temporarily unavailable",
-  "error_code": "VEP_UNAVAILABLE",
-  "retry_after": 60
-}
-```
-
----
-
-## Complete Examples
-
-### Example 1: Validate and Annotate Workflow
-
-```bash
-# Step 1: Validate variant
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
-
-# Response: {"valid": true, "format": "hgvs"}
-
-# Step 2: Annotate variant
-curl -X POST http://localhost:8000/api/v2/variants/annotate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
-
-# Response: Full VEP annotation (see above)
-```
-
-### Example 2: Convert rsID to HGVS
-
-```bash
-# Step 1: Recode rsID to all formats
-curl -X POST http://localhost:8000/api/v2/variants/recode \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "rs56116432"}'
-
-# Response includes:
-# - hgvsc: ["NM_000458.4:c.544+1G>A", ...]
-# - hgvsg: ["NC_000017.11:g.36459258A>G"]
-# - vcf_string: "17:36459258-36459258:A:G"
-
-# Step 2: Use HGVS notation for annotation
-curl -X POST http://localhost:8000/api/v2/variants/annotate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
-```
-
-### Example 3: Fix Invalid Notation
-
-```bash
-# Step 1: Try to validate invalid notation
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4c.544+1G>A"}'
-
-# Response: {"valid": false, "suggestions": ["Missing ':' ..."]}
-
-# Step 2: Get detailed suggestions
-curl -X GET http://localhost:8000/api/v2/variants/suggest/NM_000458.4c.544+1G>A \
-  -H "Authorization: Bearer $TOKEN"
-
-# Response: {"suggestions": ["Add ':' after transcript ID", ...]}
-
-# Step 3: Validate corrected notation
-curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
-
-# Response: {"valid": true}
-```
-
----
-
-## Python Client Example
+## Python example
 
 ```python
+import time
+
 import requests
-from typing import Optional
 
-class VariantAnnotationClient:
-    def __init__(self, base_url: str, token: str):
-        self.base_url = base_url
-        self.headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json"
-        }
+BASE_URL = "http://localhost:8000/api/v2"
 
-    def validate(self, variant: str) -> dict:
-        """Validate variant notation."""
+
+def annotate(variant: str) -> dict:
+    """Annotate one variant, waiting when the server asks for it."""
+    for _ in range(3):
         response = requests.post(
-            f"{self.base_url}/variants/validate",
-            headers=self.headers,
-            json={"variant": variant}
+            f"{BASE_URL}/variants/annotate", params={"variant": variant}, timeout=120
         )
-        response.raise_for_status()
-        return response.json()
+        if response.status_code not in (429, 503):
+            break
+        time.sleep(int(response.headers["Retry-After"]))
+    response.raise_for_status()
+    return response.json()
 
-    def annotate(self, variant: str) -> dict:
-        """Get VEP annotation for variant."""
-        response = requests.post(
-            f"{self.base_url}/variants/annotate",
-            headers=self.headers,
-            json={"variant": variant}
-        )
-        response.raise_for_status()
-        return response.json()
 
-    def recode(self, variant: str, target_format: Optional[str] = None) -> dict:
-        """Convert variant between formats."""
-        data = {"variant": variant}
-        if target_format:
-            data["target_format"] = target_format
-
-        response = requests.post(
-            f"{self.base_url}/variants/recode",
-            headers=self.headers,
-            json=data
-        )
-        response.raise_for_status()
-        return response.json()
-
-# Usage
-client = VariantAnnotationClient(
-    base_url="http://localhost:8000/api/v2",
-    token="your-jwt-token"
-)
-
-# Validate
-result = client.validate("NM_000458.4:c.544+1G>A")
-print(f"Valid: {result['valid']}")
-
-# Annotate
-annotation = client.annotate("rs56116432")
-print(f"Consequence: {annotation['annotation']['most_severe_consequence']}")
-
-# Recode
-recoding = client.recode("rs56116432", target_format="hgvs")
-print(f"HGVS notations: {recoding['recoding']['hgvsc']}")
+result = annotate("NM_000458.4:c.544+1G>A")
+print(result["gene_symbol"], result["most_severe_consequence"], result["cadd_score"])
 ```
 
----
+`requests` encodes `params` correctly.
 
-## JavaScript/TypeScript Client Example
+## See also
 
-```typescript
-interface ValidateResponse {
-  valid: boolean;
-  variant: string;
-  format: string;
-  message: string;
-  suggestions?: string[];
-}
-
-interface AnnotateResponse {
-  input: string;
-  annotation: {
-    most_severe_consequence: string;
-    transcript_consequences: Array<{
-      gene_symbol: string;
-      consequence_terms: string[];
-      impact: string;
-    }>;
-  };
-}
-
-class VariantAnnotationClient {
-  private baseUrl: string;
-  private token: string;
-
-  constructor(baseUrl: string, token: string) {
-    this.baseUrl = baseUrl;
-    this.token = token;
-  }
-
-  private async request<T>(
-    endpoint: string,
-    method: string,
-    body?: any
-  ): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${endpoint}`, {
-      method,
-      headers: {
-        'Authorization': `Bearer ${this.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${await response.text()}`);
-    }
-
-    return response.json();
-  }
-
-  async validate(variant: string): Promise<ValidateResponse> {
-    return this.request<ValidateResponse>(
-      '/variants/validate',
-      'POST',
-      { variant }
-    );
-  }
-
-  async annotate(variant: string): Promise<AnnotateResponse> {
-    return this.request<AnnotateResponse>(
-      '/variants/annotate',
-      'POST',
-      { variant }
-    );
-  }
-
-  async recode(variant: string, targetFormat?: string): Promise<any> {
-    return this.request(
-      '/variants/recode',
-      'POST',
-      { variant, target_format: targetFormat }
-    );
-  }
-}
-
-// Usage
-const client = new VariantAnnotationClient(
-  'http://localhost:8000/api/v2',
-  'your-jwt-token'
-);
-
-// Validate
-const validation = await client.validate('NM_000458.4:c.544+1G>A');
-console.log(`Valid: ${validation.valid}`);
-
-// Annotate
-const annotation = await client.annotate('rs56116432');
-console.log(`Consequence: ${annotation.annotation.most_severe_consequence}`);
-```
-
----
-
-## Testing
-
-### Running Tests
-
-```bash
-# Run all variant annotation tests
-cd backend
-uv run pytest tests/test_variant_validator_enhanced.py -v
-
-# Run with coverage
-uv run pytest tests/test_variant_validator_enhanced.py --cov=app/phenopackets/validation
-
-# Run integration tests
-uv run pytest tests/test_variant_validator_api_integration.py -v
-```
-
-### Test Coverage
-
-- **Unit tests:** 83 tests covering 99% of code
-- **Integration tests:** 18 tests for API endpoints
-- **Total execution time:** ~7 seconds
-
----
-
-## Performance Considerations
-
-### Response Times
-
-| Operation | First Call | Cached Call |
-|-----------|-----------|-------------|
-| Validate | ~10ms | ~5ms |
-| Annotate (VEP API) | ~500ms | ~10ms |
-| Recode (VEP API) | ~600ms | ~10ms |
-
-### Optimization Tips
-
-1. **Use caching:** Repeated queries return instantly
-2. **Batch operations:** Group related queries together
-3. **Validate first:** Check format before annotation
-4. **Monitor rate limits:** Watch `X-RateLimit-Remaining` header
-
----
-
-## References
-
-- [Ensembl VEP Documentation](https://www.ensembl.org/info/docs/tools/vep/index.html)
-- [HGVS Nomenclature](https://varnomen.hgvs.org/)
-- [VCF Format Specification](https://samtools.github.io/hts-specs/VCFv4.3.pdf)
-- [dbSNP Database](https://www.ncbi.nlm.nih.gov/snp/)
-- [Sequence Ontology](http://www.sequenceontology.org/)
-- [CADD Score](https://cadd.gs.washington.edu/)
-- [gnomAD Database](https://gnomad.broadinstitute.org/)
-
----
-
-## Support
-
-For issues or questions:
-- **GitHub Issues:** [hnf1b-db/issues](https://github.com/yourusername/hnf1b-db/issues)
-- **API Version:** v2 (current)
-- **Last Updated:** 2025-01-15
+- [User guide](../user-guide/variant-annotation.md): which endpoint to use and how to read the result
+- [Variant search](VARIANT_SEARCH.md): variants of the published individuals
+- Code: `backend/app/variant_validator_endpoint/`, tests: `backend/tests/test_variant_validator_api_integration.py`

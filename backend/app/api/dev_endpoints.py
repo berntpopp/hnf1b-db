@@ -37,7 +37,6 @@ implemented in Tasks 11 and 12 of the Wave 5a foundations plan.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import secrets
 from datetime import datetime, timezone
@@ -46,7 +45,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.session_cookies import set_auth_cookies
-from app.auth.tokens import create_access_token, create_refresh_token, verify_token
+from app.auth.tokens import (
+    create_access_token,
+    create_refresh_token,
+    hash_token,
+    verify_token,
+)
 from app.core.config import settings
 from app.database import get_db
 from app.repositories.refresh_session_repository import RefreshSessionRepository
@@ -143,6 +147,7 @@ async def dev_login_as(
         subject=user.username,
         role=user.role,
         permissions=user.get_permissions(),
+        session_version=user.session_version,
     )
     refresh_repo = RefreshSessionRepository(db)
     refresh_token = create_refresh_token(
@@ -152,7 +157,7 @@ async def dev_login_as(
     await refresh_repo.create_session(
         user_id=user.id,
         token_jti=refresh_payload["jti"],
-        token_sha256=hashlib.sha256(refresh_token.encode("utf-8")).hexdigest(),
+        token_sha256=hash_token(refresh_token),
         session_version=user.session_version,
         expires_at=datetime.fromtimestamp(refresh_payload["exp"], tz=timezone.utc),
     )

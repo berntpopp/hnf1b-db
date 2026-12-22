@@ -40,31 +40,6 @@ export function buildSortParameter(sortBy, sortFieldMap) {
 }
 
 /**
- * Build offset pagination parameters for API requests.
- *
- * @param {Object} options - Pagination options
- * @param {number} options.page - Page number (1-indexed)
- * @param {number} options.pageSize - Number of items per page
- * @returns {Object} JSON:API offset pagination parameters
- *
- * @example
- * // First page
- * buildOffsetParams({ page: 1, pageSize: 20 });
- * // Returns: { 'page[number]': 1, 'page[size]': 20 }
- *
- * @example
- * // Third page
- * buildOffsetParams({ page: 3, pageSize: 20 });
- * // Returns: { 'page[number]': 3, 'page[size]': 20 }
- */
-export function buildOffsetParams({ page = 1, pageSize = 20 }) {
-  return {
-    'page[number]': page,
-    'page[size]': pageSize,
-  };
-}
-
-/**
  * Extract offset pagination metadata from JSON:API response.
  *
  * @param {Object} response - Axios response object with JSON:API structure
@@ -125,74 +100,4 @@ export function calculateRangeText(currentCount, currentPage, pageSize, totalRec
   const end = start + currentCount - 1;
 
   return `${start}-${end} of ${totalRecords}`;
-}
-
-/**
- * Create an offset pagination state object for Vue components.
- *
- * Use this to initialize pagination reactive state in components.
- *
- * @param {number} pageSize - Default page size
- * @returns {Object} Initial pagination state
- *
- * @example
- * const pagination = reactive(createPaginationState(20));
- * // Returns: {
- * //   currentPage: 1,
- * //   pageSize: 20,
- * //   totalPages: 0,
- * //   totalRecords: 0
- * // }
- */
-export function createPaginationState(pageSize = 20) {
-  return {
-    currentPage: 1,
-    pageSize,
-    totalPages: 0,
-    totalRecords: 0,
-  };
-}
-
-/**
- * Update pagination state after API response.
- *
- * @param {Object} state - Reactive pagination state object
- * @param {Object} meta - Pagination metadata from extractPaginationMeta
- */
-export function updatePaginationState(state, meta) {
-  state.currentPage = meta.currentPage;
-  state.totalPages = meta.totalPages;
-  state.totalRecords = meta.totalRecords;
-}
-
-/**
- * Calculate visible page numbers for pagination UI.
- *
- * Returns an array of page numbers to display, with ellipsis support.
- *
- * @param {number} currentPage - Current page number (1-indexed)
- * @param {number} totalPages - Total number of pages
- * @param {number} maxVisible - Maximum number of page buttons to show (default: 5)
- * @returns {Array} Array of page numbers to display
- *
- * @example
- * getVisiblePages(1, 10, 5);   // [1, 2, 3, 4, 5]
- * getVisiblePages(5, 10, 5);   // [3, 4, 5, 6, 7]
- * getVisiblePages(10, 10, 5);  // [6, 7, 8, 9, 10]
- */
-export function getVisiblePages(currentPage, totalPages, maxVisible = 5) {
-  if (totalPages <= maxVisible) {
-    return Array.from({ length: totalPages }, (_, i) => i + 1);
-  }
-
-  const half = Math.floor(maxVisible / 2);
-  let start = Math.max(1, currentPage - half);
-  let end = Math.min(totalPages, start + maxVisible - 1);
-
-  // Adjust start if we're near the end
-  if (end - start + 1 < maxVisible) {
-    start = Math.max(1, end - maxVisible + 1);
-  }
-
-  return Array.from({ length: end - start + 1 }, (_, i) => start + i);
 }

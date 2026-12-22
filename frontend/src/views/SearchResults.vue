@@ -34,12 +34,21 @@
 
     <v-row class="mt-4">
       <v-col cols="12">
+        <LoadErrorAlert
+          v-if="error"
+          class="mb-4"
+          :error="error"
+          label="search results"
+          :loading="loading"
+          @retry="fetchResults"
+        />
+
         <!-- Loading -->
         <div v-if="loading" class="d-flex justify-center align-center py-12">
           <v-progress-circular indeterminate color="primary" size="64" />
         </div>
 
-        <v-window v-else v-model="activeTab">
+        <v-window v-else-if="!error" v-model="activeTab">
           <v-window-item value="all">
             <!-- Best Match Section -->
             <div v-if="bestMatch" class="mb-6">
@@ -66,7 +75,7 @@
                   <v-spacer />
                   <v-btn
                     variant="text"
-                    :to="getResultLink(bestMatch)"
+                    :to="searchResultRoute(bestMatch)"
                     append-icon="mdi-arrow-right"
                   >
                     View Details
@@ -86,7 +95,7 @@
                   v-for="item in filteredResults"
                   :key="item.id + item.type"
                   lines="two"
-                  :to="getResultLink(item)"
+                  :to="searchResultRoute(item)"
                   rounded="lg"
                   class="mb-2 elevation-1 bg-surface"
                   border
@@ -127,7 +136,7 @@
                 v-for="item in results"
                 :key="item.id + item.type"
                 lines="two"
-                :to="getResultLink(item)"
+                :to="searchResultRoute(item)"
                 rounded="lg"
                 class="mb-2 elevation-1 bg-surface"
                 border
@@ -148,7 +157,7 @@
         </v-window>
 
         <!-- Pagination -->
-        <div v-if="totalResults > 0" class="d-flex justify-center mt-6">
+        <div v-if="totalResults > 0 && !error" class="d-flex justify-center mt-6">
           <v-pagination
             v-model="currentPage"
             :length="totalPages"
@@ -159,7 +168,7 @@
         </div>
 
         <!-- Empty State -->
-        <div v-if="!loading && results.length === 0" class="text-center mt-12">
+        <div v-if="!loading && !error && results.length === 0" class="text-center mt-12">
           <v-avatar color="grey-lighten-4" size="120" class="mb-6">
             <v-icon size="64" color="grey-lighten-1">mdi-magnify-remove-outline</v-icon>
           </v-avatar>
@@ -174,9 +183,12 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { useRoute } from 'vue-router';
 import { searchGlobal } from '@/api';
+import LoadErrorAlert from '@/components/common/LoadErrorAlert.vue';
+import { createLatestRequest } from '@/utils/latestRequest';
+import { searchResultRoute } from '@/utils/searchResultRoute';
 
 const route = useRoute();
 
@@ -187,11 +199,12 @@ const summary = ref({});
 const totalResults = ref(0);
 const loading = ref(false);
 const currentPage = ref(1);
-const pageSize = 20;
+const error = ref(null);
+const PAGE_SIZE = 20;
 
 // Computed
 const searchQuery = computed(() => route.query.q || '');
-const totalPages = computed(() => Math.ceil(totalResults.value / pageSize));
+const totalPages = computed(() => Math.ceil(totalResults.value / PAGE_SIZE));
 const summaryTotal = computed(() => Object.values(summary.value).reduce((a, b) => a + b, 0));
 
 const bestMatch = computed(() => {
@@ -210,26 +223,44 @@ const filteredResults = computed(() => {
   return results.value;
 });
 
-// Methods
-const fetchResults = async () => {
-  if (!searchQuery.value) return;
+const latest = createLatestRequest();
+
+async function fetchResults() {
+  const isCurrent = latest.begin();
+  const query = searchQuery.value;
+  const tab = activeTab.value;
+  if (!query) {
+    results.value = [];
+    summary.value = {};
+    totalResults.value = 0;
+    error.value = null;
+    loading.value = false;
+    return;
+  }
 
   loading.value = true;
   try {
-    const typeFilter = activeTab.value === 'all' ? null : activeTab.value;
-    const { data } = await searchGlobal(searchQuery.value, currentPage.value, pageSize, typeFilter);
+    const { data } = await searchGlobal(
+      query,
+      currentPage.value,
+      PAGE_SIZE,
+      tab === 'all' ? null : tab
+    );
+    if (!isCurrent()) return;
 
     results.value = data.results;
     summary.value = data.summary;
-    totalResults.value = data.total;
-  } catch (error) {
-    window.logService.error('Search failed', { error: error.message });
-    results.value = [];
-    totalResults.value = 0;
+    // `total` counts every type, so a filtered tab takes its own count.
+    totalResults.value = tab === 'all' ? data.total : (data.summary?.[tab] ?? data.total);
+    error.value = null;
+  } catch (requestError) {
+    if (!isCurrent()) return;
+    window.logService.error('Search failed', { error: requestError.message });
+    error.value = requestError;
   } finally {
-    loading.value = false;
+    if (isCurrent()) loading.value = false;
   }
-};
+}
 
 const getTypeColor = (type) => {
   switch (type) {
@@ -265,44 +296,18 @@ const getTypeIcon = (type) => {
   }
 };
 
-const getResultLink = (item) => {
-  switch (item.type) {
-    case 'Phenopacket': {
-      // Strip "pp_" prefix added by materialized view for uniqueness
-      const phenopacketId = item.id?.replace(/^pp_/, '') || item.id;
-      return `/phenopackets/${phenopacketId}`;
+// One watcher, so a new query or tab sends one request, for its first page.
+watch(
+  [searchQuery, activeTab, currentPage],
+  ([query, tab], previous) => {
+    const scopeChanged = previous.length > 0 && (query !== previous[0] || tab !== previous[1]);
+    if (scopeChanged && currentPage.value !== 1) {
+      currentPage.value = 1;
+      return;
     }
-    case 'Variant': {
-      // Use 'q' parameter (not 'query') to match Variants page URL state
-      // Strip gene prefix (e.g., "HNF1B:") if present for cleaner search
-      const variantSearch = item.label?.replace(/^[A-Z0-9]+:/, '') || item.label;
-      return { path: '/variants', query: { q: variantSearch } };
-    }
-    case 'Publication': {
-      // Extract numeric PMID from id format "pub_PMID:12345678"
-      const pmid = item.id?.replace(/^pub_PMID:/, '') || item.id;
-      return { path: '/publications', query: { q: pmid } };
-    }
-    case 'Gene':
-      return `/reference?q=${item.label}`;
-    case 'Gene Feature':
-      return `/reference?q=${item.label}`;
-    default:
-      return '#';
-  }
-};
-
-// Watchers
-watch([() => route.query.q, activeTab, currentPage], () => {
-  fetchResults();
-});
-
-// Reset page on tab/query change
-watch([() => route.query.q, activeTab], () => {
-  currentPage.value = 1;
-});
-
-onMounted(fetchResults);
+    void fetchResults();
+  },
+  { immediate: true }
+);
+onBeforeUnmount(() => latest.invalidate());
 </script>
-
-<style scoped></style>

@@ -8,6 +8,54 @@ Missense, etc.) from VEP annotations (primary) or HGVS protein and transcript no
 import re
 from typing import Optional
 
+# HGVS patterns shared with the SQL classifier in
+# ``routers/aggregations/sql_fragments/classification.py``, so a variant cannot be
+# labelled one way in the table and grouped another way in the statistics.
+#
+# They are applied to normalised notation (``c....`` / ``p....`` with the accession
+# and parentheses removed) and use only syntax that Python ``re`` and PostgreSQL
+# AREs interpret identically. Avoid ``:word`` inside them: SQLAlchemy ``text()``
+# would read it as a bind parameter.
+#
+# Intronic offsets always follow a digit (``c.544+1``). A bare sign after ``c.`` or
+# ``_`` is a 5'UTR position (``c.-150``) and must not be read as a splice site.
+HGVS_C_SPLICE_DONOR = r"\d\+[1-6](?!\d)"
+HGVS_C_SPLICE_ACCEPTOR = r"\d-[1-3](?!\d)"
+# A range with one exonic and one intronic end always removes the splice site. The
+# intronic end may be unknown (``c.345-?_400del``).
+HGVS_C_CROSSES_EXON_BOUNDARY = (
+    r"^c\.\d+[+-][\d?]+_\*?\d+([^\d+-]|$)|^c\.\d+_\d+[+-][\d?]"
+)
+# Both ends intronic: (exonic base, sign, exonic base, sign). Whether an exon lies in
+# between needs arithmetic, see spans_exon().
+HGVS_C_INTRONIC_RANGE = r"^c\.(\d{1,9})([+-])[\d?]+_(\d{1,9})([+-])[\d?]+"
+HGVS_C_INTRONIC = r"\d[+-]\d"
+HGVS_C_5_PRIME_UTR = r"^c\.-\d"
+HGVS_C_3_PRIME_UTR = r"^c\.\*"
+# A substitution in c.1-3, or a deletion/inversion that starts in the start codon or
+# starts before it and ends behind it.
+HGVS_C_START_LOST = (
+    r"^c\.([123][ACGT]>"
+    r"|([123](_\*?\d+([+-][\d?]+)?)?|-\d+([+-][\d?]+)?_\*?\d+([+-][\d?]+)?)(del|inv))"
+)
+# Coding sequence of NM_000458.4: 557 codons and the stop codon.
+CDS_LENGTH_BP = 1674
+# The whole coding sequence is lost or doubled, also in the form used for unknown
+# breakpoints, ``c.(?_-1)_(*1_?)del``. The event is the sixth group.
+HGVS_C_WHOLE_CDS = (
+    r"^c\.(\?_)?(1|-\d+([+-][\d?]+)?)_" + rf"({CDS_LENGTH_BP}|\*\d+)(_\?)?(del|dup)$"
+)
+HGVS_C_STOP_LOST = r"^c\.\d+_\*\d+(del|inv)"
+
+HGVS_P_SYNONYMOUS = r"=|^p\.([A-Z][a-z]{0,2})\d+\1$"
+# "p.0" (no protein produced) is the other way to report a lost start codon.
+HGVS_P_START_LOST = r"^p\.(Met|M)1(\D|$)|^p\.0"
+HGVS_P_STOP_LOST = r"^p\.(Ter|\*|X)\d|ext"
+HGVS_P_FRAMESHIFT = r"fs"
+HGVS_P_NONSENSE = r"[Tt]er|\*|X$"
+HGVS_P_MISSENSE = r"^p\.([A-Z][a-z]{2}\d+[A-Z][a-z]{2}|[A-Z]\d+[A-Z])$"
+HGVS_P_IN_FRAME_INDEL = r"del|ins|dup"
+
 # VEP consequence to display name mapping
 # Maps Sequence Ontology terms to human-readable labels
 VEP_CONSEQUENCE_MAP = {
@@ -60,6 +108,53 @@ def extract_vep_consequence(vep_extensions: Optional[list]) -> Optional[str]:
     return None
 
 
+def _normalise_hgvs(notation: Optional[str], kind: str) -> Optional[str]:
+    """Strip the accession and parentheses from an HGVS string.
+
+    Args:
+        notation: Full or bare notation, e.g. ``"NP_000449.1:p.(Arg177Ter)"``
+        kind: ``"c"`` or ``"p"``
+
+    Returns:
+        Bare notation such as ``"p.Arg177Ter"``, or None when *notation* is empty
+    """
+    if not notation:
+        return None
+    match = re.search(rf"{kind}\.\S*", notation)
+    bare = match.group(0) if match else notation
+    return bare.replace("(", "").replace(")", "")
+
+
+def spans_exon(c_notation: str) -> bool:
+    """Return whether a range between two introns contains at least one exon.
+
+    ``c.545-20_809+30del`` removes exon 3; ``c.544+66_545-50del`` stays inside
+    intron 2, whose flanking exonic bases are consecutive. The SQL classifier applies
+    the same rule.
+    """
+    match = re.search(HGVS_C_INTRONIC_RANGE, c_notation)
+    if not match:
+        return False
+    first, last = int(match[1]), int(match[3])
+    same_intron = first == last or (
+        last == first + 1 and match[2] == "+" and match[4] == "-"
+    )
+    return not same_intron
+
+
+def _splice_consequence(c_notation: Optional[str]) -> Optional[str]:
+    """Return the splice-site consequence of a bare c. notation, if any."""
+    if not c_notation:
+        return None
+    if re.search(HGVS_C_SPLICE_DONOR, c_notation):
+        return "Splice Donor"
+    if re.search(HGVS_C_SPLICE_ACCEPTOR, c_notation):
+        return "Splice Acceptor"
+    if re.search(HGVS_C_CROSSES_EXON_BOUNDARY, c_notation) or spans_exon(c_notation):
+        return "Splice Donor" if "+" in c_notation else "Splice Acceptor"
+    return None
+
+
 def compute_molecular_consequence(
     transcript: Optional[str],
     protein: Optional[str],
@@ -73,7 +168,7 @@ def compute_molecular_consequence(
 
     Args:
         transcript: HGVS c. notation (e.g., "NM_000458.4:c.1654-2A>T")
-        protein: HGVS p. notation (e.g., "NP_000449.3:p.Arg177Ter")
+        protein: HGVS p. notation (e.g., "NP_000449.1:p.Arg177Ter")
         variant_type: Structural variant type (deletion, duplication, etc.)
         vep_extensions: List of extension objects from variationDescriptor
 
@@ -95,79 +190,52 @@ def compute_molecular_consequence(
         vep_consequence = extract_vep_consequence(vep_extensions)
         if vep_consequence:
             return vep_consequence
-    # Extract p. notation from full HGVS string first
-    # IMPORTANT: Check protein-level consequences BEFORE structural type
-    # A small deletion can be a frameshift, not just "Copy Number Loss"
-    p_notation = None
-    if protein:
-        match = re.search(r":?(p\..+)$", protein)
-        if match:
-            p_notation = match.group(1)
-        else:
-            p_notation = protein
+    # Protein-level consequences come BEFORE the structural type: a small deletion
+    # can be a frameshift, not just "Copy Number Loss".
+    p_notation = _normalise_hgvs(protein, "p")
+    c_notation = _normalise_hgvs(transcript, "c")
 
-    # Protein-level consequence determination
     if p_notation:
-        p_lower = p_notation.lower()
-
-        # Frameshift (must check BEFORE nonsense, as frameshifts often contain "Ter")
-        # Example: p.Gln243SerfsTer22 - contains both "fs" and "Ter"
-        if "fs" in p_lower:
+        # Order matters: "p.Arg165Arg" looks like a missense, "p.Met1Val" like a
+        # missense, "p.Ter558TrpextTer20" like a nonsense, and frameshifts usually
+        # contain "Ter".
+        if re.search(HGVS_P_SYNONYMOUS, p_notation):
+            # "p.(=)" is also written for variants whose effect is on splicing.
+            return _splice_consequence(c_notation) or "Synonymous"
+        if re.search(HGVS_P_START_LOST, p_notation):
+            return "Start Lost"
+        if re.search(HGVS_P_STOP_LOST, p_notation):
+            return "Stop Lost"
+        if re.search(HGVS_P_FRAMESHIFT, p_notation):
             return "Frameshift"
-
-        # Nonsense (stop gained) - only if not a frameshift
-        # Example: p.Arg177Ter (stop codon without frameshift)
-        if "ter" in p_lower or "*" in p_notation:
+        if re.search(HGVS_P_NONSENSE, p_notation):
             return "Nonsense"
-
-        # Missense (amino acid substitution)
-        # Pattern: p.Arg177Cys or p.(Arg177Cys)
-        missense_pattern = r"p\.?\(?[A-Z][a-z]{2}\d+[A-Z][a-z]{2}\)?"
-        if re.search(missense_pattern, p_notation) and "=" not in p_notation:
+        if re.search(HGVS_P_MISSENSE, p_notation):
             return "Missense"
-
-        # In-frame deletion
-        if "del" in p_lower and "fs" not in p_lower:
+        if "del" in p_notation:
             return "In-frame Deletion"
-
-        # In-frame insertion
-        if "ins" in p_lower and "fs" not in p_lower:
+        if re.search(HGVS_P_IN_FRAME_INDEL, p_notation):
             return "In-frame Insertion"
 
-        # Synonymous (silent)
-        if "=" in p_notation:
-            return "Synonymous"
-
-    # Extract c. notation from full HGVS string
-    c_notation = None
-    if transcript:
-        match = re.search(r":?(c\..+)$", transcript)
-        if match:
-            c_notation = match.group(1)
-        else:
-            c_notation = transcript
-
-    # Transcript-level consequence determination (when protein not available)
     if c_notation:
-        # Splice site detection
-        # Pattern: c.544+1G>T (donor) or c.1654-2A>T (acceptor)
-        splice_match = re.search(r"([+-])(\d+)", c_notation)
-        if splice_match:
-            sign = splice_match.group(1)
-            position = int(splice_match.group(2))
-
-            # Splice donor: +1 to +6 positions
-            if sign == "+" and 1 <= position <= 6:
-                return "Splice Donor"
-
-            # Splice acceptor: -1 to -3 positions
-            if sign == "-" and 1 <= position <= 3:
-                return "Splice Acceptor"
-
-            # Other intronic positions
+        whole_gene = re.search(HGVS_C_WHOLE_CDS, c_notation)
+        if whole_gene:
+            is_loss = whole_gene[6] == "del"
+            return "Copy Number Loss" if is_loss else "Copy Number Gain"
+        splice = _splice_consequence(c_notation)
+        if splice:
+            return splice
+        # Before the UTR check: a deletion can start in the 5'UTR and take the ATG.
+        if re.search(HGVS_C_START_LOST, c_notation):
+            return "Start Lost"
+        if re.search(HGVS_C_STOP_LOST, c_notation):
+            return "Stop Lost"
+        if re.search(HGVS_C_INTRONIC, c_notation):
             return "Intronic Variant"
-
-        # If we have c. notation but no splice site, assume coding sequence variant
+        if re.search(HGVS_C_5_PRIME_UTR, c_notation):
+            return "5' UTR Variant"
+        if re.search(HGVS_C_3_PRIME_UTR, c_notation):
+            return "3' UTR Variant"
         if c_notation.startswith("c."):
             return "Coding Sequence Variant"
 
@@ -181,33 +249,3 @@ def compute_molecular_consequence(
 
     # Default: unknown consequence
     return None
-
-
-def filter_by_consequence(variants: list, consequence_filter: Optional[str]) -> list:
-    """Filter variants list by molecular consequence.
-
-    Args:
-        variants: List of variant dictionaries
-        consequence_filter: Consequence to filter by (e.g., "Frameshift")
-
-    Returns:
-        Filtered list of variants
-
-    Note:
-        This is used for post-query filtering since molecular consequence
-        is computed from HGVS notations, not stored in database.
-    """
-    if not consequence_filter:
-        return variants
-
-    filtered = []
-    for variant in variants:
-        computed_consequence = compute_molecular_consequence(
-            transcript=variant.get("transcript"),
-            protein=variant.get("protein"),
-            variant_type=variant.get("structural_type"),
-        )
-        if computed_consequence == consequence_filter:
-            filtered.append(variant)
-
-    return filtered

@@ -9,16 +9,13 @@ from collections.abc import Mapping
 from typing import Any, Dict, List, Sequence
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.mv_cache import mv_cache
 from app.database import get_db
-from app.phenopackets.models import (
-    AggregationResult,
-    Phenopacket,
-)
+from app.phenopackets.models import AggregationResult
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +29,11 @@ __all__ = [
     "Query",
     # SQLAlchemy
     "AsyncSession",
-    "func",
-    "select",
     "text",
     # App modules
     "settings",
     "get_db",
     "AggregationResult",
-    "Phenopacket",
     # Type hints
     "Any",
     "Dict",

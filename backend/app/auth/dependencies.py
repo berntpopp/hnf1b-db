@@ -1,7 +1,6 @@
 """FastAPI dependencies for authentication and authorization."""
 
 import hmac
-from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
@@ -9,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.tokens import verify_token
+from app.auth.tokens import LEGACY_SESSION_VERSION, verify_token
 from app.core.config import settings
 from app.database import get_db
 from app.models.user import User
@@ -47,8 +46,11 @@ async def get_current_user(
         User model instance
 
     Raises:
-        HTTPException: 401 if token invalid, user not found, or account locked
-        HTTPException: 423 if account is locked
+        HTTPException: 401 if the token is invalid or revoked, or the user is
+            missing or inactive
+
+    A login lockout is deliberately not checked here: anyone can trigger one
+    with a handful of bad passwords, so it must not end a live session.
     """
     # Verify and decode token
     token = credentials.credentials
@@ -78,11 +80,11 @@ async def get_current_user(
             detail="Account is inactive",
         )
 
-    # Check account lockout
-    if user.locked_until and user.locked_until > datetime.now(timezone.utc):
+    if payload.get("sv", LEGACY_SESSION_VERSION) != user.session_version:
         raise HTTPException(
-            status_code=status.HTTP_423_LOCKED,
-            detail=f"Account locked until {user.locked_until.isoformat()}",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     return user
@@ -140,7 +142,7 @@ async def get_optional_user(
     Returns ``None`` **only** when no ``Authorization`` header is present.
     If an ``Authorization`` header is present, this dependency validates
     strictly — any validation failure (invalid token, expired, malformed,
-    user not found, inactive, or locked) raises ``HTTPException(401)``,
+    user not found, inactive, or session revoked) raises ``HTTPException(401)``,
     exactly the same as ``get_current_user``.
 
     This makes it safe to use on endpoints that allow anonymous access (list,

@@ -85,6 +85,23 @@ describe('ReportObservationWorkspace', () => {
     expect(wrapper.emitted('dirty-change').at(-1)).toEqual([false]);
   });
 
+  it('is locked while saving and reports a typed change reason as unsaved', async () => {
+    let fail;
+    saveObservation.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+    const wrapper = mountWorkspace({ props: { phenopacketId: 'PP-317' } });
+    await flushPromises();
+    await wrapper.get('[name="change-reason"]').setValue('Reviewed the report.');
+    expect(wrapper.emitted('dirty-change').at(-1)).toEqual([true]);
+    await wrapper.get('[name="pmid"]').setValue('999');
+
+    await wrapper.get('[data-action="save-report"]').trigger('click');
+    expect(wrapper.get('.ledger-workspace__grid').attributes('inert')).toBeDefined();
+    fail(new Error('offline'));
+    await flushPromises();
+    expect(wrapper.get('.ledger-workspace__grid').attributes('inert')).toBeUndefined();
+    expect(wrapper.get('[name="pmid"]').element.value).toBe('999');
+  });
+
   it('uses an accessible discard dialog instead of silently switching a dirty report', async () => {
     const wrapper = mountWorkspace({
       attachTo: document.body,

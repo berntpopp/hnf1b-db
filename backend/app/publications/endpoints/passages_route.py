@@ -7,14 +7,17 @@ import asyncio
 import logging
 import re
 from functools import lru_cache
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import get_optional_user
+from app.auth.dependencies import is_curator_or_admin
 from app.core.config import settings
 from app.database import get_db
+from app.models.user import User
 from app.ontology.conformance import _snapshot
 from app.publications.fulltext.embeddings import (
     EmbeddingProvider,
@@ -25,7 +28,9 @@ from app.publications.fulltext.retrieval import (
     VALID_RERANK,
     search_passages,
 )
+from app.utils.search_text import SearchText
 
+from .metadata_route import _is_cited_by_published_record
 from .schemas import (
     PassageHit,
     PassagesMeta,
@@ -81,7 +86,8 @@ def _csv(value: Optional[str]) -> Optional[list[str]]:
     PostgreSQL full-text search (always) fused with optional pgvector semantic
     search via Reciprocal Rank Fusion.
 
-    **Read-only and public.** Returns license-gated open-access passages only.
+    **Read-only and public.** Returns license-gated open-access passages only, of
+    papers that a published record cites. Curators search all stored papers.
 
     - `q`: free-text query (required).
     - `pmids`: comma-separated PMID filter (prefixed or bare).
@@ -97,9 +103,13 @@ def _csv(value: Optional[str]) -> Optional[list[str]]:
     """,
 )
 async def search_publication_passages(
-    q: str = Query(..., min_length=1, description="Free-text query"),
-    pmids: Optional[str] = Query(None, description="Comma-separated PMID filter"),
-    sections: Optional[str] = Query(None, description="Comma-separated section filter"),
+    q: Annotated[SearchText, Query(min_length=1, description="Free-text query")],
+    pmids: Optional[SearchText] = Query(
+        None, description="Comma-separated PMID filter"
+    ),
+    sections: Optional[SearchText] = Query(
+        None, description="Comma-separated section filter"
+    ),
     rerank: str = Query("rrf", description="rrf | lexical | off"),
     mode: str = Query("full", description="full | brief | ids_only"),
     limit: int = Query(10, ge=1, le=100, description="Max passages to return"),
@@ -110,6 +120,7 @@ async def search_publication_passages(
         None, ge=100, description="Full-mode total char budget"
     ),
     db: AsyncSession = Depends(get_db),
+    user: Optional[User] = Depends(get_optional_user),
 ) -> PassagesResponse:
     """Retrieve ranked publication passages for a query."""
     if rerank not in VALID_RERANK:
@@ -124,6 +135,7 @@ async def search_publication_passages(
         q,
         pmids=_csv(pmids),
         sections=_csv(sections),
+        include_uncited=is_curator_or_admin(user),
         rerank=rerank,
         mode=mode,
         limit=limit,
@@ -240,6 +252,50 @@ def _get_hpo_terms_for_suggestion() -> list[tuple[re.Pattern[str], str, str]]:
     return compiled
 
 
+def _suggest_phenotypes(
+    passages: list[dict[str, str]],
+) -> list[PhenotypeSuggestionItem]:
+    """Find HPO terms in *passages*, once per term and negation state."""
+    hpo_candidates = _get_hpo_terms_for_suggestion()
+    suggestions: list[PhenotypeSuggestionItem] = []
+    seen_keys: set[tuple[str, bool]] = set()
+
+    for passage in passages:
+        passage_text = passage["text"]
+        if not passage_text:
+            continue
+        raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", passage_text)
+        for sentence in raw_sentences:
+            s_clean = sentence.strip()
+            if not s_clean:
+                continue
+            matched_in_sentence: set[str] = set()
+
+            for pattern, term_id, canonical_name in hpo_candidates:
+                if term_id in matched_in_sentence:
+                    continue
+                match = pattern.search(s_clean)
+                if match:
+                    matched_in_sentence.add(term_id)
+                    is_negated = _is_match_negated(s_clean, match.start(), match.end())
+                    dedup_key = (term_id, is_negated)
+                    if dedup_key not in seen_keys:
+                        seen_keys.add(dedup_key)
+                        suggestions.append(
+                            PhenotypeSuggestionItem(
+                                hpo_id=term_id,
+                                label=canonical_name,
+                                excluded=is_negated,
+                                section=passage["section"],
+                                passage_id=passage["passage_id"],
+                                sentence=s_clean,
+                                score=1.0,
+                            )
+                        )
+
+    return suggestions
+
+
 @router.get(
     "/passages/suggest-phenotypes",
     response_model=PhenotypeSuggestionResponse,
@@ -247,8 +303,9 @@ def _get_hpo_terms_for_suggestion() -> list[tuple[re.Pattern[str], str, str]]:
     description="Scan stored passages (or metadata fallback) for a PMID against curated HPO terms and negation cues.",
 )
 async def suggest_phenotypes_from_pmid(
-    pmid: str = Query(..., min_length=1, description="PubMed identifier"),
+    pmid: Annotated[SearchText, Query(min_length=1, description="PubMed identifier")],
     db: AsyncSession = Depends(get_db),
+    user: Optional[User] = Depends(get_optional_user),
 ) -> PhenotypeSuggestionResponse:
     """Extract candidate HPO phenotypes from publication passages or metadata."""
     clean_pmid = pmid.strip()
@@ -257,6 +314,13 @@ async def suggest_phenotypes_from_pmid(
 
     prefixed_pmid = f"PMID:{clean_pmid}"
     bare_pmid = clean_pmid
+
+    # The sentences below would otherwise reveal a paper that only an
+    # unpublished record cites. The answer is that of an unknown paper.
+    if not is_curator_or_admin(user) and not await _is_cited_by_published_record(
+        prefixed_pmid, db
+    ):
+        return PhenotypeSuggestionResponse(pmid=clean_pmid, suggestions=[])
 
     # 1. Query publication_fulltext
     stmt_fulltext = text(
@@ -307,42 +371,8 @@ async def suggest_phenotypes_from_pmid(
                     }
                 )
 
-    hpo_candidates = _get_hpo_terms_for_suggestion()
-    suggestions: list[PhenotypeSuggestionItem] = []
-    seen_keys: set[tuple[str, bool]] = set()
-
-    for passage in passages_to_scan:
-        passage_text = passage["text"]
-        if not passage_text:
-            continue
-        raw_sentences = re.split(r"(?<=[.!?])\s+|\n+", passage_text)
-        for sentence in raw_sentences:
-            s_clean = sentence.strip()
-            if not s_clean:
-                continue
-            matched_in_sentence: set[str] = set()
-
-            for pattern, term_id, canonical_name in hpo_candidates:
-                if term_id in matched_in_sentence:
-                    continue
-                match = pattern.search(s_clean)
-                if match:
-                    matched_in_sentence.add(term_id)
-                    is_negated = _is_match_negated(s_clean, match.start(), match.end())
-                    dedup_key = (term_id, is_negated)
-                    if dedup_key not in seen_keys:
-                        seen_keys.add(dedup_key)
-                        suggestions.append(
-                            PhenotypeSuggestionItem(
-                                hpo_id=term_id,
-                                label=canonical_name,
-                                excluded=is_negated,
-                                section=passage["section"],
-                                passage_id=passage["passage_id"],
-                                sentence=s_clean,
-                                score=1.0,
-                            )
-                        )
+    # The pattern scan takes up to half a second for a full paper.
+    suggestions = await asyncio.to_thread(_suggest_phenotypes, passages_to_scan)
 
     return PhenotypeSuggestionResponse(
         pmid=clean_pmid,

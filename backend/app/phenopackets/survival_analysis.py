@@ -21,7 +21,14 @@ Note on tie methods:
 
 import math
 import re
+from collections import Counter
 from typing import Optional
+
+# P[nY][nM][nW][nD]; ISO 8601 allows a decimal fraction ("P1.5Y").
+_NUMBER = r"(\d+(?:\.\d+)?)"
+_ISO8601_DURATION = re.compile(
+    rf"P(?:{_NUMBER}Y)?(?:{_NUMBER}M)?(?:{_NUMBER}W)?(?:{_NUMBER}D)?"
+)
 
 
 def parse_iso8601_age(iso8601_duration: Optional[str]) -> Optional[float]:
@@ -46,74 +53,17 @@ def parse_iso8601_age(iso8601_duration: Optional[str]) -> Optional[float]:
     if not iso8601_duration:
         return None
 
-    # Match ISO8601 duration: P[nY][nM][nW][nD]
-    pattern = r"P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?"
-    match = re.match(pattern, iso8601_duration)
-
+    # The whole string must match: "P5Yxyz" is not an age of five years.
+    match = _ISO8601_DURATION.fullmatch(iso8601_duration.strip())
     if not match or not any(match.groups()):
         return None
 
-    years = int(match.group(1) or 0)
-    months = int(match.group(2) or 0)
-    weeks = int(match.group(3) or 0)
-    days = int(match.group(4) or 0)
+    years, months, weeks, days = (float(part or 0) for part in match.groups())
 
     # Convert to years
     age_years = years + (months / 12.0) + (weeks * 7 / 365.25) + (days / 365.25)
 
     return round(age_years, 2)
-
-
-def parse_onset_ontology(ontology_class: dict) -> Optional[float]:
-    """Parse onset ontology class to approximate age in years.
-
-    Args:
-        ontology_class: HPO ontology class with id and label
-            e.g., {"id": "HP:0003577", "label": "Congenital onset"}
-
-    Returns:
-        Approximate age in years, or None if cannot determine
-
-    Mapping:
-        - HP:0011460 (Embryonal onset): -0.5 (prenatal)
-        - HP:0011461 (Fetal onset): -0.25 (prenatal)
-        - HP:0030674 (Antenatal onset): -0.25 (prenatal)
-        - HP:0003577 (Congenital onset): 0
-        - HP:0003623 (Neonatal onset): 0
-        - HP:0410280 (Pediatric onset): 5
-        - HP:0003593 (Infantile onset): 0.5
-        - HP:0011463 (Childhood onset): 5
-        - HP:0003621 (Juvenile onset): 10
-        - HP:0025709 (Adolescent onset): 15
-        - HP:0003581 (Adult onset): 18
-        - HP:0011462 (Young adult onset): 25.0
-        - HP:0003584 (Late onset): 60
-    """
-    if not ontology_class or "id" not in ontology_class:
-        return None
-
-    onset_mapping = {
-        "HP:0011460": -0.5,  # Embryonal onset
-        "HP:0011461": -0.25,  # Fetal onset
-        "HP:0030674": -0.25,  # Antenatal onset
-        "HP:0003577": 0,  # Congenital onset
-        "HP:0003623": 0,  # Neonatal onset
-        "HP:0410280": 5,  # Pediatric onset
-        "HP:0003593": 0.5,  # Infantile onset
-        "HP:0011463": 5,  # Childhood onset
-        "HP:0003621": 10,  # Juvenile onset
-        "HP:0025709": 15,  # Adolescent onset
-        "HP:0003581": 18,  # Adult onset
-        "HP:0011462": 25.0,  # Young adult onset
-        "HP:0003584": 60,  # Late onset
-        "HP:0003596": 40,  # Middle age onset
-        "HP:0003674": 1,  # Postnatal onset (approximate)
-    }
-
-    hpo_id = ontology_class.get("id")
-    if hpo_id is None:
-        return None
-    return onset_mapping.get(hpo_id)
 
 
 def calculate_kaplan_meier(event_times: list[tuple[float, bool]]) -> list[dict]:
@@ -287,40 +237,22 @@ def calculate_log_rank_test(
     """
     from scipy.stats import chi2
 
-    # Combine all unique event times
-    all_times = set()
-    for time, _ in group1_times + group2_times:
-        all_times.add(time)
+    g1_events = Counter(time for time, event in group1_times if event)
+    g2_events = Counter(time for time, event in group2_times if event)
 
     observed_minus_expected = 0.0
     variance = 0.0
 
-    # Create lookup for events at each time
-    g1_events = {
-        t: sum(1 for time, event in group1_times if time == t and event)
-        for t in all_times
-    }
-    g2_events = {
-        t: sum(1 for time, event in group2_times if time == t and event)
-        for t in all_times
-    }
-
-    for time in sorted(all_times):
+    # Only times with an event contribute to the statistic.
+    for time in sorted(g1_events.keys() | g2_events.keys()):
         # Number still at risk at this time
         n1_risk = sum(1 for t, _ in group1_times if t >= time)
         n2_risk = sum(1 for t, _ in group2_times if t >= time)
         n_total = n1_risk + n2_risk
 
-        if n_total == 0:
-            continue
-
         # Observed events
         d1 = g1_events[time]
-        d2 = g2_events[time]
-        d_total = d1 + d2
-
-        if d_total == 0:
-            continue
+        d_total = d1 + g2_events[time]
 
         # Expected events in group 1
         expected_d1 = (n1_risk / n_total) * d_total
@@ -351,7 +283,8 @@ def calculate_log_rank_test(
 
     return {
         "statistic": round(chi_square, 4),
-        "p_value": round(p_value, 4),
+        # Not rounded here: the Bonferroni correction multiplies this value.
+        "p_value": p_value,
         "significant": p_value < 0.05,
     }
 
@@ -363,10 +296,10 @@ def apply_bonferroni_correction(statistical_tests: list[dict]) -> list[dict]:
     multiplying each p-value by the number of tests (capped at 1.0).
 
     Args:
-        statistical_tests: List of test results with 'p_value' field
+        statistical_tests: List of test results with an unrounded 'p_value' field
 
     Returns:
-        List of test results with added fields:
+        List of test results with 'p_value' rounded for display and added fields:
         - p_value_corrected: Bonferroni-corrected p-value
         - significant: Updated based on corrected p-value
 
@@ -388,6 +321,7 @@ def apply_bonferroni_correction(statistical_tests: list[dict]) -> list[dict]:
 
         corrected_test = {
             **test,
+            "p_value": round(test["p_value"], 4),
             "p_value_corrected": round(p_corrected, 4),
             # Significance is now based on corrected p-value
             "significant": p_corrected < 0.05,
