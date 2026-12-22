@@ -26,8 +26,8 @@
              `v-else-if="!error"`, so any such error unmounted every section
              and left a fully entered case irrecoverable behind an alert. -->
 
-        <!-- Loading State (Edit Mode) -->
-        <div v-if="loading && isEditing">
+        <!-- Loading State (existing record or clone template) -->
+        <div v-if="loading">
           <v-skeleton-loader type="article, article" class="mb-4" />
           <div class="text-center mt-4">
             <v-progress-circular indeterminate color="primary" size="48" />
@@ -46,11 +46,11 @@
           @dirty-change="ledgerDirty = $event"
         />
 
-        <!-- Form -->
+        <!-- Form. Read-only while saving: what is typed then would be lost. -->
         <v-form
           v-else-if="!loadError"
           ref="form"
-          :inert="showUnsavedDialog ? '' : undefined"
+          :inert="showUnsavedDialog || saving ? '' : undefined"
           @submit.prevent="handleSubmit"
         >
           <!-- Phenopacket ID (read-only for edit) -->
@@ -311,13 +311,14 @@
               <!-- Error Display -->
               <v-alert v-if="error" type="error" variant="tonal" class="mb-4">
                 {{ error }}
-                <template v-if="error.includes('Concurrent edit')">
+                <template v-if="canReloadLatest">
                   <v-btn
                     color="white"
                     variant="outlined"
                     class="mt-2"
                     prepend-icon="mdi-refresh"
-                    @click="loadPhenopacket"
+                    data-action="reload-latest"
+                    @click="reloadLatest"
                   >
                     Reload Latest Version
                   </v-btn>
@@ -356,10 +357,17 @@
         >
           <div ref="leaveDialog" class="leave-dialog-card">
             <h2 id="leave-dialog-title" class="text-h6">Unsaved changes</h2>
-            <p>Your current curation changes have not been saved. Leave this page?</p>
+            <p>
+              Your current curation changes have not been saved.
+              {{
+                unsavedDialogReloads
+                  ? 'Loading the latest version replaces them. Continue?'
+                  : 'Leave this page?'
+              }}
+            </p>
             <v-btn ref="leaveDialogCancel" @click="cancelLeave">Keep editing</v-btn>
             <v-btn color="error" data-action="confirm-leave" @click="confirmLeave">
-              Leave without saving
+              {{ unsavedDialogReloads ? 'Discard and reload' : 'Leave without saving' }}
             </v-btn>
           </div>
         </div>
@@ -369,8 +377,10 @@
 </template>
 
 <script>
+import { nextTick } from 'vue';
 import { getPhenopacket, createPhenopacket, updatePhenopacket } from '@/api';
 import { usePhenopacketVocabularies } from '@/composables/usePhenopacketVocabularies';
+import { useBeforeUnload } from '@/composables/useBeforeUnload';
 import { useAuthStore } from '@/stores/authStore';
 import PhenotypicFeaturesSection from '@/components/PhenotypicFeaturesSection.vue';
 import VariantAnnotationForm from '@/components/VariantAnnotationForm.vue';
@@ -404,14 +414,13 @@ export default {
   // state has actually diverged from what was loaded/initialized, and never
   // on the save flow's own post-success redirect (see `justSaved`).
   beforeRouteLeave(to, from, next) {
-    if (this.justSaved || !this.hasUnsavedChanges()) {
-      next();
-      return;
-    }
-    this.pendingRouteNext = next;
-    this.dialogInvoker = document.activeElement;
-    this.showUnsavedDialog = true;
-    this.$nextTick(() => this.$refs.leaveDialogCancel?.$el?.focus());
+    this.guardUnsavedChanges(next);
+  },
+  // Another record on the same route: App.vue remounts the form, so the
+  // current one is discarded just like on leaving.
+  beforeRouteUpdate(to, from, next) {
+    if (to.path === from.path && to.query.cloneFrom === from.query.cloneFrom) next();
+    else this.guardUnsavedChanges(next);
   },
   setup() {
     const vocabularies = usePhenopacketVocabularies();
@@ -488,6 +497,9 @@ export default {
       curationMode: 'probing',
       ledgerDirty: false,
       showUnsavedDialog: false,
+      // The dialog asks about "Reload Latest Version" instead of leaving
+      unsavedDialogReloads: false,
+      canReloadLatest: false,
       pendingRouteNext: null,
       dialogInvoker: null,
       rules: {
@@ -569,6 +581,14 @@ export default {
     },
   },
   async mounted() {
+    const cloneFrom = this.$route?.query?.cloneFrom;
+    if (!this.isEditing && !cloneFrom) {
+      // The empty form is usable before the vocabularies arrive, so everything
+      // that initializes it must happen first: nothing below may touch it.
+      this.loading = false;
+      this.initializeForm();
+    }
+
     // Load controlled vocabularies from API
     try {
       await this.vocabularies.loadAll();
@@ -581,31 +601,25 @@ export default {
 
     if (this.isEditing) {
       await this.loadPhenopacket();
-    } else if (this.$route?.query?.cloneFrom) {
-      await this.loadCloneTemplate(this.$route.query.cloneFrom);
-    } else {
-      // Create mode - hide loader and show empty form
-      this.loading = false;
-      // Leave ID empty for user to specify (required field will enforce entry)
-      this.phenopacket.id = '';
+      this.initializeForm();
+    } else if (cloneFrom) {
+      await this.loadCloneTemplate(cloneFrom);
+      this.initializeForm();
     }
-
-    // Curation console Task 8 (design spec §3.6): stamp curatedBy/curatedAt
-    // (+ metaData.reviewer) immediately on mount, for BOTH create and edit --
-    // so the Provenance section's completeness badge reads filled as soon as
-    // the form is open, not only after an explicit save (there is no
-    // curator-facing control for either field to "fill" in the first
-    // place). Placed after the load/init branch above, before the snapshot
-    // below, so opening an existing record for edit and leaving without
-    // touching anything is not itself flagged as an unsaved change.
-    this.stampCuration();
-
-    // Snapshot the settled initial state for the unsaved-changes guard. Taken
-    // after both branches above so it reflects the actually-loaded record in
-    // edit mode, not the placeholder pre-load shape.
-    this.captureSnapshot();
+  },
+  created() {
+    useBeforeUnload(() => !this.justSaved && (this.saving || this.hasUnsavedChanges()));
   },
   methods: {
+    // Stamps curatedBy/curatedAt (+ metaData.reviewer) as soon as the form
+    // opens, so the Provenance badge reads filled (there is no curator-facing
+    // control to fill either field), then takes the baseline for the
+    // unsaved-changes guard. In this order: opening a record and leaving
+    // without touching anything is not an unsaved change.
+    initializeForm() {
+      this.stampCuration();
+      this.captureSnapshot();
+    },
     // Curation console Task 8 (design spec §3.6): the ONLY thing that reads
     // the authenticated session's identity for curatedBy/reviewer. A plain
     // method (not a `computed`) so it works identically whether called from
@@ -644,13 +658,33 @@ export default {
       });
     },
     hasUnsavedChanges() {
-      if (this.ledgerDirty) return true;
+      if (this.ledgerDirty || this.pendingVariantEdit || this.changeReason.trim()) return true;
       if (this.initialSnapshot === null) return false;
       const current = JSON.stringify({
         phenopacket: this.phenopacket,
         publications: this.publications,
       });
       return current !== this.initialSnapshot;
+    },
+    /** Calls `next()` at once, or after asking when input would be lost. */
+    guardUnsavedChanges(next, { reloads = false } = {}) {
+      if (this.justSaved || !this.hasUnsavedChanges()) {
+        next();
+        return;
+      }
+      this.pendingRouteNext = next;
+      this.unsavedDialogReloads = reloads;
+      this.dialogInvoker = document.activeElement;
+      this.showUnsavedDialog = true;
+      this.$nextTick(() => this.$refs.leaveDialogCancel?.$el?.focus());
+    },
+    reloadLatest() {
+      this.guardUnsavedChanges(
+        (proceed) => {
+          if (proceed !== false) void this.loadPhenopacket();
+        },
+        { reloads: true }
+      );
     },
     confirmLeave() {
       const next = this.pendingRouteNext;
@@ -702,6 +736,8 @@ export default {
 
         // Enable optimistic locking by capturing current revision
         this.revision = response.data.revision;
+        this.canReloadLatest = false;
+        this.pendingVariantEdit = false;
 
         // Capture state for toast message selection (Wave 7/D.1 §9.2)
         this.savedRecordState = response.data.effective_state ?? response.data.state ?? null;
@@ -727,7 +763,10 @@ export default {
         // unsaved change relative to the stale mount-time snapshot.
         this.captureSnapshot();
       } catch (err) {
-        this.loadError = 'Failed to load phenopacket: ' + err.message;
+        // A failed "Reload Latest Version" must not take the form with it.
+        const message = 'Failed to load phenopacket: ' + err.message;
+        if (this.revision === null) this.loadError = message;
+        else this.error = message;
         window.logService.error('Failed to load phenopacket for editing', {
           error: err.message,
         });
@@ -820,16 +859,22 @@ export default {
     // in-progress PMID the curator hasn't saved yet still counts as filled
     // there instead of only becoming visible after a save round-trip.
     mergedExternalReferences() {
-      const existingReferences = this.phenopacket.metaData?.externalReferences || [];
-      const nonPmidExternalReferences = existingReferences.filter(
-        (ref) => !ref.id?.startsWith('PMID:')
+      const existing = this.phenopacket.metaData?.externalReferences || [];
+      const isPmid = (ref) => ref.id?.startsWith('PMID:');
+      const existingById = new Map(existing.map((ref) => [ref.id, ref]));
+      const pmidIds = new Set(
+        this.publications
+          .map((pub) => `${pub.pmid || ''}`.trim())
+          .filter(Boolean)
+          .map((pmid) => `PMID:${pmid}`)
       );
-      const pmidExternalReferences = this.publications
-        .map((pub) => `${pub.pmid || ''}`.trim())
-        .filter(Boolean)
-        .map((pmid) => ({ id: `PMID:${pmid}` }));
 
-      return [...nonPmidExternalReferences, ...pmidExternalReferences];
+      return [
+        ...existing.filter((ref) => !isPmid(ref)),
+        // Keep the stored object: it also holds the publication type
+        // (`reference`) and the citation text (`description`).
+        ...[...pmidIds].map((id) => existingById.get(id) ?? { id }),
+      ];
     },
 
     buildSubmissionPhenopacket() {
@@ -907,8 +952,10 @@ export default {
       // real time in the form since then).
       this.stampCuration();
 
+      const focusedBeforeSave = document.activeElement;
       this.saving = true;
       this.error = null;
+      this.canReloadLatest = false;
 
       try {
         let result;
@@ -964,27 +1011,16 @@ export default {
         // Navigate to detail page using phenopacket_id (not database id)
         this.$router.push(`/phenopackets/${result.data.phenopacket_id}`);
       } catch (err) {
-        // Handle concurrent edit conflicts (409 Conflict).
-        // Wave 7 D.1 envelope: {code: "revision_mismatch", message: "..."}
-        if (err.response?.status === 409) {
-          const errorDetail = err.response?.data?.detail;
-          // New shape (Wave 7 D.1): {code, message}
-          const errorCode = errorDetail?.code;
-          const errorMessage = errorDetail?.message;
-
-          if (errorCode === 'revision_mismatch' && errorMessage) {
-            this.error = `Concurrent edit detected: ${errorMessage}. Click "Reload" to get the latest version.`;
-          } else {
-            this.error =
-              'This phenopacket was modified by another user. Click "Reload" to see the latest version and try again.';
-          }
-
+        // Wave 7 D.1 envelope: {code: "revision_mismatch", message: "..."}.
+        // Every other 409 (duplicate ID, edit in progress, invalid transition)
+        // is not another user's edit: reloading would not help, its message does.
+        const detail = err.response?.data?.detail;
+        if (err.response?.status === 409 && detail?.code === 'revision_mismatch') {
+          this.error = `Concurrent edit detected: ${formatApiError(err, 'the record has changed')}. Reload the latest version and apply your changes again.`;
+          this.canReloadLatest = true;
           window.logService.warn('Concurrent edit detected', {
             phenopacketId: this.phenopacket.id,
             revision: this.revision,
-            errorCode,
-            errorMessage,
-            status: err.response?.status,
           });
         } else {
           // formatApiError renders the backend's
@@ -994,8 +1030,13 @@ export default {
           window.logService.error('Failed to save phenopacket', {
             error: err.message,
             status: err.response?.status,
+            code: detail?.code,
           });
         }
+        // `inert` took the focus away from the form.
+        this.saving = false;
+        await nextTick();
+        focusedBeforeSave?.focus?.();
       } finally {
         this.saving = false;
       }
