@@ -22,6 +22,15 @@
       </v-col>
     </v-row>
 
+    <!-- Partial success: some items of a sync failed -->
+    <v-row v-if="warningMessage">
+      <v-col cols="12">
+        <v-alert type="warning" variant="tonal" closable @click:close="warningMessage = null">
+          {{ warningMessage }}
+        </v-alert>
+      </v-col>
+    </v-row>
+
     <!-- Success Alert -->
     <v-row v-if="successMessage">
       <v-col cols="12">
@@ -346,7 +355,7 @@
                       Publication Sync Progress
                     </span>
                     <v-chip :color="getSyncStatusColor(pubSyncTask.status)" size="small">
-                      {{ pubSyncTask.status }}
+                      {{ formatSyncStatus(pubSyncTask.status) }}
                     </v-chip>
                   </div>
                   <v-progress-linear
@@ -374,7 +383,7 @@
                       VEP Annotation Sync Progress
                     </span>
                     <v-chip :color="getSyncStatusColor(varSyncTask.status)" size="small">
-                      {{ varSyncTask.status }}
+                      {{ formatSyncStatus(varSyncTask.status) }}
                     </v-chip>
                   </div>
                   <v-progress-linear
@@ -402,7 +411,7 @@
                       chr17q12 Genes Sync Progress
                     </span>
                     <v-chip :color="getSyncStatusColor(genesSyncTask.status)" size="small">
-                      {{ genesSyncTask.status }}
+                      {{ formatSyncStatus(genesSyncTask.status) }}
                     </v-chip>
                   </div>
                   <v-progress-linear
@@ -448,7 +457,7 @@
                     color="primary"
                     variant="tonal"
                     :disabled="pubSyncInProgress"
-                    @click="startPublicationSync"
+                    @click="startPublicationSync(false)"
                   >
                     <v-icon start>mdi-book-sync</v-icon>
                     Sync Publications
@@ -460,7 +469,7 @@
                     color="purple"
                     variant="tonal"
                     :disabled="varSyncInProgress"
-                    @click="startVariantSync"
+                    @click="startVariantSync(false)"
                   >
                     <v-icon start>mdi-dna</v-icon>
                     Sync Variants
@@ -484,7 +493,7 @@
                     color="primary"
                     variant="tonal"
                     :disabled="genesSyncInProgress"
-                    @click="startGenesSync"
+                    @click="startGenesSync(false)"
                   >
                     <v-icon start>mdi-map-marker</v-icon>
                     Sync Genes
@@ -583,6 +592,7 @@ import { formatApiError } from '@/utils/apiError';
 const loading = ref(true);
 const error = ref(null);
 const successMessage = ref(null);
+const warningMessage = ref(null);
 const systemStatus = ref(null);
 const statistics = ref(null);
 
@@ -643,11 +653,14 @@ const getSyncStatusColor = (status) => {
     pending: 'grey',
     running: 'primary',
     completed: 'success',
+    completed_with_errors: 'warning',
     failed: 'error',
     idle: 'grey',
   };
   return colors[status] || 'grey';
 };
+
+const formatSyncStatus = (status) => (status || 'pending').replace(/_/g, ' ');
 
 const fetchStatus = async () => {
   try {
@@ -674,6 +687,15 @@ const refreshStatus = async () => {
   }, 3000);
 };
 
+const reportSync = (label, { processed, errors }, noun) => {
+  if (errors > 0) {
+    warningMessage.value = `${label} finished with errors: ${errors} ${noun} failed`;
+  } else {
+    successMessage.value = `${label} completed: ${processed ?? 0} ${noun}`;
+  }
+  fetchStatus();
+};
+
 // Publication sync (useSyncTask owns polling + cleanup)
 const {
   task: pubSyncTask,
@@ -683,8 +705,7 @@ const {
   startFn: (force) => API.startPublicationSync(force),
   statusFn: (taskId) => API.getPublicationSyncStatus(taskId),
   onComplete: (data) => {
-    successMessage.value = `Publication sync completed: ${data.processed} publications`;
-    fetchStatus();
+    reportSync('Publication sync', data, 'publications');
   },
   onError: (detail) => {
     error.value = detail;
@@ -700,8 +721,7 @@ const {
   startFn: (force) => API.startVariantSync(force),
   statusFn: (taskId) => API.getVariantSyncStatus(taskId),
   onComplete: (data) => {
-    successMessage.value = `VEP annotation completed: ${data.processed} variants`;
-    fetchStatus();
+    reportSync('VEP annotation', data, 'variants');
   },
   onError: (detail) => {
     error.value = detail;
@@ -717,8 +737,7 @@ const {
   startFn: (force) => API.startGenesSync(force),
   statusFn: (taskId) => API.getGenesSyncStatus(taskId),
   onComplete: (data) => {
-    successMessage.value = `chr17q12 genes sync completed: ${data.processed} genes`;
-    fetchStatus();
+    reportSync('chr17q12 genes sync', data, 'genes');
   },
   onError: (detail) => {
     error.value = detail;

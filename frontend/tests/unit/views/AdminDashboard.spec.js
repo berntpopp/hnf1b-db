@@ -93,4 +93,38 @@ describe('AdminDashboard.vue (characterization)', () => {
     await flushPromises();
     expect(api.getAdminStatus).toHaveBeenCalled();
   });
+
+  it('starts a normal, not a forced, sync from the quick actions', async () => {
+    const api = await import('@/api');
+    const wrapper = await mountDashboard();
+    await flushPromises();
+    for (const label of ['Sync Publications', 'Sync Variants', 'Sync Genes']) {
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === label)
+        .trigger('click');
+    }
+    expect(api.startPublicationSync).toHaveBeenLastCalledWith(false);
+    expect(api.startVariantSync).toHaveBeenLastCalledWith(false);
+    expect(api.startGenesSync).toHaveBeenLastCalledWith(false);
+    wrapper.unmount();
+  });
+
+  it('reports failed items as a warning, not as success', async () => {
+    const api = await import('@/api');
+    api.startPublicationSync.mockResolvedValueOnce({
+      data: { task_id: 'pub-1', status: 'completed_with_errors', processed: 120, errors: 4 },
+    });
+    const wrapper = await mountDashboard();
+    await flushPromises();
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Sync Publications')
+      .trigger('click');
+    await flushPromises();
+    const alert = wrapper.findComponent({ name: 'VAlert' });
+    expect(alert.props('type')).toBe('warning');
+    expect(alert.text()).toContain('4 publications failed');
+    wrapper.unmount();
+  });
 });
