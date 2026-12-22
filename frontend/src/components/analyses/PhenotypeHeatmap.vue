@@ -116,6 +116,7 @@ import { useTheme } from 'vuetify';
 import * as d3 from 'd3';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { em, renderLines, strong } from '@/utils/tooltip';
 import { buildPhenotypeMatrix } from '@/utils/phenotypeMatrix';
 import { TIMELINE_COLORS } from '@/utils/ageParser';
 
@@ -439,14 +440,14 @@ export default {
                   : status === 'excluded'
                     ? 'Excluded'
                     : 'Not reported';
-              tooltip
-                .html(
-                  `<strong>${row.subjectId}</strong><br>${col.label} <em>(${col.id})</em><br>${col.organLabel} · ${label}` +
-                    (conflict ? '<br><em>also reported excluded</em>' : '')
-                )
-                .transition()
-                .duration(150)
-                .style('opacity', 1);
+              const lines = [
+                [strong(row.subjectId)],
+                [`${col.label} `, em(`(${col.id})`)],
+                [`${col.organLabel} · ${label}`],
+              ];
+              if (conflict) lines.push([em('also reported excluded')]);
+              renderLines(tooltip.node(), lines);
+              tooltip.transition().duration(150).style('opacity', 1);
             })
             .on('mousemove', (event) => {
               const rect = container.getBoundingClientRect();

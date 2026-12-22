@@ -64,61 +64,43 @@ export function calculateTooltipPosition(event, options = {}) {
 }
 
 /**
- * Create a tooltip state manager for Vue components.
+ * Mark a tooltip part as bold.
+ * @param {string|number} text - Text to show
+ * @returns {{tag: string, text: string|number}} Part for {@link renderLines}
+ */
+export const strong = (text) => ({ tag: 'strong', text });
+
+/**
+ * Mark a tooltip part as emphasised.
+ * @param {string|number} text - Text to show
+ * @returns {{tag: string, text: string|number}} Part for {@link renderLines}
+ */
+export const em = (text) => ({ tag: 'em', text });
+
+/**
+ * Replace an element's content with lines of text. Everything goes in as text
+ * nodes, so labels and identifiers from the database are never parsed as HTML.
+ * Use this instead of d3's `.html()`.
  *
- * @returns {Object} Tooltip state and methods
+ * @param {Element} element - Tooltip or legend element
+ * @param {Array<Array<string|number|{tag: string, text: string|number}>>} lines -
+ *   Lines, each a list of parts: plain text, or `strong()` / `em()` parts
  *
  * @example
- * // In Vue component setup:
- * const tooltip = createTooltipState();
- *
- * // In template:
- * // :style="{ left: tooltip.x + 'px', top: tooltip.y + 'px' }"
- * // v-if="tooltip.visible"
- *
- * // In methods:
- * // @mouseenter="tooltip.show($event, { type: 'variant', data: variant })"
- * // @mousemove="tooltip.updatePosition($event)"
- * // @mouseleave="tooltip.hide()"
+ * renderLines(tooltip.node(), [[strong(label)], ['Count: ', strong(12)]]);
  */
-export function createTooltipState() {
-  return {
-    visible: false,
-    x: 0,
-    y: 0,
-    content: null,
-
-    /**
-     * Show tooltip with content at mouse position.
-     * @param {MouseEvent} event - Mouse event
-     * @param {Object} content - Tooltip content object
-     * @param {Object} options - Optional positioning options
-     */
-    show(event, content, options = {}) {
-      const pos = calculateTooltipPosition(event, options);
-      this.x = pos.x;
-      this.y = pos.y;
-      this.content = content;
-      this.visible = true;
-    },
-
-    /**
-     * Update tooltip position on mouse move.
-     * @param {MouseEvent} event - Mouse event
-     * @param {Object} options - Optional positioning options
-     */
-    updatePosition(event, options = {}) {
-      const pos = calculateTooltipPosition(event, options);
-      this.x = pos.x;
-      this.y = pos.y;
-    },
-
-    /**
-     * Hide tooltip and clear content.
-     */
-    hide() {
-      this.visible = false;
-      this.content = null;
-    },
-  };
+export function renderLines(element, lines) {
+  element.replaceChildren();
+  lines.forEach((parts, index) => {
+    if (index > 0) element.append(document.createElement('br'));
+    parts.forEach((part) => {
+      if (part === null || typeof part !== 'object') {
+        element.append(String(part));
+        return;
+      }
+      const node = document.createElement(part.tag);
+      node.textContent = String(part.text);
+      element.append(node);
+    });
+  });
 }

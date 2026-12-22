@@ -36,6 +36,7 @@ import * as d3 from 'd3';
 import { ref, computed } from 'vue';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { renderLines, strong } from '@/utils/tooltip';
 
 export default {
   name: 'DonutChart',
@@ -106,6 +107,9 @@ export default {
         this.renderChart();
       },
       deep: true,
+    },
+    colorMap() {
+      this.renderChart();
     },
     // Re-render when the responsive width/height change so the donut and its
     // centre label scale down to fit narrow (mobile) containers.
@@ -209,9 +213,10 @@ export default {
         .on('mouseover', (event, d) => {
           d3.select(event.currentTarget).style('stroke', 'currentColor');
           tooltip.transition().duration(200).style('opacity', 1);
-          tooltip.html(
-            `Group: <strong>${d.data[0]}</strong><br>Count: <strong>${d.data[1]}</strong>`
-          );
+          renderLines(tooltip.node(), [
+            ['Group: ', strong(d.data[0])],
+            ['Count: ', strong(d.data[1])],
+          ]);
         })
         .on('mousemove', (event) => {
           // Recalculate container's bounding rectangle on each mousemove.
@@ -284,9 +289,9 @@ export default {
         .append('div')
         .style('font-size', '14px')
         .style('line-height', '1.2')
-        .html((d) => {
-          const percentage = ((d.data[1] / totalValue) * 100).toFixed(1);
-          return `<strong>${d.data[0]}</strong>: ${d.data[1]} (${percentage}%)`;
+        .each(function (d) {
+          const percentage = totalValue ? ((d.data[1] / totalValue) * 100).toFixed(1) : '0.0';
+          renderLines(this, [[strong(d.data[0]), `: ${d.data[1]} (${percentage}%)`]]);
         });
     },
   },
@@ -336,7 +341,6 @@ export default {
 .tooltip {
   pointer-events: none;
   font-size: 14px;
-  color: #333;
 }
 
 .chart-data-table {

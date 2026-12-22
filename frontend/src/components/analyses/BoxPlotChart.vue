@@ -34,6 +34,7 @@ import { ref, computed } from 'vue';
 import { formatPLabel } from '@/utils/statistics';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { renderLines, strong } from '@/utils/tooltip';
 
 export default {
   name: 'BoxPlotChart',
@@ -433,15 +434,14 @@ export default {
           const variantLabel = d.protein || d.hgvs || d.label || `Position ${d.aaPosition}`;
           const classification = d.classificationVerdict || 'Unknown';
 
-          tooltip
-            .html(
-              `<strong>${variantLabel}</strong><br/>` +
-                `Distance: <strong>${d.distance.toFixed(2)} Å</strong><br/>` +
-                `Position: ${d.aaPosition}<br/>` +
-                `Classification: ${classification}<br/>` +
-                `Category: ${this.getCategoryLabel(d.category)}`
-            )
-            .style('visibility', 'visible');
+          renderLines(tooltip.node(), [
+            [strong(variantLabel)],
+            ['Distance: ', strong(`${d.distance.toFixed(2)} Å`)],
+            [`Position: ${d.aaPosition}`],
+            [`Classification: ${classification}`],
+            [`Category: ${this.getCategoryLabel(d.category)}`],
+          ]);
+          tooltip.style('visibility', 'visible');
 
           this.$emit('variant-hover', d);
         })
