@@ -119,7 +119,8 @@ export function isCNV(variant) {
 
   const start = parseInt(match[2]);
   const end = parseInt(match[3]);
-  const size = Math.abs(end - start);
+  // Coordinates are 1-based and inclusive.
+  const size = Math.abs(end - start) + 1;
 
   return size >= 50;
 }
@@ -143,23 +144,36 @@ export function isIndel(variant) {
 }
 
 /**
- * Check if a variant affects a splice site.
- * Detects splice donor (+1, +2) and acceptor (-1, -2) positions.
+ * Intronic offset of a c. notation: how far a variant lies from the exon.
  *
- * @param {Object} variant - Variant object with transcript field
- * @returns {boolean} True if variant is a splice site variant
+ * The digit required before the sign keeps UTR positions out (c.-150 is the
+ * 5' UTR, not an acceptor site). Same rule as the backend's splice regexes,
+ * `[0-9][+-]N(?![0-9])`.
+ *
+ * @param {string|null|undefined} transcript - HGVS transcript notation
+ * @returns {{sign: '+'|'-', distance: number}|null} Offset, or null if exonic/UTR
  *
  * @example
- * isSpliceVariant({ transcript: 'NM_000458.4:c.544+1G>T' }) // Returns: true (donor)
- * isSpliceVariant({ transcript: 'NM_000458.4:c.544-2A>G' }) // Returns: true (acceptor)
- * isSpliceVariant({ transcript: 'NM_000458.4:c.544G>T' }) // Returns: false
+ * getIntronicOffset('NM_000458.4:c.544+1G>T') // Returns: { sign: '+', distance: 1 }
+ * getIntronicOffset('NM_000458.4:c.-150C>T') // Returns: null
  */
-export function isSpliceVariant(variant) {
-  const cNotation = extractCNotation(variant?.transcript);
-  if (!cNotation || cNotation === '-') return false;
+export function getIntronicOffset(transcript) {
+  const match = extractCNotation(transcript).match(/[0-9]([+-])([0-9]+)/);
+  return match ? { sign: match[1], distance: parseInt(match[2], 10) } : null;
+}
 
-  // Match splice donor (+1, +2) or acceptor (-1, -2) positions
-  return /[+-][12]/.test(cNotation);
+/**
+ * Splice consequence of a c. notation: donor +1 to +6, acceptor -1 to -3.
+ *
+ * @param {string|null|undefined} transcript - HGVS transcript notation
+ * @returns {'Splice Donor'|'Splice Acceptor'|'Intronic Variant'|null} Null if not intronic
+ */
+export function getSpliceConsequence(transcript) {
+  const offset = getIntronicOffset(transcript);
+  if (!offset) return null;
+  if (offset.sign === '+' && offset.distance <= 6) return 'Splice Donor';
+  if (offset.sign === '-' && offset.distance <= 3) return 'Splice Acceptor';
+  return 'Intronic Variant';
 }
 
 /**
@@ -171,7 +185,7 @@ export function isSpliceVariant(variant) {
  * @returns {number|string|null} Variant size in bp (or formatted string if options.formatted=true), or null if not determinable
  *
  * @example
- * getVariantSize({ hg38: '17:36098063-36112306:...' }) // Returns: 14243
+ * getVariantSize({ hg38: '17:36098063-36112306:...' }) // Returns: 14244
  * getVariantSize({ hg38: '17:36098063-36112306:...' }, { formatted: true }) // Returns: "14.24 kb"
  * getVariantSize({ transcript: 'NM_000458.4:c.544_547del' }) // Returns: 4
  * getVariantSize({ transcript: 'NM_000458.4:c.544G>T' }) // Returns: 1
@@ -187,7 +201,7 @@ export function getVariantSize(variant, options = {}) {
     if (match) {
       const start = parseInt(match[2]);
       const end = parseInt(match[3]);
-      sizeInBp = end - start;
+      sizeInBp = end - start + 1; // 1-based inclusive coordinates
     }
   }
 

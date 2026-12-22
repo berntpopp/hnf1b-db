@@ -2,12 +2,13 @@
 // Wave 7 / D.1 §9.3 — composable for state machine actions on a single phenopacket.
 import { ref, toValue, watch } from 'vue';
 import {
+  discardDraft,
   transitionPhenopacket,
   fetchRevisions,
   getPhenopacketAuditHistory,
 } from '@/api/domain/phenopackets';
 
-const SIMPLE_TRANSITION_TARGETS = new Set(['in_review', 'draft', 'archived']);
+const SIMPLE_TRANSITION_TARGETS = new Set(['in_review', 'draft', 'archived', 'discard_draft']);
 
 /**
  * Derive the effective state for UI binding.
@@ -58,7 +59,8 @@ export function usePhenopacketState(phenopacketId) {
 
   /**
    * POST a state transition.
-   * @param {string} toState - Target state (e.g. 'in_review').
+   * @param {string} toState - Target state (e.g. 'in_review'), or 'discard_draft', which has its
+   *   own endpoint.
    * @param {string} reason - Human-readable reason (required by API).
    * @param {number} revision - Current optimistic-lock revision.
    * @returns {Promise<Object>} The API response data ({ phenopacket, revision }).
@@ -75,7 +77,10 @@ export function usePhenopacketState(phenopacketId) {
     loading.value = true;
     error.value = null;
     try {
-      const { data } = await transitionPhenopacket(id, toState, reason, revision);
+      const { data } =
+        toState === 'discard_draft'
+          ? await discardDraft(id, reason, revision)
+          : await transitionPhenopacket(id, toState, reason, revision);
       if (!ownsOperation(generation, id)) return undefined;
       return data;
     } catch (e) {

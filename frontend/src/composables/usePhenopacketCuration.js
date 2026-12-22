@@ -157,13 +157,18 @@ export function usePhenopacketCuration(phenopacketId, { previewDelay = 300 } = {
     error.value = null;
     fieldIssues.value = [];
     try {
+      const submitted = cloneObservation(draft.value);
       const response = await saveReportObservation(
         phenopacketId,
-        cloneObservation(draft.value),
+        submitted,
         revision.value,
         changeReason
       );
-      applyLedgerResponse(response);
+      // The editor is locked while saving; should an edit arrive all the same
+      // (a late blur, for example), it stays as an unsaved change.
+      const editedMeanwhile = stableJson(draft.value) !== stableJson(submitted);
+      applyLedgerResponse(response, { preserveDraft: editedMeanwhile });
+      if (editedMeanwhile) schedulePreview();
       rebaseConflict.value = null;
       return response.data;
     } catch (requestError) {
@@ -206,7 +211,7 @@ export function usePhenopacketCuration(phenopacketId, { previewDelay = 300 } = {
     saving.value = true;
     try {
       const response = await appendCurationResolution(phenopacketId, resolution, revision.value);
-      applyLedgerResponse(response);
+      applyLedgerResponse(response, { preserveDraft: dirty.value });
       return response.data;
     } finally {
       saving.value = false;
@@ -248,7 +253,7 @@ export function usePhenopacketCuration(phenopacketId, { previewDelay = 300 } = {
     saving.value = true;
     try {
       const response = await appendCurationCorrection(phenopacketId, correction, revision.value);
-      applyLedgerResponse(response);
+      applyLedgerResponse(response, { preserveDraft: dirty.value });
       return response.data;
     } finally {
       saving.value = false;

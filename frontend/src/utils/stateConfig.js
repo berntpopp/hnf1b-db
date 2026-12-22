@@ -18,12 +18,3 @@ export const STATE_LABELS = {
   published: 'Published',
   archived: 'Archived',
 };
-
-export const TRANSITION_LABELS = {
-  in_review: 'Submit for review',
-  changes_requested: 'Request changes',
-  approved: 'Approve',
-  published: 'Publish',
-  archived: 'Archive',
-  draft: 'Withdraw',
-};

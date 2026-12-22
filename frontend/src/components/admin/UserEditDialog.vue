@@ -60,6 +60,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { updateUser } from '@/api';
+import { formatApiError } from '@/utils/apiError';
 
 const props = defineProps({
   user: { type: Object, default: null },
@@ -81,9 +82,10 @@ const rules = {
 };
 
 watch(
-  () => props.user,
-  (u) => {
-    if (u) {
+  [() => props.user, dialog],
+  ([u, open]) => {
+    // Also on reopening, so a refused change is not offered again.
+    if (u && open) {
       form.value = {
         email: u.email || '',
         full_name: u.full_name || '',
@@ -122,7 +124,7 @@ const handleSubmit = async () => {
     close();
   } catch (err) {
     window.logService.error('Failed to update user', { error: err.message });
-    error.value = err.response?.data?.detail || 'Failed to update user';
+    error.value = formatApiError(err, 'Failed to update user');
   } finally {
     saving.value = false;
   }

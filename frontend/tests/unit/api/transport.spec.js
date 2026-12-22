@@ -87,7 +87,7 @@ describe('transport — request auth and refresh queue', () => {
     expect(result.headers['X-CSRF-Token']).toBe('csrf-token');
   });
 
-  it('marks login, refresh, and logout requests as credentialed cookie requests', async () => {
+  it('marks login, refresh, logout and password-change requests as credentialed cookie requests', async () => {
     await import('@/api/transport');
 
     const loginConfig = requestInterceptorFulfill({
@@ -109,6 +109,26 @@ describe('transport — request auth and refresh queue', () => {
     expect(loginConfig.withCredentials).toBe(true);
     expect(refreshConfig.withCredentials).toBe(true);
     expect(logoutConfig.withCredentials).toBe(true);
+
+    const passwordConfig = requestInterceptorFulfill({
+      url: '/auth/change-password',
+      method: 'post',
+      headers: {},
+    });
+    expect(passwordConfig.withCredentials).toBe(true);
+  });
+
+  it('gives writes as much time as the backend allows them', async () => {
+    const { SLOW_REQUEST_TIMEOUT_MS } = await import('@/api/transport');
+    const timeoutOf = (method, url, timeout = 10000) =>
+      requestInterceptorFulfill({ method, url, timeout, headers: {} }).timeout;
+
+    expect(SLOW_REQUEST_TIMEOUT_MS).toBeGreaterThan(60000);
+    expect(timeoutOf('post', '/phenopackets/batch')).toBe(SLOW_REQUEST_TIMEOUT_MS);
+    expect(timeoutOf('put', '/phenopackets/P1')).toBe(SLOW_REQUEST_TIMEOUT_MS);
+    expect(timeoutOf('get', '/phenopackets')).toBe(10000);
+    expect(timeoutOf('post', '/auth/refresh')).toBe(10000);
+    expect(timeoutOf('post', '/variants/annotate', 5000)).toBe(5000);
   });
 
   it('coalesces 5 concurrent 401s into a single refresh call', async () => {
@@ -161,10 +181,10 @@ describe('transport — request auth and refresh queue', () => {
     );
   });
 
-  it('skips refresh for auth login, refresh, and logout endpoints', async () => {
+  it('skips refresh for auth login, refresh, logout and change-password endpoints', async () => {
     await import('@/api/transport');
 
-    for (const url of ['/auth/login', '/auth/refresh', '/auth/logout']) {
+    for (const url of ['/auth/login', '/auth/refresh', '/auth/logout', '/auth/change-password']) {
       const error = {
         config: { url, headers: {}, _retry: false },
         response: { status: 401, data: { detail: 'Unauthorized' } },
@@ -180,7 +200,9 @@ describe('transport — request auth and refresh queue', () => {
   it('rejects queued requests when refresh fails', async () => {
     await import('@/api/transport');
 
-    mockRefreshAccessToken.mockRejectedValue(new Error('Refresh failed'));
+    mockRefreshAccessToken.mockRejectedValue(
+      Object.assign(new Error('Refresh failed'), { response: { status: 401 } })
+    );
 
     const errors = Array.from({ length: 3 }, (_, i) => ({
       config: { url: `/data/${i}`, headers: {}, _retry: false },

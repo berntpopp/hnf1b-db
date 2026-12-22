@@ -207,7 +207,7 @@ import {
   getInterpretationStatusColor,
   getInterpretationStatusLabel,
 } from '@/utils/cardStyles';
-import { getVariantType, getVariantSize } from '@/utils/variants';
+import { getSpliceConsequence, getVariantType, getVariantSize } from '@/utils/variants';
 import { extractCNotation, extractPNotation } from '@/utils/hgvs';
 import { parseClassificationCriteria, acmgChipColor, cnvChipColor } from '@/utils/acmgCriteria';
 
@@ -438,14 +438,8 @@ export default {
       if (hgvsC?.value) {
         const cNotation = extractCNotation(hgvsC.value);
         if (cNotation && cNotation !== '-') {
-          const spliceMatch = cNotation.match(/([+-])(\d+)/);
-          if (spliceMatch) {
-            const sign = spliceMatch[1];
-            const position = parseInt(spliceMatch[2], 10);
-            if (sign === '+' && position >= 1 && position <= 6) return 'Splice Donor';
-            if (sign === '-' && position >= 1 && position <= 3) return 'Splice Acceptor';
-            return 'Intronic';
-          }
+          const splice = getSpliceConsequence(hgvsC.value);
+          if (splice) return splice === 'Intronic Variant' ? 'Intronic' : splice;
           return 'Coding';
         }
       }

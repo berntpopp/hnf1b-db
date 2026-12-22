@@ -59,6 +59,8 @@ export const getVariants = async (params = {}) => {
       protein: variant.protein,
       classificationVerdict: variant.pathogenicity,
       pathogenicity: variant.pathogenicity, // Alias for DNA Distance Analysis
+      // True when individuals carry the variant with contradicting classes.
+      classification_conflict: Boolean(variant.classification_conflict),
       individualCount: variant.phenopacket_count,
       molecular_consequence: variant.molecular_consequence,
     })),

@@ -23,15 +23,6 @@ export const getPhenotypicFeaturesAggregation = (params = {}) =>
   apiClient.get('/phenopackets/aggregate/by-feature', { params });
 
 /**
- * Get disease frequency aggregation.
- * @param {Object} params - Query parameters
- *   - limit: Max number of results (default: 20)
- * @returns {Promise} Axios promise with disease aggregation
- */
-export const getDiseaseAggregation = (params = {}) =>
-  apiClient.get('/phenopackets/aggregate/by-disease', { params });
-
-/**
  * Get variant pathogenicity distribution.
  * @param {Object} params - Query parameters
  * @param {string} params.count_mode - Count mode: 'all' (default) or 'unique'
@@ -45,6 +36,13 @@ export const getVariantPathogenicity = (params = {}) =>
  * @returns {Promise} Axios promise with kidney stage data
  */
 export const getKidneyStages = () => apiClient.get('/phenopackets/aggregate/kidney-stages');
+
+/**
+ * Count distinct published individuals by chronic kidney disease status, over
+ * all CKD terms (any stage).
+ * @returns {Promise} Axios promise with { present, absent, not_reported, total }
+ */
+export const getCkdSummary = () => apiClient.get('/phenopackets/aggregate/ckd-summary');
 
 /**
  * Get variant type distribution (SNV, CNV, etc.).
@@ -63,20 +61,6 @@ export const getVariantTypes = (params = {}) =>
  */
 export const getPublicationsByType = () =>
   apiClient.get('/phenopackets/aggregate/publications-by-type');
-
-/**
- * Get pre-aggregated timeline data for publications chart.
- * Returns data aggregated by year and publication type, ready for visualization.
- * This avoids the need to query PubMed API from the frontend.
- * Note: Requires `make publications-sync` to be run first to populate year data.
- * @returns {Promise} Axios promise with timeline data array
- *   - year: Publication year
- *   - publication_type: Type of publication (case_series, research, etc.)
- *   - publication_count: Number of publications in this year/type
- *   - phenopacket_count: Total phenopackets from these publications
- */
-export const getPublicationsTimelineData = () =>
-  apiClient.get('/phenopackets/aggregate/publications-timeline-data');
 
 /**
  * Get publication type distribution (for donut chart).
@@ -111,9 +95,3 @@ export const getSurvivalData = (params = {}) =>
  */
 export const compareVariantTypes = (params) =>
   apiClient.get('/phenopackets/compare/variant-types', { params });
-
-/**
- * Get small variants (SNVs) for protein plot visualization.
- * @returns {Promise} Axios promise with small variants data
- */
-export const getSmallVariants = () => apiClient.get('/phenopackets/variants/small-variants');

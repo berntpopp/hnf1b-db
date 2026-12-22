@@ -84,7 +84,7 @@ _DENY = [
         r"^/phenopackets/review-queue$",
         r"^/phenopackets/import-batch$",
         # Per-phenopacket workflow/audit/revision routes — curation internals.
-        r"^/phenopackets/[^/]+/(audit|curation|reports|review-context|revisions|timeline|transitions)(/|$)",
+        r"^/phenopackets/[^/]+/(audit|curation|discard-draft|reports|restore|review-context|revisions|timeline|transitions)(/|$)",
         # Statistical-comparison endpoint — not in the curated metric set.
         r"^/phenopackets/compare/",
         # SEO sitemaps — XML, not data.

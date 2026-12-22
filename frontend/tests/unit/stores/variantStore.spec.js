@@ -3,7 +3,7 @@
  *
  * Tests cover:
  * - State initialization
- * - Computed properties (snvVariants, cnvVariants, hasPathogenic, isStale, isComplete)
+ * - Computed properties (snvVariants, cnvVariants, hasPathogenic, isComplete)
  * - CNV detection logic (isCNV function)
  * - Progressive loading by classification
  * - Cache management
@@ -173,21 +173,6 @@ describe('Variant Store', () => {
       expect(store.hasPathogenic).toBe(true);
     });
 
-    it('should compute isStale correctly', () => {
-      const store = useVariantStore();
-
-      // No fetch time - stale
-      expect(store.isStale).toBe(true);
-
-      // Recent fetch - not stale
-      store.lastFetchTime = Date.now();
-      expect(store.isStale).toBe(false);
-
-      // Old fetch - stale
-      store.lastFetchTime = Date.now() - 6 * 60 * 1000; // 6 minutes ago
-      expect(store.isStale).toBe(true);
-    });
-
     it('should compute isComplete correctly', () => {
       const store = useVariantStore();
 
@@ -286,16 +271,18 @@ describe('Variant Store', () => {
         .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'path1' })] }) // PATHOGENIC
         .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'lp1' })] }) // LIKELY_PATHOGENIC
         .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'vus1' })] }) // UNCERTAIN_SIGNIFICANCE
-        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'lb1' })] }); // LIKELY_BENIGN
+        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'lb1' })] }) // LIKELY_BENIGN
+        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'b1' })] }); // BENIGN
 
       await store.fetchProgressively();
 
       expect(store.loadingState).toBe('complete');
-      expect(store.variants).toHaveLength(4);
+      expect(store.variants).toHaveLength(5);
       expect(store.loadedClassifications.has('PATHOGENIC')).toBe(true);
       expect(store.loadedClassifications.has('LIKELY_PATHOGENIC')).toBe(true);
       expect(store.loadedClassifications.has('UNCERTAIN_SIGNIFICANCE')).toBe(true);
       expect(store.loadedClassifications.has('LIKELY_BENIGN')).toBe(true);
+      expect(store.loadedClassifications.has('BENIGN')).toBe(true);
     });
 
     it('should set partial state after PATHOGENIC loads', async () => {
@@ -309,15 +296,7 @@ describe('Variant Store', () => {
           loadOrder.push(classification);
           return { data: [createVariant()] };
         })
-        .mockImplementationOnce(async ({ classification }) => {
-          loadOrder.push(classification);
-          return { data: [] };
-        })
-        .mockImplementationOnce(async ({ classification }) => {
-          loadOrder.push(classification);
-          return { data: [] };
-        })
-        .mockImplementationOnce(async ({ classification }) => {
+        .mockImplementation(async ({ classification }) => {
           loadOrder.push(classification);
           return { data: [] };
         });
@@ -356,44 +335,70 @@ describe('Variant Store', () => {
     });
   });
 
-  describe('fetchAll Action', () => {
-    it('should fetch all variants in single request', async () => {
+  describe('Cache expiry and refresh', () => {
+    const answer = (byClass) =>
+      getVariants.mockImplementation(async ({ classification }) => ({
+        data: (byClass[classification] ?? []).map((id) =>
+          createVariant({ variant_id: id, classificationVerdict: classification })
+        ),
+      }));
+    const ids = (store) => store.variants.map((v) => v.variant_id).sort();
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('refetches after the TTL and replaces what changed', async () => {
       const store = useVariantStore();
+      answer({ PATHOGENIC: ['p1', 'p2'], UNCERTAIN_SIGNIFICANCE: ['v1'] });
+      await store.fetchProgressively();
+      expect(getVariants).toHaveBeenCalledTimes(5);
 
-      const mockVariants = [
-        createVariant({ variant_id: 'v1' }),
-        createVariant({ variant_id: 'v2' }),
-        createVariant({ variant_id: 'v3' }),
-      ];
+      // p1 was removed, v1 reclassified, p3 added.
+      answer({ PATHOGENIC: ['p2', 'p3', 'v1'] });
+      vi.advanceTimersByTime(store.CACHE_TTL - 1);
+      await store.fetchProgressively();
+      expect(getVariants).toHaveBeenCalledTimes(5);
 
-      getVariants.mockResolvedValueOnce({ data: mockVariants });
-
-      await store.fetchAll();
-
-      expect(getVariants).toHaveBeenCalledWith({ pageSize: 500 });
-      expect(store.variants).toHaveLength(3);
-      expect(store.loadingState).toBe('complete');
+      vi.advanceTimersByTime(2);
+      const refresh = store.fetchProgressively();
+      // The old data stays up while the new one loads.
+      expect(store.hasPathogenic).toBe(true);
+      expect(ids(store)).toEqual(['p1', 'p2', 'v1']);
+      await refresh;
+      expect(getVariants).toHaveBeenCalledTimes(10);
+      expect(ids(store)).toEqual(['p2', 'p3', 'v1']);
     });
 
-    it('should skip if cache is fresh and complete', async () => {
+    it('shares one load between concurrent callers', async () => {
       const store = useVariantStore();
-
-      store.loadingState = 'complete';
-      store.lastFetchTime = Date.now();
-
-      await store.fetchAll();
-
-      expect(getVariants).not.toHaveBeenCalled();
+      answer({ PATHOGENIC: ['p1'] });
+      await Promise.all([store.fetchProgressively(), store.fetchProgressively()]);
+      expect(getVariants).toHaveBeenCalledTimes(5);
     });
 
-    it('should handle errors', async () => {
+    it('loads only what is missing when called again after a failure', async () => {
       const store = useVariantStore();
+      getVariants
+        .mockResolvedValueOnce({ data: [createVariant({ variant_id: 'p1' })] })
+        .mockRejectedValueOnce(new Error('down'));
+      await store.fetchProgressively();
+      expect(store.error).toBe('down');
 
-      getVariants.mockRejectedValueOnce(new Error('Server error'));
+      answer({ LIKELY_PATHOGENIC: ['lp1'] });
+      await store.fetchProgressively();
+      expect(getVariants).toHaveBeenCalledTimes(6);
+      expect(store.error).toBeNull();
+      expect(ids(store)).toEqual(['lp1', 'p1']);
+    });
 
-      await expect(store.fetchAll()).rejects.toThrow('Server error');
-
-      expect(store.error).toBe('Server error');
+    it('reads every page of a classification', async () => {
+      const store = useVariantStore();
+      getVariants.mockImplementation(async ({ page = 1 }) => ({
+        data: [createVariant({ variant_id: `p${page}` })],
+        meta: { totalPages: 2 },
+      }));
+      await store.fetchByClassification('PATHOGENIC');
+      expect(ids(store)).toEqual(['p1', 'p2']);
     });
   });
 
@@ -458,7 +463,8 @@ describe('Variant Store', () => {
         .mockImplementationOnce(async () => {
           loadTimes.push({ classification: 'LIKELY_BENIGN', time: Date.now() });
           return { data: [createVariant()] };
-        });
+        })
+        .mockResolvedValue({ data: [] });
 
       await store.fetchProgressively();
 

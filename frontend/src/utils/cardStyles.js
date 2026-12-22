@@ -76,17 +76,6 @@ export const INTERPRETATION_STATUS_LABELS = {
 };
 
 /**
- * Subject field colors for consistent styling.
- */
-export const SUBJECT_FIELD_COLORS = {
-  subjectId: 'teal-lighten-4',
-  alternateId: 'blue-lighten-4',
-  reportId: 'grey-lighten-2',
-  age: 'amber-lighten-4',
-  karyotype: 'purple-lighten-4',
-};
-
-/**
  * Sex-specific colors (imported from sex.js for reference).
  * Use getSexChipColor from sex.js for consistency.
  */
@@ -114,39 +103,6 @@ export const PHENOTYPE_STYLES = {
     moderate: 'warning',
     mild: 'success',
     unknown: 'grey',
-  },
-};
-
-/**
- * Onset category icons.
- */
-export const ONSET_ICONS = {
-  prenatal: 'mdi-baby-carriage',
-  congenital: 'mdi-baby',
-  postnatal: 'mdi-calendar',
-};
-
-/**
- * Shared spacing tokens for card layouts.
- */
-export const CARD_SPACING = {
-  cardPadding: 'pa-3',
-  titlePadding: 'py-2',
-  chipGap: '6px',
-  gridGap: '12px 16px',
-};
-
-/**
- * Grid layout configurations for card content.
- */
-export const GRID_LAYOUTS = {
-  subjectGrid: {
-    templateColumns: 'repeat(auto-fill, minmax(140px, 1fr))',
-    gap: '12px 16px',
-  },
-  detailGrid: {
-    templateColumns: 'repeat(auto-fill, minmax(160px, 1fr))',
-    gap: '12px 16px',
   },
 };
 
@@ -220,56 +176,6 @@ export const CHIP_SIZES = {
   standard: 'small', // Default chip size for most uses
   dense: 'x-small', // For dense/compact displays
   inline: 'small', // For inline with text
-};
-
-/**
- * CSS class generators for consistent typography styling.
- * Use these to generate inline styles or CSS classes.
- */
-export const getTypographyStyles = {
-  /**
-   * Label styling (uppercase, small, muted)
-   */
-  label: () => ({
-    fontSize: TYPOGRAPHY.sizes.sm,
-    fontWeight: TYPOGRAPHY.weights.medium,
-    textTransform: 'uppercase',
-    letterSpacing: '0.5px',
-    color: COLORS.text.secondary,
-  }),
-  /**
-   * Value styling (primary emphasis)
-   */
-  value: () => ({
-    fontSize: TYPOGRAPHY.sizes.md,
-    fontWeight: TYPOGRAPHY.weights.medium,
-    color: COLORS.text.primary,
-  }),
-  /**
-   * Monospace code styling
-   */
-  code: (variant = 'default') => ({
-    fontFamily: TYPOGRAPHY.fontFamilyMono,
-    fontSize: TYPOGRAPHY.sizes.sm,
-    padding: '2px 6px',
-    borderRadius: '4px',
-    backgroundColor: COLORS.codeBg[variant] || COLORS.codeBg.default,
-  }),
-  /**
-   * Gene symbol styling
-   */
-  geneSymbol: () => ({
-    fontSize: TYPOGRAPHY.sizes.md,
-    fontWeight: TYPOGRAPHY.weights.semibold,
-    color: 'var(--v-theme-deep-purple)',
-  }),
-  /**
-   * Secondary/detail text
-   */
-  secondary: () => ({
-    fontSize: TYPOGRAPHY.sizes.sm,
-    color: COLORS.text.secondary,
-  }),
 };
 
 /**

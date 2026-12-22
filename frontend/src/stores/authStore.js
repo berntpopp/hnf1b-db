@@ -8,7 +8,40 @@ import {
   isDevQuickLoginEnabled,
 } from '@/config/devAuth';
 import { clearTokens, getAccessToken, getCsrfToken, persistTokens } from '@/api/session';
+import { isRefreshRace, isSessionRejected } from '@/api/refreshErrors';
 import { formatApiError } from '@/utils/apiError';
+
+const REFRESH_LOCK = 'hnf1b-auth-refresh';
+// Just above the request timeout, so one hung tab cannot block the others.
+const REFRESH_LOCK_WAIT_MS = 12000;
+const REFRESH_RACE_RETRY_MS = 300;
+
+/**
+ * Run `task` in one tab at a time. The refresh cookie is shared by all tabs and
+ * rotates on every use, so parallel refreshes would invalidate each other.
+ */
+async function withRefreshLock(task) {
+  // Web Locks exist only in secure contexts; the server's grace period covers the rest.
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return task();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REFRESH_LOCK_WAIT_MS);
+  let started = false;
+  const run = () => {
+    started = true;
+    clearTimeout(timer);
+    return task();
+  };
+  try {
+    return await locks.request(REFRESH_LOCK, { signal: controller.signal }, run);
+  } catch (err) {
+    if (started) throw err;
+    return run();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const useAuthStore = defineStore('auth', () => {
   // State
@@ -18,6 +51,7 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref(null);
   const hasInitialized = ref(false);
   let initializationPromise = null;
+  let refreshPromise = null;
 
   // Getters
   const isAuthenticated = computed(() => !!accessToken.value && !!user.value);
@@ -117,12 +151,29 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function refreshAccessToken() {
+  async function requestRefresh() {
+    const post = () => apiClient.post('/auth/refresh', null, { withCredentials: true });
+    try {
+      return await post();
+    } catch (err) {
+      if (!isRefreshRace(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, REFRESH_RACE_RETRY_MS));
+      return post();
+    }
+  }
+
+  /** Rotate the session. Concurrent callers share one request. */
+  function refreshAccessToken() {
+    refreshPromise ??= rotateSession().finally(() => {
+      refreshPromise = null;
+    });
+    return refreshPromise;
+  }
+
+  async function rotateSession() {
     const wasAuthenticated = !!user.value;
     try {
-      const response = await apiClient.post('/auth/refresh', null, {
-        withCredentials: true,
-      });
+      const response = await withRefreshLock(requestRefresh);
 
       const { access_token } = response.data;
 
@@ -144,8 +195,8 @@ export const useAuthStore = defineStore('auth', () => {
         });
       }
 
-      // If refresh fails, logout user (skip backend call since token is already invalid)
-      await logout(true);
+      // Skip the backend logout call: the server has already ended the session.
+      if (isSessionRejected(err)) await logout(true);
       throw err;
     }
   }
@@ -155,23 +206,38 @@ export const useAuthStore = defineStore('auth', () => {
     error.value = null;
 
     try {
-      await apiClient.post('/auth/change-password', {
-        current_password: currentPassword,
-        new_password: newPassword,
-      });
+      // A 401 below must mean a wrong password, so start with a valid token.
+      if (getCsrfToken()) await refreshAccessToken();
+
+      // The server ends every session and sets new cookies in its answer. A
+      // refresh in another tab at that moment would clear them again.
+      await withRefreshLock(() =>
+        apiClient.post(
+          '/auth/change-password',
+          { current_password: currentPassword, new_password: newPassword },
+          { withCredentials: true }
+        )
+      );
 
       window.logService.info('Password changed successfully');
-
-      return true;
     } catch (err) {
       error.value = formatApiError(err, 'Password change failed');
       window.logService.error('Password change failed', {
         error: error.value,
       });
+      isLoading.value = false;
       throw err;
+    }
+
+    try {
+      // The change ended the access token held here as well.
+      await refreshAccessToken();
+    } catch (err) {
+      window.logService.warn('Refresh after password change failed', { error: err.message });
     } finally {
       isLoading.value = false;
     }
+    return true;
   }
 
   // Wave 5a Layer 4 — the DEV gate is critical. Vite replaces

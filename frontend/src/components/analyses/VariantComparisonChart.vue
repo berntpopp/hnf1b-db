@@ -32,6 +32,7 @@ import { ref, computed } from 'vue';
 import * as d3 from 'd3';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { renderLines, strong } from '@/utils/tooltip';
 
 export default {
   name: 'VariantComparisonChart',
@@ -296,6 +297,25 @@ export default {
         .style('z-index', 10000)
         .style('max-width', '250px');
 
+      const showTooltip = (event, d, group, status) => {
+        const present = status === 'Present';
+        const count = d[`${group}_${present ? 'present' : 'absent'}`];
+        const percentage = present ? d[`${group}_percentage`] : 100 - d[`${group}_percentage`];
+        renderLines(tooltip.node(), [
+          [strong(this.comparisonData[`${group}_name`])],
+          [strong(d.hpo_label)],
+          ['Phenotype: ', strong(status)],
+          ['Count: ', strong(count), ` / ${d[`${group}_total`]}`],
+          ['Percentage: ', strong(`${percentage.toFixed(1)}%`)],
+        ]);
+        tooltip
+          .style('left', event.clientX + 15 + 'px')
+          .style('top', event.clientY - 10 + 'px')
+          .transition()
+          .duration(200)
+          .style('opacity', 0.95);
+      };
+
       // Color scale for yes/no only
       const colorYes = '#FF9800'; // Orange for phenotype present
       const colorNo = '#1976D2'; // Dark blue for phenotype absent
@@ -329,17 +349,7 @@ export default {
           .attr('fill', colorYes)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group1Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Present</strong><br/>` +
-                  `Count: <strong>${d.group1_present}</strong> / ${d.group1_total}<br/>` +
-                  `Percentage: <strong>${d.group1_percentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group1', 'Present');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -356,19 +366,7 @@ export default {
           .attr('fill', colorNo)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            const noCount = d.group1_absent;
-            const noPercentage = 100 - d.group1_percentage;
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group1Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Absent</strong><br/>` +
-                  `Count: <strong>${noCount}</strong> / ${d.group1_total}<br/>` +
-                  `Percentage: <strong>${noPercentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group1', 'Absent');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -385,17 +383,7 @@ export default {
           .attr('fill', colorYes)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group2Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Present</strong><br/>` +
-                  `Count: <strong>${d.group2_present}</strong> / ${d.group2_total}<br/>` +
-                  `Percentage: <strong>${d.group2_percentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group2', 'Present');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);
@@ -412,19 +400,7 @@ export default {
           .attr('fill', colorNo)
           .attr('opacity', 0.9)
           .on('mouseover', (event) => {
-            const noCount = d.group2_absent;
-            const noPercentage = 100 - d.group2_percentage;
-            tooltip.transition().duration(200).style('opacity', 0.95);
-            tooltip
-              .html(
-                `<strong>${group2Name}</strong><br/>` +
-                  `<strong>${d.hpo_label}</strong><br/>` +
-                  `Phenotype: <strong>Absent</strong><br/>` +
-                  `Count: <strong>${noCount}</strong> / ${d.group2_total}<br/>` +
-                  `Percentage: <strong>${noPercentage.toFixed(1)}%</strong>`
-              )
-              .style('left', event.clientX + 15 + 'px')
-              .style('top', event.clientY - 10 + 'px');
+            showTooltip(event, d, 'group2', 'Absent');
           })
           .on('mouseout', () => {
             tooltip.transition().duration(200).style('opacity', 0);

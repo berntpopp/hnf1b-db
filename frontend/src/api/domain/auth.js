@@ -11,12 +11,6 @@ import { apiClient } from '../transport';
 export const login = (credentials) => apiClient.post('/auth/login', credentials);
 
 /**
- * Get current user information.
- * @returns {Promise} Axios promise with user data
- */
-export const getCurrentUser = () => apiClient.get('/auth/me');
-
-/**
  * Logout user (client-side token removal).
  * @returns {Promise} Axios promise with logout confirmation
  */
@@ -36,13 +30,6 @@ export const listUsers = (params = {}) => apiClient.get('/auth/users', { params 
  * @returns {Promise} Axios promise with created user
  */
 export const createUser = (userData) => apiClient.post('/auth/users', userData);
-
-/**
- * Get user by ID (admin only).
- * @param {number} id - User ID
- * @returns {Promise} Axios promise with user data
- */
-export const getUser = (id) => apiClient.get(`/auth/users/${id}`);
 
 /**
  * Update user by ID (admin only).
@@ -110,14 +97,6 @@ export function acceptInvite(token, username, password, fullName) {
  */
 export function verifyEmail(token) {
   return apiClient.post(`/auth/verify-email/${token}`);
-}
-
-/**
- * Resend email verification (authenticated).
- * @returns {Promise<import('axios').AxiosResponse>}
- */
-export function resendVerification() {
-  return apiClient.post('/auth/verify-email/resend');
 }
 
 /**

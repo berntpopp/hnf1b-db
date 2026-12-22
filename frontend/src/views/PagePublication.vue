@@ -69,11 +69,14 @@
                       <v-icon start size="x-small">mdi-calendar</v-icon>
                       {{ publication.year }}
                     </v-chip>
-                    <v-chip color="green-lighten-3" size="small" variant="flat">
+                    <v-chip
+                      v-if="individualsLabel"
+                      color="green-lighten-3"
+                      size="small"
+                      variant="flat"
+                    >
                       <v-icon start size="x-small">mdi-account-multiple</v-icon>
-                      {{ pagination.totalRecords }} Individual{{
-                        pagination.totalRecords === 1 ? '' : 's'
-                      }}
+                      {{ individualsLabel }}
                     </v-chip>
                   </template>
                 </div>
@@ -133,7 +136,7 @@
               </v-tab>
               <v-tab value="individuals">
                 <v-icon start size="small">mdi-account-multiple</v-icon>
-                Individuals ({{ pagination.totalRecords }})
+                Individuals{{ individualsLabel ? ` (${pagination.totalRecords})` : '' }}
               </v-tab>
             </v-tabs>
 
@@ -208,15 +211,20 @@
                       </v-row>
 
                       <!-- Data Summary Card -->
-                      <v-card variant="flat" class="mt-6 bg-green-lighten-5">
+                      <LoadErrorAlert
+                        v-if="phenopacketsError"
+                        class="mt-6"
+                        :error="phenopacketsError"
+                        label="individuals"
+                        :loading="phenopacketsLoading"
+                        @retry="fetchPhenopackets"
+                      />
+                      <v-card v-else variant="flat" class="mt-6 bg-green-lighten-5">
                         <v-card-text>
                           <div class="d-flex align-center ga-2">
                             <v-icon color="green-darken-3">mdi-account-multiple</v-icon>
                             <span class="text-body-1 font-weight-medium">
-                              {{ pagination.totalRecords }} Individual{{
-                                pagination.totalRecords === 1 ? '' : 's'
-                              }}
-                              in Registry
+                              {{ individualsLabel }} in Registry
                             </span>
                           </div>
                           <div class="text-body-2 text-medium-emphasis mt-2">
@@ -247,16 +255,23 @@
               <v-tabs-window-item value="individuals">
                 <v-card-text class="pa-4">
                   <!-- Individuals Table with Server-Side Pagination -->
+                  <LoadErrorAlert
+                    v-if="phenopacketsError"
+                    class="mb-4"
+                    :error="phenopacketsError"
+                    label="individuals"
+                    :stale="phenopackets.length > 0"
+                    :loading="phenopacketsLoading"
+                    @retry="fetchPhenopackets"
+                  />
                   <AppDataTable
-                    v-model:options="tableOptions"
                     :headers="headers"
                     :items="phenopackets"
                     :loading="phenopacketsLoading"
                     :items-length="pagination.totalRecords"
-                    :custom-sort="customSort"
+                    :items-per-page="pagination.pageSize"
                     hide-default-footer
                     row-class="clickable-row"
-                    @update:options="onOptionsUpdate"
                     @click:row="handleRowClick"
                   >
                     <!-- Pagination controls above table -->
@@ -296,7 +311,7 @@
                     <template #item.subject_sex="{ item }">
                       <v-chip
                         v-if="item.subject?.sex"
-                        :color="getSexColor(item.subject.sex)"
+                        :color="getSexChipColor(item.subject.sex)"
                         size="x-small"
                         variant="flat"
                       >
@@ -341,7 +356,10 @@
                     </template>
 
                     <template #no-data>
-                      <v-alert type="info" variant="tonal" density="compact">
+                      <span v-if="phenopacketsError" class="text-body-2 text-medium-emphasis">
+                        Individuals could not be loaded.
+                      </span>
+                      <v-alert v-else type="info" variant="tonal" density="compact">
                         No individuals found for this publication.
                       </v-alert>
                     </template>
@@ -368,9 +386,11 @@
 import { ref, computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { getPublicationMetadata, getPhenopacketsByPublication } from '@/api';
-import { buildSortParameter } from '@/utils/pagination';
+import { createLatestRequest } from '@/utils/latestRequest';
+import { formatSex, getSexChipColor, getSexIcon } from '@/utils/sex';
 import AppDataTable from '@/components/common/AppDataTable.vue';
 import AppPagination from '@/components/common/AppPagination.vue';
+import LoadErrorAlert from '@/components/common/LoadErrorAlert.vue';
 import PublicationSpecialty from '@/components/curation/PublicationSpecialty.vue';
 import {
   usePublicationSeo,
@@ -383,6 +403,7 @@ export default {
   components: {
     AppDataTable,
     AppPagination,
+    LoadErrorAlert,
     PublicationSpecialty,
   },
   setup() {
@@ -411,7 +432,7 @@ export default {
       publicationForSeo.value = pub;
     };
 
-    return { updateSeoPublication };
+    return { updateSeoPublication, latestPhenopackets: createLatestRequest() };
   },
   data() {
     return {
@@ -421,6 +442,7 @@ export default {
       loading: false,
       phenopacketsLoading: false,
       error: null,
+      phenopacketsError: null,
       activeTab: 'overview',
 
       // Pagination state
@@ -431,39 +453,36 @@ export default {
         totalRecords: 0,
       },
 
-      // Table configuration
+      // The endpoint has a fixed order (by phenopacket ID), so no column is sortable.
       headers: [
-        { title: 'Phenopacket ID', value: 'id', sortable: true, width: '200px' },
-        { title: 'Subject ID', value: 'subject_id', sortable: true, width: '150px' },
-        { title: 'Sex', value: 'subject_sex', sortable: true, width: '100px' },
+        { title: 'Phenopacket ID', value: 'id', sortable: false, width: '200px' },
+        { title: 'Subject ID', value: 'subject_id', sortable: false, width: '150px' },
+        { title: 'Sex', value: 'subject_sex', sortable: false, width: '100px' },
         {
           title: 'Phenotypes',
           value: 'features_count',
-          sortable: true,
+          sortable: false,
           width: '100px',
           align: 'center',
         },
         {
           title: 'Variants',
           value: 'variants_count',
-          sortable: true,
+          sortable: false,
           width: '100px',
           align: 'center',
         },
       ],
-
-      // Table options (for Vuetify data table)
-      tableOptions: {
-        page: 1,
-        itemsPerPage: 20,
-        sortBy: [{ key: 'id', order: 'asc' }],
-      },
       itemsPerPageOptions: [10, 20, 50],
-      loadingInitialized: false,
-      previousSortBy: [{ key: 'id', order: 'asc' }],
     };
   },
   computed: {
+    /** "3 Individuals", or null while the number is unknown. */
+    individualsLabel() {
+      const { totalRecords } = this.pagination;
+      if (this.phenopacketsError && this.phenopackets.length === 0) return null;
+      return `${totalRecords} Individual${totalRecords === 1 ? '' : 's'}`;
+    },
     breadcrumbs() {
       return [
         { title: 'Home', to: '/', disabled: false },
@@ -475,6 +494,9 @@ export default {
   mounted() {
     this.publicationId = this.$route.params.publication_id;
     this.fetchPublication();
+  },
+  beforeUnmount() {
+    this.latestPhenopackets.invalidate();
   },
   methods: {
     async fetchPublication() {
@@ -527,94 +549,45 @@ export default {
     },
 
     async fetchPhenopackets() {
+      const isCurrent = this.latestPhenopackets.begin();
+      const { currentPage, pageSize } = this.pagination;
       this.phenopacketsLoading = true;
 
       try {
-        const { sortBy } = this.tableOptions;
-
-        // Map frontend column keys to backend sort field names
-        const sortFieldMap = {
-          id: 'id',
-          subject_id: 'subject_id',
-          subject_sex: 'subject_sex',
-          features_count: 'id', // No direct mapping, sort by ID
-          variants_count: 'id', // No direct mapping, sort by ID
-        };
-
-        const sortParam = buildSortParameter(sortBy, sortFieldMap) || 'id';
-
-        const requestParams = {
-          'page[number]': this.pagination.currentPage,
-          'page[size]': this.pagination.pageSize,
-          sort: sortParam,
-        };
-
-        const response = await getPhenopacketsByPublication(this.publicationId, requestParams);
-
-        // Extract phenopacket objects from the wrapper
-        const jsonApiData = response.data || {};
-        const items = jsonApiData.data || [];
-        const meta = jsonApiData.meta?.page || {};
-
-        // The API returns {phenopacket_id, phenopacket} objects, extract the phenopacket
-        this.phenopackets = items.map((item) => item.phenopacket || item);
-
-        this.pagination.currentPage = meta.currentPage || this.pagination.currentPage;
-        this.pagination.totalPages = meta.totalPages || 0;
-        this.pagination.totalRecords = meta.totalRecords || items.length;
-
-        window.logService.debug('Phenopackets fetched', {
-          count: this.phenopackets.length,
-          total: this.pagination.totalRecords,
-          page: this.pagination.currentPage,
+        const { data } = await getPhenopacketsByPublication(this.publicationId, {
+          skip: (currentPage - 1) * pageSize,
+          limit: pageSize,
         });
+        if (!isCurrent()) return;
+        this.showPhenopackets(data);
       } catch (error) {
+        if (!isCurrent()) return;
+        if (error.response?.status === 404) {
+          // The endpoint's answer for a publication that no public record cites.
+          this.showPhenopackets({ data: [], total: 0 });
+          return;
+        }
         window.logService.error('Failed to fetch phenopackets', {
           error: error.message,
           publicationId: this.publicationId,
         });
-        this.phenopackets = [];
+        this.phenopacketsError = error;
       } finally {
-        this.phenopacketsLoading = false;
+        if (isCurrent()) this.phenopacketsLoading = false;
       }
     },
 
-    onOptionsUpdate(newOptions) {
-      // Preserve initial sort if Vuetify sends empty sortBy on first mount
-      if (!this.loadingInitialized && (!newOptions.sortBy || newOptions.sortBy.length === 0)) {
-        newOptions.sortBy = [{ key: 'id', order: 'asc' }];
-        this.tableOptions.sortBy = [{ key: 'id', order: 'asc' }];
-      }
-
-      // Compare with previousSortBy since v-model updates this.tableOptions before handler
-      const sortChanged = JSON.stringify(this.previousSortBy) !== JSON.stringify(newOptions.sortBy);
-
-      // Store current sortBy for next comparison
-      this.previousSortBy = newOptions.sortBy ? [...newOptions.sortBy] : [];
-      this.tableOptions = { ...newOptions };
-
-      if (!this.loadingInitialized) {
-        this.loadingInitialized = true;
-        // Initial fetch already done in mounted
-      } else if (sortChanged) {
-        this.resetPaginationAndFetch();
-      }
-    },
-
-    customSort(items) {
-      // Server-side sorting - return items as-is
-      return items;
-    },
-
-    resetPaginationAndFetch() {
-      this.pagination.currentPage = 1;
-      this.pagination.totalPages = 0;
-      this.fetchPhenopackets();
+    showPhenopackets({ data = [], total = 0 }) {
+      this.phenopackets = data.map((item) => item.phenopacket || item);
+      this.pagination.totalRecords = total;
+      this.pagination.totalPages = Math.ceil(total / this.pagination.pageSize);
+      this.phenopacketsError = null;
     },
 
     onPageSizeChange(newSize) {
       this.pagination.pageSize = newSize;
-      this.resetPaginationAndFetch();
+      this.pagination.currentPage = 1;
+      this.fetchPhenopackets();
     },
 
     goToPage(page) {
@@ -648,35 +621,9 @@ export default {
       return title.substring(0, maxLength) + '...';
     },
 
-    getSexColor(sex) {
-      const colors = {
-        MALE: 'blue-lighten-3',
-        FEMALE: 'pink-lighten-3',
-        OTHER_SEX: 'grey-lighten-2',
-        UNKNOWN_SEX: 'grey-lighten-2',
-      };
-      return colors[sex] || 'grey-lighten-2';
-    },
-
-    getSexIcon(sex) {
-      const icons = {
-        MALE: 'mdi-gender-male',
-        FEMALE: 'mdi-gender-female',
-        OTHER_SEX: 'mdi-gender-non-binary',
-        UNKNOWN_SEX: 'mdi-help-circle-outline',
-      };
-      return icons[sex] || 'mdi-help-circle-outline';
-    },
-
-    formatSex(sex) {
-      const labels = {
-        MALE: 'Male',
-        FEMALE: 'Female',
-        OTHER_SEX: 'Other',
-        UNKNOWN_SEX: 'Unknown',
-      };
-      return labels[sex] || sex;
-    },
+    formatSex,
+    getSexChipColor,
+    getSexIcon,
 
     getVariantCount(item) {
       // Count variants from interpretations

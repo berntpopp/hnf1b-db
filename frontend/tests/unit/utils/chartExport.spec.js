@@ -11,6 +11,12 @@ describe('buildExportFilename', () => {
     vi.useRealTimers();
   });
 
+  it('drops characters that file systems reject', () => {
+    expect(buildExportFilename('Donut chart: Age (years) / CKD 3+', 'png')).toMatch(
+      /^hnf1b-db_donut-chart-age-years-ckd-3\+_/
+    );
+  });
+
   it('kebab-cases multi-word names with mixed case and underscores', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-05-11T00:00:00Z'));

@@ -16,7 +16,6 @@ export * from './domain/admin';
 export * from './domain/publications';
 export * from './domain/auth';
 export * from './domain/hpo';
-export * from './domain/clinical';
 export * from './domain/variants';
 export * from './domain/reference';
 export * from './domain/variant_annotation';
@@ -33,7 +32,6 @@ import * as admin from './domain/admin';
 import * as publications from './domain/publications';
 import * as auth from './domain/auth';
 import * as hpo from './domain/hpo';
-import * as clinical from './domain/clinical';
 import * as variants from './domain/variants';
 import * as reference from './domain/reference';
 import * as variantAnnotation from './domain/variant_annotation';
@@ -49,7 +47,6 @@ export default {
   ...publications,
   ...auth,
   ...hpo,
-  ...clinical,
   ...variants,
   ...reference,
   ...variantAnnotation,

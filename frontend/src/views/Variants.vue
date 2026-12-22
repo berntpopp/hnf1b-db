@@ -1,18 +1,28 @@
 <!-- src/views/Variants.vue -->
 <template>
   <v-container fluid>
+    <LoadErrorAlert
+      v-if="error"
+      class="mb-4"
+      :error="error"
+      label="variants"
+      :stale="variants.length > 0"
+      :loading="loading"
+      @retry="table.load"
+    />
     <!-- Unified Table with Column-Based Filtering -->
     <AppDataTable
-      v-model:options="options"
       class="table-fixed"
       :headers="displayHeaders"
       :items="variants"
       :loading="loading"
       :items-length="pagination.totalRecords"
-      :custom-sort="customSort"
+      :items-per-page="pagination.pageSize"
+      :sort-by="sortBy"
+      must-sort
       hide-default-footer
       title="Variants Registry"
-      @update:options="onOptionsUpdate"
+      @update:sort-by="table.setSortBy"
       @click:row="handleRowClick"
     >
       <!-- Simplified Search Toolbar -->
@@ -21,10 +31,11 @@
           v-model:search-query="searchQuery"
           search-placeholder="Search HGVS, gene symbol, or variant ID..."
           :result-count="pagination.totalRecords"
+          :show-result-count="!error"
           result-label="variants"
           :loading="loading"
-          @search="onSearch"
-          @clear-search="onClearSearch"
+          @search="table.commitSearch"
+          @clear-search="table.commitSearch('')"
         >
           <template #actions>
             <!-- Clear filters button -->
@@ -33,7 +44,7 @@
               variant="text"
               size="small"
               color="warning"
-              @click="clearAllFilters"
+              @click="urlState.clearAllFilters"
             >
               <v-icon start size="small">mdi-filter-off</v-icon>
               Clear Filters ({{ activeFilterCount }})
@@ -55,9 +66,9 @@
           :page-size="pagination.pageSize"
           :total-pages="pagination.totalPages"
           :total-records="pagination.totalRecords"
-          :items-per-page-options="itemsPerPageOptions"
-          @go-to-page="goToPage"
-          @update:page-size="onPageSizeChange"
+          :items-per-page-options="ITEMS_PER_PAGE_OPTIONS"
+          @go-to-page="table.goToPage"
+          @update:page-size="table.setPageSize"
         />
       </template>
 
@@ -69,9 +80,9 @@
           :page-size="pagination.pageSize"
           :total-pages="pagination.totalPages"
           :total-records="pagination.totalRecords"
-          :items-per-page-options="itemsPerPageOptions"
-          @go-to-page="goToPage"
-          @update:page-size="onPageSizeChange"
+          :items-per-page-options="ITEMS_PER_PAGE_OPTIONS"
+          @go-to-page="table.goToPage"
+          @update:page-size="table.setPageSize"
         />
       </template>
 
@@ -80,12 +91,12 @@
         <ColumnHeaderFilter
           v-model="typeFilter"
           :title="column.title"
-          :options="variantTypes"
+          :options="VARIANT_TYPES"
           select-label="Select type"
           filter-icon="mdi-dna"
           :sort-icon="isSorted(column) ? getSortIcon(column) : null"
           @sort="toggleSort(column)"
-          @clear="clearFilter('type')"
+          @clear="typeFilter = null"
         />
       </template>
 
@@ -94,12 +105,12 @@
         <ColumnHeaderFilter
           v-model="classificationFilter"
           :title="column.title"
-          :options="classifications"
+          :options="CLASSIFICATIONS"
           select-label="Select classification"
           filter-icon="mdi-alert-circle"
           :sort-icon="isSorted(column) ? getSortIcon(column) : null"
           @sort="toggleSort(column)"
-          @clear="clearFilter('classification')"
+          @clear="classificationFilter = null"
         />
       </template>
 
@@ -181,14 +192,19 @@
       </template>
 
       <template #no-data>
+        <span v-if="error" class="text-body-2 text-medium-emphasis">
+          Variants could not be loaded.
+        </span>
         <v-empty-state
-          v-if="hasActiveFilters"
+          v-else-if="hasActiveFilters"
           icon="mdi-filter-off"
           title="No variants found"
           text="Try adjusting your search or filters."
         >
           <template #actions>
-            <v-btn color="primary" size="small" @click="clearAllFilters">Clear Filters</v-btn>
+            <v-btn color="primary" size="small" @click="urlState.clearAllFilters">
+              Clear Filters
+            </v-btn>
           </template>
         </v-empty-state>
         <span v-else class="text-body-2 text-medium-emphasis">No variants found.</span>
@@ -197,467 +213,144 @@
   </v-container>
 </template>
 
-<script>
+<script setup>
+import { computed } from 'vue';
+import { useRouter } from 'vue-router';
+import { useDisplay } from 'vuetify';
 import { getVariants } from '@/api';
 import { extractCNotation, extractPNotation } from '@/utils/hgvs';
 import { getPathogenicityColor, getVariantTypeColor } from '@/utils/colors';
 import { getVariantType } from '@/utils/variants';
+import { useServerTable } from '@/composables/useServerTable';
 import { useTableUrlState } from '@/composables/useTableUrlState';
 import AppDataTable from '@/components/common/AppDataTable.vue';
 import AppTableToolbar from '@/components/common/AppTableToolbar.vue';
 import AppPagination from '@/components/common/AppPagination.vue';
 import ColumnHeaderFilter from '@/components/common/ColumnHeaderFilter.vue';
+import LoadErrorAlert from '@/components/common/LoadErrorAlert.vue';
 import SavedFiltersMenu from '@/components/common/SavedFiltersMenu.vue';
 
-export default {
-  name: 'Variants',
-  components: {
-    AppDataTable,
-    AppTableToolbar,
-    AppPagination,
-    ColumnHeaderFilter,
-    SavedFiltersMenu,
+defineOptions({ name: 'Variants' });
+
+const DEFAULT_SORT = '-simple_id';
+const ITEMS_PER_PAGE_OPTIONS = [10, 20, 50, 100];
+const VARIANT_TYPES = ['SNV', 'CNV', 'deletion', 'duplication', 'insertion', 'indel'];
+const CLASSIFICATIONS = [
+  'PATHOGENIC',
+  'LIKELY_PATHOGENIC',
+  'UNCERTAIN_SIGNIFICANCE',
+  'LIKELY_BENIGN',
+  'BENIGN',
+];
+
+// Widths sum to the narrowest desktop table, 975px, in the proportions auto
+// layout chose; the table uses fixed layout so columns don't jump when rows load.
+// All sortable columns are sorted by the server; the keys are the API's sort fields.
+const HEADERS = [
+  { title: 'Variant ID', value: 'simple_id', sortable: true, width: '100px' },
+  { title: 'Transcript (c.)', value: 'transcript', sortable: true, width: '150px' },
+  { title: 'Protein (p.)', value: 'protein', sortable: true, width: '135px' },
+  { title: 'Type', value: 'variant_type', sortable: true, width: '95px' },
+  { title: 'HG38', value: 'hg38', sortable: true, width: '190px' },
+  { title: 'Classification', value: 'classificationVerdict', sortable: true, width: '175px' },
+  {
+    title: 'Individuals',
+    value: 'individualCount',
+    sortable: true,
+    width: '125px',
+    align: 'center',
   },
-  setup() {
-    // URL state synchronization for shareable/bookmarkable URLs
-    // Return entire urlState to preserve ref reactivity in Options API
-    const urlState = useTableUrlState({
-      defaultPageSize: 10,
-      defaultSort: '-simple_id',
-      filters: {
-        type: null,
-        classification: null,
-        consequence: null,
-        domain: null,
-      },
-    });
+];
+// Importance-ordered subset: drops the long, often empty Transcript and HG38
+// columns so the mobile cards stay tight.
+const MOBILE_COLUMNS = [
+  'simple_id',
+  'protein',
+  'variant_type',
+  'classificationVerdict',
+  'individualCount',
+];
 
-    return { urlState };
-  },
-  data() {
-    return {
-      // Table data
-      variants: [],
-      loading: false,
+const router = useRouter();
+const { smAndDown } = useDisplay();
 
-      // Offset pagination state
-      pagination: {
-        currentPage: 1,
-        pageSize: 10,
-        totalPages: 0,
-        totalRecords: 0,
-      },
+const urlState = useTableUrlState({
+  defaultPageSize: 10,
+  defaultSort: DEFAULT_SORT,
+  filters: { type: null, classification: null, consequence: null, domain: null },
+});
 
-      // Initialization flag
-      loadingInitialized: false,
+const table = useServerTable({
+  urlState,
+  fetchPage,
+  headers: HEADERS,
+  defaultSort: DEFAULT_SORT,
+  label: 'variants',
+});
+const { rows: variants, loading, error, pagination, searchQuery, sortBy } = table;
 
-      // Track previous sortBy for change detection (v-model updates this.options before handler)
-      previousSortBy: [{ key: 'simple_id', order: 'desc' }],
+const typeFilter = table.filterModel('type');
+const classificationFilter = table.filterModel('classification');
+const consequenceFilter = table.filterModel('consequence');
+const domainFilter = table.filterModel('domain');
 
-      // Filter options
-      variantTypes: ['SNV', 'CNV', 'deletion', 'duplication', 'insertion', 'indel'],
-      classifications: [
-        'PATHOGENIC',
-        'LIKELY_PATHOGENIC',
-        'UNCERTAIN_SIGNIFICANCE',
-        'LIKELY_BENIGN',
-        'BENIGN',
-      ],
+const hasActiveFilters = computed(() => urlState.activeFilterCount.value > 0);
+const activeFilterCount = urlState.activeFilterCount;
 
-      // Table configuration (widths sum to the narrowest desktop table, 975px, in
-      // the proportions auto layout chose; the table uses fixed layout so columns
-      // don't jump when rows load)
-      // All sortable columns are server-side sorted via JSON:API sort parameter
-      headers: [
-        { title: 'Variant ID', value: 'simple_id', sortable: true, width: '100px' },
-        { title: 'Transcript (c.)', value: 'transcript', sortable: true, width: '150px' },
-        { title: 'Protein (p.)', value: 'protein', sortable: true, width: '135px' },
-        { title: 'Type', value: 'variant_type', sortable: true, width: '95px' },
-        { title: 'HG38', value: 'hg38', sortable: true, width: '190px' },
-        { title: 'Classification', value: 'classificationVerdict', sortable: true, width: '175px' },
-        {
-          title: 'Individuals',
-          value: 'individualCount',
-          sortable: true,
-          width: '125px',
-          align: 'center',
-        },
-      ],
+const currentFilterState = computed(() => {
+  const state = {};
+  if (urlState.search.value) state.q = urlState.search.value;
+  if (typeFilter.value) state.variant_type = typeFilter.value;
+  if (classificationFilter.value) state.classification = classificationFilter.value;
+  if (consequenceFilter.value) state.consequence = consequenceFilter.value;
+  if (domainFilter.value) state.domain = domainFilter.value;
+  return state;
+});
 
-      // Default sort configuration (preserved separately from v-model binding)
-      // Vuetify's v-model:options overwrites sortBy on mount, so we keep a copy
-      defaultSortBy: [{ key: 'simple_id', order: 'desc' }],
+const displayHeaders = computed(() =>
+  smAndDown.value
+    ? MOBILE_COLUMNS.map((value) => HEADERS.find((header) => header.value === value))
+    : HEADERS
+);
 
-      // Table options (for Vuetify data table)
-      options: {
-        page: 1,
-        itemsPerPage: 10,
-        sortBy: [{ key: 'simple_id', order: 'desc' }],
-      },
-      itemsPerPageOptions: [10, 20, 50, 100],
-    };
-  },
-  computed: {
-    // Mobile-curated header subset/order.
-    // On mobile (smAndDown) return an importance-ordered subset that drops the
-    // long/often-empty Transcript (c.) and HG38 columns so cards stay tight.
-    // On desktop return the full headers unchanged.
-    displayHeaders() {
-      if (!this.$vuetify.display.smAndDown) {
-        return this.headers;
-      }
-      const mobileOrder = [
-        'simple_id',
-        'protein',
-        'variant_type',
-        'classificationVerdict',
-        'individualCount',
-      ];
-      return mobileOrder
-        .map((value) => this.headers.find((header) => header.value === value))
-        .filter(Boolean);
-    },
-    // Bridge URL state to component for v-model bindings
-    searchQuery: {
-      get() {
-        return this.urlState?.search?.value ?? '';
-      },
-      set(value) {
-        if (this.urlState?.search) {
-          this.urlState.search.value = value;
-        }
-      },
-    },
-    // Direct computed for type filter - v-model compatible
-    typeFilter: {
-      get() {
-        return this.urlState?.filters?.type?.value ?? null;
-      },
-      set(value) {
-        if (this.urlState?.filters?.type) {
-          this.urlState.filters.type.value = value;
-        }
-      },
-    },
-    // Direct computed for classification filter - v-model compatible
-    classificationFilter: {
-      get() {
-        return this.urlState?.filters?.classification?.value ?? null;
-      },
-      set(value) {
-        if (this.urlState?.filters?.classification) {
-          this.urlState.filters.classification.value = value;
-        }
-      },
-    },
-    consequenceFilter: {
-      get() {
-        return this.urlState?.filters?.consequence?.value ?? null;
-      },
-      set(value) {
-        if (this.urlState?.filters?.consequence) {
-          this.urlState.filters.consequence.value = value;
-        }
-      },
-    },
-    domainFilter: {
-      get() {
-        return this.urlState?.filters?.domain?.value ?? null;
-      },
-      set(value) {
-        if (this.urlState?.filters?.domain) {
-          this.urlState.filters.domain.value = value;
-        }
-      },
-    },
-    // Filter state object for presets and URL sync
-    currentFilterState() {
-      const state = {};
-      if (this.searchQuery) state.q = this.searchQuery;
-      if (this.typeFilter) state.variant_type = this.typeFilter;
-      if (this.classificationFilter) state.classification = this.classificationFilter;
-      if (this.consequenceFilter) state.consequence = this.consequenceFilter;
-      if (this.domainFilter) state.domain = this.domainFilter;
-      return state;
-    },
-    // Keep filterValues for compatibility (read-only)
-    filterValues() {
-      return {
-        type: this.typeFilter,
-        variant_type: this.typeFilter,
-        classification: this.classificationFilter,
-        consequence: this.consequenceFilter,
-        domain: this.domainFilter,
-      };
-    },
-    hasActiveFilters() {
-      return (this.urlState?.activeFilterCount?.value ?? 0) > 0;
-    },
-    activeFilterCount() {
-      return this.urlState?.activeFilterCount?.value ?? 0;
-    },
-  },
-  watch: {
-    // Watch URL filter changes
-    'urlState.filters.type.value': {
-      handler() {
-        if (this.loadingInitialized) {
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-    'urlState.filters.classification.value': {
-      handler() {
-        if (this.loadingInitialized) {
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-    'urlState.filters.consequence.value': {
-      handler() {
-        if (this.loadingInitialized) {
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-    'urlState.filters.domain.value': {
-      handler() {
-        if (this.loadingInitialized) {
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-    // Watch URL search changes
-    'urlState.search.value': {
-      handler() {
-        if (this.loadingInitialized) {
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-    // Watch URL page changes
-    'urlState.page.value': {
-      handler(newPage) {
-        if (this.loadingInitialized && newPage !== this.pagination.currentPage) {
-          this.pagination.currentPage = newPage;
-          this.fetchVariants();
-        }
-      },
-    },
-    // Watch URL pageSize changes
-    'urlState.pageSize.value': {
-      handler(newPageSize) {
-        if (this.loadingInitialized && newPageSize !== this.pagination.pageSize) {
-          this.pagination.pageSize = newPageSize;
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-    // Watch URL sort changes
-    'urlState.sort.value': {
-      handler(newSort) {
-        if (this.loadingInitialized) {
-          // Update Vuetify options from URL sort
-          this.options.sortBy = this.parseSortToVuetify(newSort);
-          this.urlState.resetPage();
-          this.fetchVariants();
-        }
-      },
-    },
-  },
-  methods: {
-    async fetchVariants() {
-      this.loading = true;
+async function fetchPage({ page, pageSize, sort, search, filters }) {
+  const response = await getVariants({
+    page,
+    pageSize,
+    sort,
+    ...(search && { query: search }),
+    ...(filters.type && { variant_type: filters.type }),
+    ...(filters.classification && { classification: filters.classification }),
+    ...(filters.consequence && { consequence: filters.consequence }),
+    ...(filters.domain && { domain: filters.domain }),
+  });
+  return { rows: response.data, meta: response.meta };
+}
 
-      // Read state from URL state refs and computed filter getters
-      const currentPage = this.urlState?.page?.value ?? 1;
-      const pageSize = this.urlState?.pageSize?.value ?? 10;
-      const sortValue = this.urlState?.sort?.value ?? '-simple_id';
-      const searchValue = this.urlState?.search?.value ?? '';
-      const typeFilter = this.typeFilter;
-      const classificationFilter = this.classificationFilter;
-      const consequenceFilter = this.consequenceFilter;
-      const domainFilter = this.domainFilter;
+function onApplyPreset(preset) {
+  if (!preset || typeof preset !== 'object') return;
+  table.commitSearch(preset.q || preset.query || preset.search || '');
+  typeFilter.value = preset.variant_type || preset.type || null;
+  classificationFilter.value = preset.classification || null;
+  consequenceFilter.value = preset.consequence || null;
+  domainFilter.value = preset.domain || null;
+}
 
-      window.logService.debug('Fetching variants', {
-        page: currentPage,
-        pageSize,
-        sort: sortValue,
-        filters: {
-          search: searchValue,
-          type: typeFilter,
-          classification: classificationFilter,
-          consequence: consequenceFilter,
-          domain: domainFilter,
-        },
-      });
+// On mobile, suppress empty/placeholder values to a muted em dash so cards
+// don't render a noisy "PROTEIN: –" row. Desktop keeps the original value.
+function proteinDisplay(item) {
+  const value = extractPNotation(item.protein);
+  const isEmpty = ['', '-', '–', '—'].includes(String(value ?? '').trim());
+  if (smAndDown.value && isEmpty) {
+    return { text: '—', class: 'text-body-2 text-medium-emphasis' };
+  }
+  return { text: value, class: 'text-body-2' };
+}
 
-      try {
-        const requestParams = {
-          page: currentPage,
-          pageSize: pageSize,
-          ...(sortValue && { sort: sortValue }),
-          ...(searchValue && { query: searchValue }),
-          ...(typeFilter && { variant_type: typeFilter }),
-          ...(classificationFilter && { classification: classificationFilter }),
-          ...(consequenceFilter && { consequence: consequenceFilter }),
-          ...(domainFilter && { domain: domainFilter }),
-        };
-
-        const response = await getVariants(requestParams);
-
-        this.variants = response.data;
-        this.pagination.currentPage = response.meta.currentPage;
-        this.pagination.pageSize = pageSize;
-        this.pagination.totalPages = response.meta.totalPages;
-        this.pagination.totalRecords = response.meta.totalRecords;
-
-        window.logService.info('Variants fetched', { count: response.data?.length });
-      } catch (error) {
-        window.logService.error('Failed to fetch variants', { error: error.message });
-        this.variants = [];
-      } finally {
-        this.loading = false;
-      }
-    },
-
-    // URL state helper: Parse sort string to Vuetify sortBy format
-    parseSortToVuetify(sortString) {
-      if (!sortString) return [{ key: 'simple_id', order: 'desc' }];
-      const descending = sortString.startsWith('-');
-      const field = descending ? sortString.slice(1) : sortString;
-      return [{ key: field, order: descending ? 'desc' : 'asc' }];
-    },
-
-    // URL state helper: Convert Vuetify sortBy to sort string
-    vuetifyToSortString(sortBy) {
-      if (!sortBy || sortBy.length === 0) return '-simple_id';
-      const { key, order } = sortBy[0];
-      return order === 'desc' ? `-${key}` : key;
-    },
-
-    // Event handlers
-    onSearch() {
-      // Search is already bound to urlState.search via computed setter
-      // Just need to reset page when searching
-      this.urlState.resetPage();
-    },
-
-    onClearSearch() {
-      this.searchQuery = '';
-      this.urlState.resetPage();
-    },
-
-    onPageSizeChange(newSize) {
-      if (this.urlState?.pageSize) {
-        this.urlState.pageSize.value = newSize;
-      }
-      this.urlState.resetPage();
-    },
-
-    clearFilter(key) {
-      if (this.urlState?.filters?.[key]) {
-        this.urlState.filters[key].value = null;
-      }
-      this.urlState.resetPage();
-    },
-
-    clearAllFilters() {
-      this.urlState.clearAllFilters();
-    },
-
-    onApplyPreset(presetFilters) {
-      if (!presetFilters || typeof presetFilters !== 'object') return;
-      this.searchQuery = presetFilters.q || presetFilters.query || presetFilters.search || '';
-      this.typeFilter = presetFilters.variant_type || presetFilters.type || null;
-      this.classificationFilter = presetFilters.classification || null;
-      this.consequenceFilter = presetFilters.consequence || null;
-      this.domainFilter = presetFilters.domain || null;
-      this.urlState?.resetPage?.();
-      this.fetchVariants();
-    },
-
-    // Utility functions
-    getVariantType,
-    extractCNotation,
-    extractPNotation,
-    getPathogenicityColor,
-    getVariantTypeColor,
-
-    // Resolve the protein (p.) cell display. On mobile, suppress empty/placeholder
-    // values to a muted em dash so cards don't render a noisy "PROTEIN: –" row.
-    // Desktop keeps the original value unchanged.
-    proteinDisplay(item) {
-      const value = this.extractPNotation(item.protein);
-      const trimmed = value == null ? '' : String(value).trim();
-      const isEmpty = trimmed === '' || trimmed === '-' || trimmed === '–' || trimmed === '—';
-      if (this.$vuetify.display.smAndDown && isEmpty) {
-        return { text: '—', class: 'text-body-2 text-medium-emphasis' };
-      }
-      return { text: value, class: 'text-body-2' };
-    },
-
-    onOptionsUpdate(newOptions) {
-      // Preserve initial sort if Vuetify sends empty sortBy on first mount
-      if (!this.loadingInitialized && (!newOptions.sortBy || newOptions.sortBy.length === 0)) {
-        // Get sort from URL or use default
-        const urlSortValue = this.urlState?.sort?.value ?? '-simple_id';
-        newOptions.sortBy = this.parseSortToVuetify(urlSortValue);
-        this.options.sortBy = [...newOptions.sortBy];
-      }
-
-      // Compare with previousSortBy to detect user-initiated sort changes
-      const sortChanged = JSON.stringify(this.previousSortBy) !== JSON.stringify(newOptions.sortBy);
-
-      // Store current sortBy for next comparison
-      this.previousSortBy = newOptions.sortBy ? [...newOptions.sortBy] : [];
-      this.options = { ...newOptions };
-
-      if (!this.loadingInitialized) {
-        // Initial load: sync pagination from URL state
-        this.pagination.currentPage = this.urlState?.page?.value ?? 1;
-        this.pagination.pageSize = this.urlState?.pageSize?.value ?? 10;
-        this.loadingInitialized = true;
-        this.fetchVariants();
-      } else if (sortChanged) {
-        // User changed sort via table header click - sync to URL
-        const newSortString = this.vuetifyToSortString(newOptions.sortBy);
-        if (this.urlState?.sort) {
-          this.urlState.sort.value = newSortString;
-        }
-        this.urlState.resetPage();
-        this.fetchVariants();
-      }
-    },
-
-    customSort(items) {
-      // Server-side sorting, just return items as-is
-      return items;
-    },
-
-    goToPage(page) {
-      if (page < 1 || page > this.pagination.totalPages) return;
-      // Update URL state, which triggers watch and fetch
-      if (this.urlState?.page) {
-        this.urlState.page.value = page;
-      }
-    },
-
-    handleRowClick(event, row) {
-      if (row.item?.variant_id) {
-        window.logService.info('Navigating to variant', { variantId: row.item.variant_id });
-        // URL-encode variant_id to handle special characters like colons
-        this.$router.push(`/variants/${encodeURIComponent(row.item.variant_id)}`);
-      }
-    },
-  },
-};
+function handleRowClick(event, { item }) {
+  // Encoded: variant ids contain colons and slashes.
+  if (item?.variant_id) router.push(`/variants/${encodeURIComponent(item.variant_id)}`);
+}
 </script>
 
 <style scoped>

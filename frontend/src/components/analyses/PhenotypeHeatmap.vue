@@ -116,6 +116,7 @@ import { useTheme } from 'vuetify';
 import * as d3 from 'd3';
 import ChartExportMenu from '@/components/analyses/ChartExportMenu.vue';
 import { useChartAccessibility } from '@/composables/useChartAccessibility';
+import { em, renderLines, strong } from '@/utils/tooltip';
 import { buildPhenotypeMatrix } from '@/utils/phenotypeMatrix';
 import { TIMELINE_COLORS } from '@/utils/ageParser';
 
@@ -347,7 +348,7 @@ export default {
         .style('position', 'absolute')
         .style('background-color', surface)
         .style('color', onSurface)
-        .style('border', `1px solid ${onSurface}33`)
+        .style('border', '1px solid rgba(var(--v-theme-on-surface), 0.2)')
         .style('padding', '8px')
         .style('border-radius', '5px')
         .style('pointer-events', 'none')
@@ -428,7 +429,8 @@ export default {
             .attr('height', cell - inset * 2)
             .attr('rx', 3)
             .attr('fill', statusFill(status, col.color))
-            .attr('stroke', `${onSurface}22`)
+            .attr('stroke', onSurface)
+            .attr('stroke-opacity', 0.13)
             .attr('stroke-width', status === 'not-reported' ? 0.5 : 1)
             .style('cursor', 'default')
             .on('mouseover', function () {
@@ -439,14 +441,14 @@ export default {
                   : status === 'excluded'
                     ? 'Excluded'
                     : 'Not reported';
-              tooltip
-                .html(
-                  `<strong>${row.subjectId}</strong><br>${col.label} <em>(${col.id})</em><br>${col.organLabel} · ${label}` +
-                    (conflict ? '<br><em>also reported excluded</em>' : '')
-                )
-                .transition()
-                .duration(150)
-                .style('opacity', 1);
+              const lines = [
+                [strong(row.subjectId)],
+                [`${col.label} `, em(`(${col.id})`)],
+                [`${col.organLabel} · ${label}`],
+              ];
+              if (conflict) lines.push([em('also reported excluded')]);
+              renderLines(tooltip.node(), lines);
+              tooltip.transition().duration(150).style('opacity', 1);
             })
             .on('mousemove', (event) => {
               const rect = container.getBoundingClientRect();
@@ -456,7 +458,8 @@ export default {
             })
             .on('mouseleave', function () {
               d3.select(this)
-                .attr('stroke', `${onSurface}22`)
+                .attr('stroke', onSurface)
+                .attr('stroke-opacity', 0.13)
                 .attr('stroke-width', status === 'not-reported' ? 0.5 : 1);
               tooltip.transition().duration(150).style('opacity', 0);
             });

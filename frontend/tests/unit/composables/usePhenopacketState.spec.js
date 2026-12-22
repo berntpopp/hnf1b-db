@@ -14,12 +14,14 @@ import { usePhenopacketState } from '@/composables/usePhenopacketState';
 
 // Mock the API domain module so no real HTTP calls are made.
 vi.mock('@/api/domain/phenopackets', () => ({
+  discardDraft: vi.fn(),
   transitionPhenopacket: vi.fn(),
   fetchRevisions: vi.fn(),
   getPhenopacketAuditHistory: vi.fn(),
 }));
 
 import {
+  discardDraft,
   transitionPhenopacket,
   fetchRevisions,
   getPhenopacketAuditHistory,
@@ -325,5 +327,13 @@ describe('usePhenopacketState', () => {
       expect(historyLoading.value).toBe(false);
       expect(historyError.value).toBe('Audit unavailable');
     });
+  });
+
+  it('sends a draft discard to its own endpoint', async () => {
+    discardDraft.mockResolvedValue({ data: { revision: 9 } });
+    const { transitionTo } = usePhenopacketState(PHENOPACKET_ID);
+    await expect(transitionTo('discard_draft', 'obsolete', 8)).resolves.toEqual({ revision: 9 });
+    expect(discardDraft).toHaveBeenCalledWith(PHENOPACKET_ID, 'obsolete', 8);
+    expect(transitionPhenopacket).not.toHaveBeenCalled();
   });
 });

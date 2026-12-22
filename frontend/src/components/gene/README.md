@@ -66,10 +66,10 @@ Variants must have:
 **Features:**
 
 - **Domain architecture**: Shows 4 functional domains with accurate amino acid positions
-  - Dimerization Domain (aa 1-32) - Orange
-  - POU-Specific Domain (aa 101-157) - Blue
-  - POU Homeodomain (aa 183-243) - Cyan
-  - Transactivation Domain (aa 400-557) - Green
+  - Dimerization Domain (aa 1-31) - Orange
+  - POU-Specific Domain (aa 90-173) - Blue
+  - POU Homeodomain (aa 232-305) - Cyan
+  - Transactivation Domain (aa 314-557) - Green
 - **Lollipop plot**: SNVs displayed as circles on stems above the protein backbone
 - **Stacking**: Multiple variants at the same position are stacked vertically
 - **Frequency encoding**: Stem height indicates number of individuals with variant
@@ -190,6 +190,7 @@ Solution:
 <script>
 import HNF1BGeneVisualization from '@/components/gene/HNF1BGeneVisualization.vue';
 import HNF1BProteinVisualization from '@/components/gene/HNF1BProteinVisualization.vue';
+import { getAllVariants } from '@/utils/variantPages';
 
 export default {
   components: {
@@ -207,13 +208,8 @@ export default {
   },
   methods: {
     async loadAllVariants() {
-      // ⚠️ WARNING: Fetches all variants assuming database size < MAX_VARIANTS_FOR_PRIORITY_SORT
-      // See @/config/app.js API_CONFIG.MAX_VARIANTS_FOR_PRIORITY_SORT for details
-      const response = await getVariants({
-        page: 1,
-        page_size: API_CONFIG.MAX_VARIANTS_FOR_PRIORITY_SORT,
-      });
-      this.allVariants = response.data || [];
+      // Reads every page; the API returns at most 500 variants per request.
+      this.allVariants = await getAllVariants();
     },
     navigateToVariant(variant) {
       this.$router.push(`/variants/${variant.variant_id}`);
@@ -257,7 +253,7 @@ export default {
 
 - **Circle** (●): SNV variants (single nucleotide variants)
 - **Diamond** (◆): Splice site variants (affects RNA splicing, no direct protein change)
-  - Detected by regex pattern `/[+-]\d+/` in transcript notation (e.g., `c.544+1G>T`)
+  - Detected from an intronic offset of +1 to +6 or -1 to -3 in transcript notation (e.g., `c.544+1G>T`)
   - Legend chip shown in teal color with rhombus icon
   - Informational alert displayed in Protein View explaining biological rationale
 
@@ -285,7 +281,8 @@ export default {
 
 ## Accessibility
 
-- **Keyboard navigation**: Tab through interactive elements
+- **Keyboard navigation**: Focus a plot (Tab or click), then `+`, `-` and `0` zoom; the arrow keys pan the protein plot
+- **Mouse wheel**: Zooms a focused plot only; otherwise the page scrolls
 - **Screen readers**: ARIA labels on SVG elements
 - **High contrast**: Color choices meet WCAG AA standards
 - **Zoom support**: Browser zoom works correctly
@@ -366,7 +363,7 @@ Ensure parent container has width: 100%:
 
 ### HNF1B Gene
 
-- **HGNC ID**: HGNC:5024
+- **HGNC ID**: HGNC:11630
 - **Chromosome**: 17q12
 - **Coordinates (GRCh38)**: chr17:37,686,430-37,745,059
 - **Transcript**: NM_000458.4 (MANE Select)

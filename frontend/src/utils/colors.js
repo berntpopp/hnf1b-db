@@ -248,17 +248,6 @@ export function getVariantTypeColor(variantType) {
 }
 
 /**
- * Get Vuetify color class for a classification (alias for pathogenicity).
- * Used in contexts where "classification" terminology is preferred.
- *
- * @param {string|null|undefined} classification - Classification string
- * @returns {string} Vuetify color class
- */
-export function getClassificationColor(classification) {
-  return getPathogenicityColor(classification);
-}
-
-/**
  * Normalize a raw molecular-consequence string into a stable taxonomy key.
  *
  * Accepts both the curated display values ("Missense", "Copy Number Loss",

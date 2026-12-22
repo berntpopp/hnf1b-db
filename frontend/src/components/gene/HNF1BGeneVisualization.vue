@@ -148,6 +148,10 @@
           :width="svgWidth"
           :height="dynamicSvgHeight"
           class="gene-visualization"
+          tabindex="0"
+          role="group"
+          :aria-label="`${effectiveViewMode === 'cnv' ? '17q12 region' : 'HNF1B gene'} plot. Press plus or minus to zoom and 0 to reset.`"
+          @keydown="handleKeyboardShortcuts"
           @mouseleave="hideTooltip"
         >
           <!-- Chromosome label -->
@@ -178,6 +182,7 @@
             :y="dynamicSvgHeight - 10"
             text-anchor="middle"
             class="zoom-indicator-label"
+            fill="#FF6F00"
           >
             Zoomed to Exon {{ zoomedExon.number }} ({{ zoomedExon.size }} bp) - Click exon again or
             Reset to zoom out
@@ -241,7 +246,11 @@
                   :width="Math.max(scalePosition(gene.end) - scalePosition(gene.start), 2)"
                   :height="20"
                   :fill="gene.color"
-                  :stroke="gene.clinicalSignificance === 'critical' ? '#D32F2F' : '#424242'"
+                  :stroke="
+                    gene.clinicalSignificance === 'critical'
+                      ? 'rgb(var(--v-theme-error))'
+                      : 'rgb(var(--v-theme-on-surface))'
+                  "
                   :stroke-width="gene.clinicalSignificance === 'critical' ? 3 : 1"
                   :opacity="0.8"
                   class="gene-rect"
@@ -263,7 +272,7 @@
                       (scalePosition(gene.end) - scalePosition(gene.start)) / 2
                     "
                     :y2="getGeneLabelLineEndY(getGeneLabelRow(index, gene))"
-                    stroke="#666"
+                    stroke="rgb(var(--v-theme-on-surface))"
                     stroke-width="1"
                     stroke-dasharray="2,2"
                     opacity="0.7"
@@ -282,8 +291,8 @@
                     :fill="
                       gene.clinicalSignificance === 'critical' ||
                       gene.clinicalSignificance === 'high'
-                        ? '#D32F2F'
-                        : '#424242'
+                        ? 'rgb(var(--v-theme-error))'
+                        : 'rgb(var(--v-theme-on-surface))'
                     "
                     pointer-events="none"
                   >
@@ -299,12 +308,12 @@
               <rect
                 v-if="cnv.start && cnv.end && getCNVDisplayCoords(cnv).width > 0"
                 :x="getCNVDisplayCoords(cnv).x"
-                :y="hnf1bTrackY + exonHeight / 2 + 10 + index * 20"
+                :y="cnvBarY(index)"
                 :width="getCNVDisplayCoords(cnv).width"
-                :height="15"
+                :height="cnvBarHeight"
                 :fill="getCNVColor(cnv)"
                 :opacity="0.7"
-                stroke="#424242"
+                stroke="rgb(var(--v-theme-on-surface))"
                 stroke-width="1"
                 class="cnv-rect"
                 @mouseenter="showVariantTooltip($event, cnv)"
@@ -325,7 +334,7 @@
                   :width="Math.max(scalePosition(indel.end) - scalePosition(indel.start), 3)"
                   :height="25"
                   :fill="getVariantColor(indel)"
-                  :stroke="'#424242'"
+                  stroke="rgb(var(--v-theme-on-surface))"
                   :stroke-width="1"
                   :opacity="0.9"
                   class="indel-rect"
@@ -340,7 +349,7 @@
                   :y1="hnf1bTrackY + exonHeight / 2"
                   :x2="scalePosition(indel.start)"
                   :y2="hnf1bTrackY + exonHeight / 2 + 30"
-                  stroke="#424242"
+                  stroke="rgb(var(--v-theme-on-surface))"
                   stroke-width="1"
                   opacity="0.6"
                 />
@@ -350,7 +359,7 @@
                   :y1="hnf1bTrackY + exonHeight / 2"
                   :x2="scalePosition(indel.end)"
                   :y2="hnf1bTrackY + exonHeight / 2 + 30"
-                  stroke="#424242"
+                  stroke="rgb(var(--v-theme-on-surface))"
                   stroke-width="1"
                   opacity="0.6"
                 />
@@ -381,7 +390,7 @@
                   "
                   :y="hnf1bTrackY + exonHeight / 2 + 65"
                   text-anchor="middle"
-                  class="variant-star-icon"
+                  class="indel-label-text"
                   fill="#9C27B0"
                   font-size="13"
                   font-weight="bold"
@@ -458,7 +467,7 @@
                   :y="hnf1bTrackY - exonHeight / 2 - 75"
                   text-anchor="middle"
                   class="variant-protein-text"
-                  fill="#757575"
+                  fill="rgb(var(--v-theme-on-surface))"
                   font-size="11"
                   pointer-events="none"
                 >
@@ -541,7 +550,7 @@
                   :y="hnf1bTrackY - exonHeight / 2 - 75"
                   text-anchor="middle"
                   class="variant-protein-text"
-                  fill="#757575"
+                  fill="rgb(var(--v-theme-on-surface))"
                   font-size="11"
                   pointer-events="none"
                 >
@@ -675,6 +684,7 @@ import {
   isVariantSpliceVariant,
   getIndelDetails as getIndelDetailsUtil,
 } from '@/utils/geneVisualization';
+import { isPlainKey, isWheelZoom } from '@/utils/plotInteraction';
 import { calculateTooltipPosition } from '@/utils/tooltip';
 import {
   createDefaultFilterState,
@@ -708,6 +718,7 @@ export default {
       svgHeight: 480,
       margin: { top: 130, right: 50, bottom: 130, left: 50 },
       exonHeight: 40,
+      cnvBarHeight: 15,
       geneStart: HNF1B_GENE_BOUNDARIES.start,
       geneEnd: HNF1B_GENE_BOUNDARIES.end,
       tooltipVisible: false,
@@ -737,17 +748,23 @@ export default {
     showViewModeToggle() {
       return this.forceViewMode === null;
     },
-    // Dynamic SVG height based on number of CNVs in CNV mode
+    // Tall enough for the last CNV bar plus the coordinate labels below it.
+    // Tracks sit at a fixed offset from the top, so extra height only adds
+    // room at the bottom.
     dynamicSvgHeight() {
-      if (this.effectiveViewMode === 'cnv' && this.cnvVariants.length > 0) {
-        // Base height + space for CNVs (20px per CNV)
-        const cnvSpace = this.cnvVariants.length * 20 + 50;
-        return Math.max(600, this.margin.top + this.margin.bottom + cnvSpace + 200);
-      }
-      return this.svgHeight;
+      const count = this.cnvVariants.length;
+      if (count === 0) return this.svgHeight;
+      const coordinateLabelSpace = 35;
+      const lastBarBottom = this.cnvBarY(count - 1) + this.cnvBarHeight;
+      return Math.max(this.svgHeight, lastBarBottom + coordinateLabelSpace);
     },
     centerY() {
-      return (this.dynamicSvgHeight - this.margin.top - this.margin.bottom) / 2 + this.margin.top;
+      // Region view: room for the chromosome label, track title and three
+      // rows of gene labels above the gene track.
+      return this.effectiveViewMode === 'cnv' ? 180 : this.svgHeight / 2;
+    },
+    plotSize() {
+      return [this.svgWidth, this.dynamicSvgHeight];
     },
     // HNF1B track Y position (shifted down in CNV mode to avoid overlap with gene labels)
     hnf1bTrackY() {
@@ -865,7 +882,7 @@ export default {
             start: cnvDetails?.start ? parseInt(cnvDetails.start) : null,
             end: cnvDetails?.end ? parseInt(cnvDetails.end) : null,
             cnvType: cnvDetails?.type,
-            size: cnvDetails ? parseInt(cnvDetails.end) - parseInt(cnvDetails.start) : 0,
+            size: cnvDetails ? parseInt(cnvDetails.end) - parseInt(cnvDetails.start) + 1 : 0,
           };
         })
         .filter((v) => v.start && v.end)
@@ -881,7 +898,7 @@ export default {
             end: this.currentVariantCNVDetails.end,
             cnvType: this.currentVariantCNVDetails.type,
             classificationVerdict: 'PATHOGENIC', // Default for current variant
-            size: this.currentVariantCNVDetails.end - this.currentVariantCNVDetails.start,
+            size: this.currentVariantCNVDetails.end - this.currentVariantCNVDetails.start + 1,
           },
         ];
       }
@@ -969,19 +986,22 @@ export default {
         this.updateSVGWidth();
       });
     },
+    // The pan limits follow the plot size; otherwise it jumps on the next drag.
+    plotSize: {
+      handler: 'updatePanLimits',
+      flush: 'post',
+    },
   },
   async mounted() {
     this.updateSVGWidth();
     window.addEventListener('resize', this.updateSVGWidth);
     this.initializeD3Zoom();
-    window.addEventListener('keydown', this.handleKeyboardShortcuts);
 
     // Fetch chr17q12 genes from API
     await this.fetchChr17q12Genes();
   },
   beforeUnmount() {
     window.removeEventListener('resize', this.updateSVGWidth);
-    window.removeEventListener('keydown', this.handleKeyboardShortcuts);
   },
   methods: {
     async fetchChr17q12Genes() {
@@ -1004,7 +1024,7 @@ export default {
               name: gene.name,
               start: gene.start,
               end: gene.end,
-              size: gene.end - gene.start,
+              size: gene.end - gene.start + 1,
               strand: gene.strand,
               biotype: gene.extra_data?.biotype || 'protein_coding',
               transcriptId: gene.extra_data?.transcript_id || null,
@@ -1071,6 +1091,9 @@ export default {
       const svgLength = this.svgWidth - this.margin.left - this.margin.right;
       const relativePosition = (genomicPosition - this.visibleGeneStart) / geneLength;
       return this.margin.left + relativePosition * svgLength;
+    },
+    cnvBarY(index) {
+      return this.hnf1bTrackY + this.exonHeight / 2 + 10 + index * 20;
     },
     getGeneLabelRow(index, gene) {
       // Use cached row assignments calculated in computed property
@@ -1290,6 +1313,7 @@ export default {
       this.d3Zoom = d3
         .zoom()
         .scaleExtent([1, 10]) // Min 1x, Max 10x zoom
+        .filter((event) => this.isPlotGesture(event))
         .on('zoom', (event) => {
           this.d3Transform = event.transform;
           g.attr('transform', event.transform);
@@ -1299,16 +1323,25 @@ export default {
       // Apply zoom behavior to SVG
       svg.call(this.d3Zoom);
 
-      // Constrain panning to prevent scrolling off-canvas
-      this.d3Zoom.translateExtent([
-        [0, 0],
-        [this.svgWidth, this.dynamicSvgHeight],
-      ]);
+      this.updatePanLimits();
+    },
+    /** Which gestures the plot takes; everything else is left to the page. */
+    isPlotGesture(event) {
+      if (event.type === 'wheel') return isWheelZoom(event, this.$refs.geneSvg);
+      // At full view there is nothing to pan, so one finger scrolls the page.
+      if (event.touches?.length === 1 && this.zoomLevel === 1) return false;
+      return !event.ctrlKey && !event.button;
+    },
+    /** Keep panning inside the plot, also for the current position. */
+    updatePanLimits() {
+      if (!this.d3Zoom || !this.$refs.geneSvg) return;
+      this.d3Zoom.translateExtent([[0, 0], this.plotSize]);
+      if (this.zoomLevel > 1) {
+        this.d3Zoom.translateBy(d3.select(this.$refs.geneSvg), 0, 0);
+      }
     },
     handleKeyboardShortcuts(event) {
-      // Only trigger if focused on body or SVG (not in input fields)
-      const target = event.target;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
+      if (!isPlainKey(event)) return;
 
       if (event.key === '+' || event.key === '=') {
         event.preventDefault();
@@ -1324,7 +1357,7 @@ export default {
     formatCNVSize() {
       if (!this.cnvVariants.length) return '';
       const cnv = this.cnvVariants[0];
-      return formatSize(cnv.end - cnv.start);
+      return formatSize(cnv.size);
     },
     formatRegionSize() {
       return formatSize(this.chr17q12Region.size);
@@ -1348,7 +1381,7 @@ export default {
 .filter-indicator {
   display: flex;
   align-items: center;
-  color: #1976d2;
+  color: rgb(var(--v-theme-primary));
 }
 
 .svg-container {
@@ -1357,27 +1390,32 @@ export default {
 }
 
 .gene-visualization {
-  border: 1px solid #e0e0e0;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
   border-radius: 4px;
-  background-color: #fafafa;
+  background-color: rgb(var(--v-theme-surface));
   display: block;
+}
+
+.gene-visualization:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
 }
 
 .chromosome-label {
   font-size: 14px;
   font-weight: 600;
-  fill: #424242;
+  fill: rgb(var(--v-theme-on-surface));
 }
 
 .coordinate-label {
   font-size: 11px;
-  fill: #757575;
+  fill: rgba(var(--v-theme-on-surface), 0.75);
 }
 
 .exon-label {
   font-size: 10px;
   font-weight: 600;
-  fill: #1565c0;
+  fill: rgb(var(--v-theme-on-surface));
   pointer-events: none;
 }
 
@@ -1409,7 +1447,6 @@ export default {
 .zoom-indicator-label {
   font-size: 11px;
   font-weight: 600;
-  fill: #ff6f00;
 }
 
 .variant-circle {
@@ -1444,8 +1481,16 @@ export default {
   filter: brightness(1.1);
 }
 
-.indel-label-text {
+.indel-label-text,
+.variant-label-text {
   pointer-events: none;
+}
+
+/* Text without a fill attribute is set to currentColor globally, so coloured
+   labels carry one; these rules only lighten them for the dark theme. */
+.v-theme--dark .indel-label-text,
+.v-theme--dark .variant-label-text {
+  fill: #ce93d8;
 }
 
 .custom-tooltip {
@@ -1454,7 +1499,7 @@ export default {
 
 .gene-track-label {
   font-size: 12px;
-  fill: #424242;
+  fill: rgb(var(--v-theme-on-surface));
 }
 
 .gene-rect {

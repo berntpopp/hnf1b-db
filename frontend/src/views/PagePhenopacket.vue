@@ -324,7 +324,7 @@
       @confirm="onTransitionConfirm"
     />
 
-    <!-- Wave 7/D.1: Transition error snackbar (replaces alert()) -->
+    <!-- Wave 7/D.1: error snackbar (transitions, deletion, export) -->
     <v-snackbar v-model="transitionErrorSnackbar" color="error" :timeout="6000" location="bottom">
       {{ transitionErrorMessage }}
       <template #actions>
@@ -348,6 +348,7 @@ import { useRoute } from 'vue-router';
 import { getPhenopacket, deletePhenopacket, exportPhenopacket } from '@/api';
 import { getReviewContext } from '@/api/domain/reviews';
 import { useAuthStore } from '@/stores/authStore';
+import { formatApiError } from '@/utils/apiError';
 import { getSexIcon, getSexChipColor, formatSex } from '@/utils/sex';
 import { readEncounterAge, readEncounterGestationalAge, formatGestationalAge } from '@/utils/age';
 import SubjectCard from '@/components/phenopacket/SubjectCard.vue';
@@ -436,7 +437,7 @@ export default {
       // Transition modal state
       transitionModalOpen: false,
       pendingTargetState: null,
-      // Transition error snackbar (replaces alert())
+      // error snackbar (transitions, deletion, export)
       transitionErrorSnackbar: false,
       transitionErrorMessage: '',
       // Wave 7/D.1: save-success toast — message carried via router push state from edit view
@@ -615,6 +616,14 @@ export default {
       if (newTab === 'history') {
         void this.ensureHistoryLoaded();
       }
+    },
+    // A restored or ended session changes which revision may be shown.
+    'authStore.isCurator'(isCurator) {
+      if (!isCurator) {
+        this.resetRecordScope();
+        if (['history', 'discussion'].includes(this.activeTab)) this.activeTab = 'overview';
+      }
+      void this.fetchPhenopacket();
     },
     canSeeHistory(newValue, oldValue) {
       if (newValue && !oldValue && this.activeTab === 'history') {
@@ -838,34 +847,43 @@ export default {
       }
     },
 
+    showError(message) {
+      this.transitionErrorMessage = message;
+      this.transitionErrorSnackbar = true;
+    },
+
+    exportErrorMessage(action, error) {
+      // The export endpoint serves published content only.
+      return error.response?.status === 404
+        ? `${action} is only available for published records.`
+        : `${action} failed: ${formatApiError(error, 'please try again')}`;
+    },
+
     async downloadJSON() {
       if (!this.phenopacket) return;
 
-      const response = await exportPhenopacket(this.phenopacket.id);
-      const dataStr = JSON.stringify(response.data, null, 2);
-      const fileSizeKB = (new Blob([dataStr]).size / 1024).toFixed(2);
-
-      window.logService.debug('Preparing phenopacket JSON download', {
-        phenopacketId: this.phenopacket.id,
-        fileName: `${this.phenopacket.id}.json`,
-        fileSizeKB: fileSizeKB,
-        dataStructure: Object.keys(response.data),
-      });
-
-      window.logService.info('Phenopacket JSON downloaded', {
-        phenopacketId: this.phenopacket.id,
-        fileName: `${this.phenopacket.id}.json`,
-      });
-
-      const blob = new Blob([dataStr], { type: 'application/json' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${this.phenopacket.id}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      const phenopacketId = this.phenopacket.id;
+      try {
+        const response = await exportPhenopacket(phenopacketId);
+        const blob = new Blob([JSON.stringify(response.data, null, 2)], {
+          type: 'application/json',
+        });
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${phenopacketId}.json`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+        window.logService.info('Phenopacket JSON downloaded', { phenopacketId });
+      } catch (error) {
+        window.logService.error('Failed to download phenopacket JSON', {
+          phenopacketId,
+          error: error.message,
+        });
+        this.showError(this.exportErrorMessage('Download', error));
+      }
     },
 
     async copyToClipboard() {
@@ -877,10 +895,12 @@ export default {
         window.logService.info('Phenopacket JSON copied to clipboard', {
           phenopacketId: this.phenopacket.id,
         });
+        this.saveToast = { show: true, message: 'JSON copied to the clipboard' };
       } catch (err) {
         window.logService.error('Failed to copy server-redacted JSON to clipboard', {
           error: err.message,
         });
+        this.showError(this.exportErrorMessage('Copy', err));
       }
     },
 
@@ -924,10 +944,10 @@ export default {
 
         this.showDeleteDialog = false;
 
-        // Navigate back to list with success message
+        // The list view shows the message carried in the history state.
         this.$router.push({
           path: '/phenopackets',
-          query: { deleted: this.phenopacket.id },
+          state: { toast: `Individual ${this.phenopacket.id} was deleted.` },
         });
       } catch (error) {
         window.logService.error('Failed to delete phenopacket', {
@@ -936,8 +956,7 @@ export default {
           status: error.response?.status,
         });
 
-        // Show error in dialog or alert
-        alert(`Failed to delete phenopacket: ${error.response?.data?.detail || error.message}`);
+        this.showError(`Failed to delete phenopacket: ${formatApiError(error)}`);
       } finally {
         this.deleteLoading = false;
       }
@@ -1003,12 +1022,7 @@ export default {
           error: err.message,
           status: err.response?.status,
         });
-        this.transitionErrorMessage =
-          err.response?.data?.detail?.message ||
-          err.response?.data?.detail ||
-          err.message ||
-          'Transition failed';
-        this.transitionErrorSnackbar = true;
+        this.showError(formatApiError(err, 'Transition failed'));
       }
     },
   },

@@ -38,34 +38,6 @@ export function usePrefersReducedMotion() {
 }
 
 /**
- * Detect if user prefers dark color scheme.
- * Can be used to adjust chart colors or visualizations.
- * @returns {import('vue').Ref<boolean>} Reactive boolean indicating preference
- */
-export function usePrefersDarkMode() {
-  const prefersDarkMode = ref(false);
-  let mediaQuery = null;
-
-  const updatePreference = (e) => {
-    prefersDarkMode.value = e.matches;
-  };
-
-  onMounted(() => {
-    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    prefersDarkMode.value = mediaQuery.matches;
-    mediaQuery.addEventListener('change', updatePreference);
-  });
-
-  onUnmounted(() => {
-    if (mediaQuery) {
-      mediaQuery.removeEventListener('change', updatePreference);
-    }
-  });
-
-  return prefersDarkMode;
-}
-
-/**
  * Responsive breakpoint detection.
  * @param {number} breakpoint - Max width in pixels (default: 600 for mobile)
  * @returns {import('vue').Ref<boolean>} Reactive boolean indicating if below breakpoint

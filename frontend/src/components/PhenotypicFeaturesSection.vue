@@ -8,6 +8,16 @@
 <template>
   <div>
     <div>
+      <v-alert
+        v-if="lateralityPolicyError"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="mb-4"
+        data-testid="laterality-policy-error"
+        text="Laterality options could not be loaded. Reload the page to set laterality."
+      />
+
       <!-- Keyboard-First HPO Quick-Add Bar (#549) -->
       <v-card variant="outlined" class="pa-3 mb-4" density="compact">
         <div class="d-flex align-center flex-wrap ga-2 mb-2">
@@ -378,7 +388,11 @@ const { groups, loading, fetchGrouped } = useGroupedHPO();
 // or special-cased per-term below. `lateralityPolicy.value` is a plain
 // object keyed by hpo_id -> array of allowed modifier HPO ids (see
 // useLateralityPolicy.js).
-const { policy: lateralityPolicy, fetchPolicy: fetchLateralityPolicy } = useLateralityPolicy();
+const {
+  policy: lateralityPolicy,
+  error: lateralityPolicyError,
+  fetchPolicy: fetchLateralityPolicy,
+} = useLateralityPolicy();
 
 const recommendationFilter = ref('all');
 const filterOptions = [
@@ -451,6 +465,18 @@ const defaultEvidenceCode = computed(() => {
   return authorStatement || items[0] || null;
 });
 
+// `evidence` for a feature this section creates (curation spec §7 / design
+// spec §3.4), or nothing while no publication has been entered or the
+// vocabulary has not loaded: an evidence entry with no reference is worse than
+// no evidence entry.
+const newFeatureEvidence = () => {
+  if (!props.anchoringReference || !defaultEvidenceCode.value) return {};
+  const { id, label } = defaultEvidenceCode.value;
+  return {
+    evidence: [{ evidenceCode: { id, label }, reference: { id: props.anchoringReference } }],
+  };
+};
+
 const filteredGroups = computed(() => {
   if (recommendationFilter.value === 'all') return groups.value;
 
@@ -516,25 +542,10 @@ const cycleState = (term) => {
 
   if (currentState === 0) {
     const feature = { type: { id: term.hpo_id, label: term.label }, excluded: false };
-    // Curation spec §7 / design spec §3.4: attach evidence from the
-    // anchoring publication ONLY on a brand-new unknown->present transition
-    // (never on present->excluded below, which carries any existing
-    // evidence through untouched via the spread) -- and ONLY when a
-    // publication has actually been entered and the evidence-code
-    // vocabulary has loaded. An evidence entry with no reference is worse
-    // than no evidence entry, so both are required or `evidence` is
-    // omitted entirely.
-    if (props.anchoringReference && defaultEvidenceCode.value) {
-      feature.evidence = [
-        {
-          evidenceCode: {
-            id: defaultEvidenceCode.value.id,
-            label: defaultEvidenceCode.value.label,
-          },
-          reference: { id: props.anchoringReference },
-        },
-      ];
-    }
+    // Only on a brand-new unknown->present transition, never on
+    // present->excluded below, which carries any existing evidence through
+    // untouched via the spread.
+    Object.assign(feature, newFeatureEvidence());
     updated.push(feature);
   } else if (currentState === 1) {
     updated[index] = { ...updated[index], excluded: true };
@@ -612,6 +623,7 @@ const selectCKDStage = (ckdStages, selectedId) => {
     updated.push({
       type: { id: selectedStage.hpo_id, label: selectedStage.label },
       excluded: false,
+      ...newFeatureEvidence(),
     });
   }
 
@@ -868,17 +880,7 @@ const addSuggestedTerm = (term, excluded = false) => {
     if (!excluded) {
       if (modifiers.length > 0) feature.modifiers = modifiers;
       if (onset) feature.onset = onset;
-      if (props.anchoringReference && defaultEvidenceCode.value) {
-        feature.evidence = [
-          {
-            evidenceCode: {
-              id: defaultEvidenceCode.value.id,
-              label: defaultEvidenceCode.value.label,
-            },
-            reference: { id: props.anchoringReference },
-          },
-        ];
-      }
+      Object.assign(feature, newFeatureEvidence());
     }
     updated.push(feature);
   }
@@ -904,7 +906,8 @@ onMounted(() => {
   // Fetched once on mount, alongside the grouped HPO terms (design spec
   // §3.4) -- see the `lateralityPolicy` docs above for why WHICH terms
   // admit WHICH modifiers must always come from this fetch.
-  fetchLateralityPolicy();
+  // The composable already logged a failure and kept it in its error ref.
+  fetchLateralityPolicy().catch(() => {});
   window.addEventListener('keydown', handleGlobalKeydown);
 });
 

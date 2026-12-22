@@ -92,6 +92,9 @@ vi.mock('@/api', () => ({
   getPublicationsTimeline: vi.fn().mockResolvedValue({ data: [] }),
   getSexDistribution: vi.fn().mockResolvedValue({ data: [] }),
   getPhenotypicFeaturesAggregation: vi.fn().mockResolvedValue({ data: [] }),
+  getCkdSummary: vi
+    .fn()
+    .mockResolvedValue({ data: { present: 0, absent: 0, not_reported: 0, total: 0 } }),
   getVariantComparison: vi.fn().mockResolvedValue({ data: {} }),
   getSurvivalCurveData: vi.fn().mockResolvedValue({ data: {} }),
 }));
@@ -220,7 +223,9 @@ describe('Saved cohort filters view integration', () => {
       expect(wrapper.vm.classificationFilter).toBe('LIKELY_PATHOGENIC');
       expect(wrapper.vm.consequenceFilter).toBe('missense_variant');
       expect(wrapper.vm.domainFilter).toBe('DNA-binding');
-      expect(getVariants).toHaveBeenCalled();
+      // The whole preset is one state change, so it is one request.
+      await flushPromises();
+      expect(getVariants).toHaveBeenCalledTimes(1);
     });
   });
 

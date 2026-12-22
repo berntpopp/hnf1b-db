@@ -37,6 +37,7 @@ const PRESENTATION = {
   resubmit: { label: 'Resubmit for review', target: 'in_review' },
   withdraw: { label: 'Withdraw from review', target: 'draft' },
   archive: { label: 'Archive', target: 'archived' },
+  discard_draft: { label: 'Discard draft', target: 'discard_draft' },
   request_changes: { label: 'Request changes', exact: true },
   approve: { label: 'Approve candidate', exact: true },
   publish: { label: 'Publish approved revision', exact: true },

@@ -58,6 +58,7 @@
 </template>
 
 <script setup>
+import { onBeforeUnmount } from 'vue';
 import debounce from 'just-debounce-it';
 
 const props = defineProps({
@@ -102,16 +103,21 @@ const debouncedSearch = debounce((value) => {
   emit('search', value);
 }, props.debounceDelay);
 
+onBeforeUnmount(() => debouncedSearch.cancel());
+
 function onSearchInput(value) {
   emit('update:searchQuery', value);
   debouncedSearch(value);
 }
 
 function onSearchSubmit() {
+  debouncedSearch.cancel();
   emit('search', props.searchQuery);
 }
 
 function onClearSearch() {
+  // A pending keystroke must not bring the cleared text back.
+  debouncedSearch.cancel();
   emit('update:searchQuery', '');
   emit('clear-search');
 }

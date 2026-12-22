@@ -8,7 +8,6 @@ from typing import Any, Literal
 from fastmcp import FastMCP
 
 from hnf1b_mcp.client.api_client import ApiClient
-from hnf1b_mcp.contract import SexFilter
 from hnf1b_mcp.contract._generated_paths import PHENOPACKETS_SEARCH
 from hnf1b_mcp.services import individuals as individuals_service
 from hnf1b_mcp.services.dataclass import DataClass
@@ -176,7 +175,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
     )
     async def hnf1b_get_individuals(
         ids: list[str] | None = None,
-        sex: SexFilter | None = None,
+        sex: Literal["FEMALE", "MALE"] | None = None,
         has_variants: bool | None = None,
         page_size: int = 25,
         offset: int = 0,

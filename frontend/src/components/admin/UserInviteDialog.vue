@@ -55,6 +55,7 @@
 <script setup>
 import { ref } from 'vue';
 import { sendInvite } from '@/api';
+import { formatApiError } from '@/utils/apiError';
 
 defineProps({
   modelValue: { type: Boolean, default: false },
@@ -81,7 +82,7 @@ async function handleSubmit() {
     success.value = true;
     emit('invited');
   } catch (err) {
-    error.value = err.response?.data?.detail || 'Failed to send invite';
+    error.value = formatApiError(err, 'Failed to send invite');
     window.logService?.error('Invite failed', { error: error.value });
   } finally {
     loading.value = false;
