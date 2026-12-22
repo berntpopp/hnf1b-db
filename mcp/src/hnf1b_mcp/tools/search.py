@@ -51,19 +51,20 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             types: Entity types to include.  Allowed values are
                 ``individual``, ``variant``, ``publication``, ``gene``.
                 Defaults to ``["individual", "variant", "publication"]``.
-            limit: Maximum number of results to return (≥ 1).  Defaults to 10.
-                This is the control for response size — use it to widen/narrow
-                the hit list.
+            limit: Maximum number of results to return over all types (1–100).
+                Defaults to 10.  This is the control for response size — use it
+                to widen/narrow the hit list.
             response_mode: Accepted for interface consistency with the other
                 tools, but it does NOT change this tool's output — search hits are
                 already minimal ``{type, id, label, uri, score}`` records. Use
                 ``limit`` to control how many are returned.
 
         Returns:
-            A dict with keys ``query``, ``hits``, ``counts``, ``guidance``,
-            ``data_class``, and ``meta``.  Each hit contains ``type``, ``id``,
-            ``label``, ``uri``, and a numeric ``score`` (relevance, higher =
-            better) when the backend supplied one.
+            A dict with keys ``query``, ``hits``, ``counts`` (hits returned per
+            type), ``totals``/``total`` (matches in the database), ``has_more``,
+            ``guidance``, ``data_class``, and ``meta``.  Each hit contains
+            ``type``, ``id``, ``label``, ``uri``, and a numeric ``score``
+            (relevance, higher = better) when the backend supplied one.
         """
         resolved_types: tuple[str, ...] = (
             tuple(types) if types else ("individual", "variant", "publication")

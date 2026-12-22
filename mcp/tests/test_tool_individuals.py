@@ -10,6 +10,8 @@ from fastmcp import FastMCP
 from hnf1b_mcp.client.api_client import ApiClient
 from hnf1b_mcp.tools.individuals import register
 
+from .backend_shapes import batch, listing, record, term_search
+
 BASE = "http://api.test/api/v2"
 
 # ---------------------------------------------------------------------------
@@ -419,9 +421,7 @@ async def test_get_individual_not_found_returns_error_envelope():
 @respx.mock
 async def test_get_individuals_by_ids_batch():
     respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(
-            200, json={"results": [_PHENOPACKET_A, _PHENOPACKET_B]}
-        )
+        side_effect=batch([_PHENOPACKET_A, _PHENOPACKET_B])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -440,12 +440,8 @@ async def test_get_individuals_by_ids_batch():
 @pytest.mark.asyncio
 @respx.mock
 async def test_get_individuals_sex_filter_passed():
-    list_resp = {
-        "data": [{"attributes": {"phenopacket_id": "A"}}],
-        "meta": {"total": 1},
-    }
-    route = respx.get(f"{BASE}/phenopackets/").mock(
-        return_value=httpx.Response(200, json=list_resp)
+    route = respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=listing([{"id": "A", "attributes": {"id": "A"}}])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -455,20 +451,15 @@ async def test_get_individuals_sex_filter_passed():
     sc = r.structured_content
 
     assert sc["data_class"] == "curated_hnf1b_evidence"
-    assert route.called
+    assert route.calls.last.request.url.params["sex"] == "FEMALE"
+    assert [i["phenopacket_id"] for i in sc["individuals"]] == ["A"]
     await client.aclose()
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_get_individuals_no_filters_passes_none():
-    list_resp = {
-        "data": [],
-        "meta": {"total": 0},
-    }
-    respx.get(f"{BASE}/phenopackets/").mock(
-        return_value=httpx.Response(200, json=list_resp)
-    )
+    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=listing([]))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -489,19 +480,11 @@ async def test_get_individuals_no_filters_passes_none():
 @pytest.mark.asyncio
 @respx.mock
 async def test_find_individuals_by_phenotype_happy_path():
-    search_resp = {
-        "data": [
-            {"id": "A", "type": "phenopacket"},
-            {"id": "B", "type": "phenopacket"},
-        ]
-    }
     respx.get(f"{BASE}/phenopackets/search").mock(
-        return_value=httpx.Response(200, json=search_resp)
+        side_effect=term_search({"HP:0000083": ["A", "B"]})
     )
     respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(
-            200, json={"results": [_PHENOPACKET_A, _PHENOPACKET_B]}
-        )
+        side_effect=batch([_PHENOPACKET_A, _PHENOPACKET_B])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -524,41 +507,11 @@ async def test_find_individuals_by_phenotype_happy_path():
 @respx.mock
 async def test_find_individuals_by_phenotype_dedupes_ids():
     # Two HPO terms both return the same individual A; A should appear once.
-    search_resp_1 = {"data": [{"id": "A"}, {"id": "B"}]}
-    search_resp_2 = {"data": [{"id": "A"}, {"id": "C"}]}
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(200, json=search_resp_1)
-        return httpx.Response(200, json=search_resp_2)
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search({"HP:0000083": ["A", "B"], "HP:0000107": ["A", "C"]})
+    )
     respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "results": [
-                    _PHENOPACKET_A,
-                    _PHENOPACKET_B,
-                    {
-                        "id": "pp-C",
-                        "phenopacket_id": "C",
-                        "phenopacket": {
-                            "id": "C",
-                            "subject": {"id": "C", "sex": "MALE"},
-                            "phenotypicFeatures": [],
-                            "measurements": [],
-                            "diseases": [],
-                            "interpretations": [],
-                            "metaData": {"externalReferences": []},
-                        },
-                    },
-                ],
-            },
-        )
+        side_effect=batch([_PHENOPACKET_A, _PHENOPACKET_B, _PHENOPACKET_C])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -580,13 +533,7 @@ async def test_find_individuals_by_phenotype_dedupes_ids():
 @pytest.mark.asyncio
 @respx.mock
 async def test_find_individuals_by_phenotype_empty_search_result():
-    respx.get(f"{BASE}/phenopackets/search").mock(
-        return_value=httpx.Response(200, json={"data": []})
-    )
-    # When no IDs are found, get_individuals is called without ids (discovery)
-    respx.get(f"{BASE}/phenopackets/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {"total": 0}})
-    )
+    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=term_search({}))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -608,19 +555,10 @@ async def test_find_individuals_by_phenotype_empty_search_result():
 @respx.mock
 async def test_find_by_phenotype_reports_partial_unmatched():
     # HP:0000107 (first call) matches A; HP:9999999 (second call) does not.
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(200, json={"data": [{"id": "A"}]})
-        return httpx.Response(200, json={"data": []})
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
-    respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(200, json={"results": [_PHENOPACKET_A]})
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search({"HP:0000107": ["A"]})
     )
+    respx.get(f"{BASE}/phenopackets/batch").mock(side_effect=batch([_PHENOPACKET_A]))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -641,11 +579,9 @@ async def test_find_by_phenotype_reports_partial_unmatched():
 async def test_find_by_phenotype_all_matched_reports_empty_unmatched():
     """The key is ALWAYS present; a fully-matched query reports an empty list."""
     respx.get(f"{BASE}/phenopackets/search").mock(
-        return_value=httpx.Response(200, json={"data": [{"id": "A"}]})
+        side_effect=term_search({"HP:0000083": ["A"]})
     )
-    respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(200, json={"results": [_PHENOPACKET_A]})
-    )
+    respx.get(f"{BASE}/phenopackets/batch").mock(side_effect=batch([_PHENOPACKET_A]))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -670,44 +606,13 @@ async def test_find_by_phenotype_all_matched_reports_empty_unmatched():
 @respx.mock
 async def test_find_by_phenotype_match_mode_any_is_union():
     # term A matches {A, B, C}; term B matches {B, C, D}; UNION = {A,B,C,D}.
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(
-                200, json={"data": [{"id": "A"}, {"id": "B"}, {"id": "C"}]}
-            )
-        return httpx.Response(
-            200, json={"data": [{"id": "B"}, {"id": "C"}, {"id": "D"}]}
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search(
+            {"HP:0000083": ["A", "B", "C"], "HP:0000107": ["B", "C", "D"]}
         )
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
+    )
     respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "results": [
-                    _PHENOPACKET_A,
-                    _PHENOPACKET_B,
-                    _PHENOPACKET_C,
-                    {
-                        "id": "pp-D",
-                        "phenopacket_id": "D",
-                        "phenopacket": {
-                            "id": "D",
-                            "subject": {"id": "D", "sex": "MALE"},
-                            "phenotypicFeatures": [],
-                            "measurements": [],
-                            "diseases": [],
-                            "interpretations": [],
-                            "metaData": {"externalReferences": []},
-                        },
-                    },
-                ]
-            },
-        )
+        side_effect=batch([_PHENOPACKET_A, _PHENOPACKET_B, _PHENOPACKET_C, record("D")])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -731,24 +636,13 @@ async def test_find_by_phenotype_match_mode_any_is_union():
 async def test_find_by_phenotype_match_mode_all_is_intersection():
     # term A matches {1,2,3} == {A,B,C}; term B matches {2,3,4} == {B,C,D};
     # INTERSECTION = {B, C}. Order must follow first-seen input order.
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(
-                200, json={"data": [{"id": "A"}, {"id": "B"}, {"id": "C"}]}
-            )
-        return httpx.Response(
-            200, json={"data": [{"id": "B"}, {"id": "C"}, {"id": "D"}]}
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search(
+            {"HP:0000083": ["A", "B", "C"], "HP:0000107": ["B", "C", "D"]}
         )
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
+    )
     respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(
-            200, json={"results": [_PHENOPACKET_B, _PHENOPACKET_C]}
-        )
+        side_effect=batch([_PHENOPACKET_B, _PHENOPACKET_C])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -775,16 +669,9 @@ async def test_find_by_phenotype_match_mode_all_is_intersection():
 async def test_find_by_phenotype_match_mode_all_one_unmatched_term_empty():
     # term A matches {A}; term B (HP:9999999) matches nothing.
     # Under "all" the intersection MUST be empty and the term flagged unmatched.
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(200, json={"data": [{"id": "A"}]})
-        return httpx.Response(200, json={"data": []})
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search({"HP:0000107": ["A"]})
+    )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -807,12 +694,10 @@ async def test_find_by_phenotype_match_mode_all_one_unmatched_term_empty():
 async def test_find_by_phenotype_single_term_any_equals_all():
     # With a single term, "any" and "all" must yield identical cohorts.
     respx.get(f"{BASE}/phenopackets/search").mock(
-        return_value=httpx.Response(200, json={"data": [{"id": "A"}, {"id": "B"}]})
+        side_effect=term_search({"HP:0000083": ["A", "B"]})
     )
     respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(
-            200, json={"results": [_PHENOPACKET_A, _PHENOPACKET_B]}
-        )
+        side_effect=batch([_PHENOPACKET_A, _PHENOPACKET_B])
     )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
@@ -835,16 +720,9 @@ async def test_find_by_phenotype_all_intra_term_dupes_dont_satisfy_intersection(
     # term A returns A TWICE (duplicate within its own pages) and nothing else;
     # term B returns only B. Naive per-occurrence counting would count A twice
     # and falsely satisfy a 2-term intersection. Correct intersection = {} .
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return httpx.Response(200, json={"data": [{"id": "A"}, {"id": "A"}]})
-        return httpx.Response(200, json={"data": [{"id": "B"}]})
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search({"HP:0000083": ["A", "A"], "HP:0000107": ["B"]})
+    )
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -870,17 +748,10 @@ async def test_find_by_phenotype_all_repeated_input_term_keeps_match():
     # DISTINCT term, so the intersection threshold is 1 and any individual that
     # carries it must be kept. A naive per-occurrence count would increment the
     # term to 2 (> the distinct threshold of 1) and WRONGLY drop the true match.
-    call_count = 0
-
-    def search_side_effect(request: httpx.Request) -> httpx.Response:
-        nonlocal call_count
-        call_count += 1
-        return httpx.Response(200, json={"data": [{"id": "A"}]})
-
-    respx.get(f"{BASE}/phenopackets/search").mock(side_effect=search_side_effect)
-    respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(200, json={"results": [_PHENOPACKET_A]})
+    search = respx.get(f"{BASE}/phenopackets/search").mock(
+        side_effect=term_search({"HP:0000107": ["A"]})
     )
+    respx.get(f"{BASE}/phenopackets/batch").mock(side_effect=batch([_PHENOPACKET_A]))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -898,7 +769,7 @@ async def test_find_by_phenotype_all_repeated_input_term_keeps_match():
     assert sc["unmatched_hpo_ids"] == []
     # The repeated term must be enumerated exactly once (no redundant backend
     # fetch for the duplicate input term).
-    assert call_count == 1
+    assert search.call_count == 1
     await client.aclose()
 
 
@@ -912,7 +783,7 @@ def _full_page_always_next(page: int, end_cursor: str = "next") -> dict:
     """A search page that is always full and always reports hasNextPage.
 
     Returning *page* full ids with ``hasNextPage: true`` on every call drives
-    ``_collect_matches`` to its ``_MAX_PAGES`` cap deterministically.
+    ``_collect_matches`` to its ``_MAX_IDS_PER_TERM`` cap deterministically.
     """
     return {
         "data": [{"id": f"id-{i:04d}"} for i in range(page)],
@@ -952,9 +823,7 @@ async def test_find_by_phenotype_all_capped_nonempty_surfaces_caveat():
     respx.get(f"{BASE}/phenopackets/search").mock(
         return_value=httpx.Response(200, json=_full_page_always_next(page))
     )
-    respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(200, json={"results": results})
-    )
+    respx.get(f"{BASE}/phenopackets/batch").mock(side_effect=batch(results))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)
@@ -1030,11 +899,9 @@ async def test_find_by_phenotype_all_capped_empty_still_surfaces_caveat():
 async def test_find_by_phenotype_match_mode_defaults_to_any():
     # No match_mode supplied → default "any"; returned field echoes "any".
     respx.get(f"{BASE}/phenopackets/search").mock(
-        return_value=httpx.Response(200, json={"data": [{"id": "A"}]})
+        side_effect=term_search({"HP:0000083": ["A"]})
     )
-    respx.get(f"{BASE}/phenopackets/batch").mock(
-        return_value=httpx.Response(200, json={"results": [_PHENOPACKET_A]})
-    )
+    respx.get(f"{BASE}/phenopackets/batch").mock(side_effect=batch([_PHENOPACKET_A]))
     client = ApiClient(base_url=BASE)
     mcp = FastMCP("test")
     register(mcp, client)

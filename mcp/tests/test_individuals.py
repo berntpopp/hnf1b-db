@@ -11,6 +11,8 @@ import respx
 from hnf1b_mcp.client.api_client import ApiClient
 from hnf1b_mcp.services.individuals import get_individual, get_individuals
 
+from .backend_shapes import listing
+
 BASE = "http://api.test/api/v2"
 
 # ---------------------------------------------------------------------------
@@ -194,9 +196,7 @@ async def test_get_individual_shaped_fields_present():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X", response_mode="full")
     await c.aclose()
@@ -219,9 +219,7 @@ async def test_get_individual_uri_correct():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X")
     await c.aclose()
@@ -235,9 +233,7 @@ async def test_get_individual_publication_has_recommended_citation():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X", response_mode="full")
     await c.aclose()
@@ -256,9 +252,7 @@ async def test_get_individual_include_variants_false_omits_key():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X", include_variants=False)
     await c.aclose()
@@ -272,9 +266,7 @@ async def test_get_individual_include_phenotypes_false_omits_key():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X", include_phenotypes=False)
     await c.aclose()
@@ -288,9 +280,7 @@ async def test_get_individual_include_measurements_false_omits_key():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(
         c, "X", include_measurements=False, response_mode="full"
@@ -306,9 +296,7 @@ async def test_get_individual_include_publications_false_omits_key():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(
         c, "X", include_publications=False, response_mode="full"
@@ -414,9 +402,7 @@ async def test_get_individual_response_mode_trims():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     minimal = await get_individual(c, "X", response_mode="minimal")
     compact = await get_individual(c, "X", response_mode="compact")
@@ -468,15 +454,10 @@ async def test_get_individuals_list_endpoint():
         },
         "links": {},
     }
+    # The list endpoint already carries every record's content, so nothing is
+    # fetched per individual (an unmocked request would fail the test).
     respx.get(f"{BASE}/phenopackets/").mock(
         return_value=httpx.Response(200, json=list_resp)
-    )
-    # Each individual fetched separately when expand=True
-    respx.get(f"{BASE}/phenopackets/A").mock(
-        return_value=httpx.Response(200, json=_PHENOPACKET_A)
-    )
-    respx.get(f"{BASE}/phenopackets/B").mock(
-        return_value=httpx.Response(200, json=_PHENOPACKET_B)
     )
     c = ApiClient(base_url=BASE)
     result = await get_individuals(c, page_size=10, expand=True)
@@ -503,6 +484,12 @@ async def test_get_individuals_list_stub_no_expand():
         },
         "links": {},
     }
+    # A backend whose search does not page by number answers in cursor mode.
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        return_value=httpx.Response(
+            200, json={"data": [], "meta": {"page": {"hasNextPage": False}}}
+        )
+    )
     respx.get(f"{BASE}/phenopackets/").mock(
         return_value=httpx.Response(200, json=list_resp)
     )
@@ -531,18 +518,20 @@ async def test_get_individuals_filters_passed():
         },
         "links": {},
     }
+    # A backend whose search does not page by number answers in cursor mode.
+    respx.get(f"{BASE}/phenopackets/search").mock(
+        return_value=httpx.Response(
+            200, json={"data": [], "meta": {"page": {"hasNextPage": False}}}
+        )
+    )
     route = respx.get(f"{BASE}/phenopackets/").mock(
         return_value=httpx.Response(200, json=list_resp)
-    )
-    respx.get(f"{BASE}/phenopackets/A").mock(
-        return_value=httpx.Response(200, json=_PHENOPACKET_A)
     )
     c = ApiClient(base_url=BASE)
     await get_individuals(c, filters={"sex": "FEMALE"}, page_size=5)
     await c.aclose()
 
-    # The request should include filter[sex] in params
-    assert route.called
+    assert route.calls.last.request.url.params["filter[sex]"] == "FEMALE"
 
 
 @pytest.mark.asyncio
@@ -558,6 +547,7 @@ async def test_get_individuals_dedupe_publications():
     respx.get(f"{BASE}/phenopackets/batch").mock(
         return_value=httpx.Response(200, json=[_BATCH_ITEM_A, batch_item_b_shared])
     )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individuals(c, ids=["A", "B"], dedupe_publications=True)
     await c.aclose()
@@ -582,9 +572,7 @@ async def test_get_individual_fields_projection() -> None:
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X", response_mode="full", fields=["variants"])
     await c.aclose()
@@ -611,9 +599,7 @@ async def test_get_individual_splits_observed_and_excluded_features() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Y").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "Y", response_mode="full")
     await c.aclose()
@@ -641,9 +627,7 @@ async def test_get_individual_compact_surfaces_excluded_features() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Y").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "Y", response_mode="compact")
     await c.aclose()
@@ -674,9 +658,7 @@ async def test_get_individual_standard_surfaces_excluded_features() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Y").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "Y", response_mode="standard")
     await c.aclose()
@@ -704,9 +686,7 @@ async def test_get_individual_long_excluded_list_is_bounded() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Z").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "Z", response_mode="compact")
     await c.aclose()
@@ -747,9 +727,7 @@ async def test_get_individual_fields_projection_keeps_meta_signal() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Z").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(
         c, "Z", response_mode="compact", fields=["excluded_features"]
@@ -785,9 +763,7 @@ async def test_get_individual_fields_projection_no_spurious_meta() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Y").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(
         c, "Y", response_mode="compact", fields=["excluded_features"]
@@ -818,9 +794,7 @@ async def test_get_individual_full_keeps_entire_excluded_list() -> None:
         },
     }
     respx.get(f"{BASE}/phenopackets/Z").mock(return_value=httpx.Response(200, json=pp))
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "Z", response_mode="full")
     await c.aclose()
@@ -838,20 +812,16 @@ async def test_get_individual_enriches_embedded_citation() -> None:
         return_value=httpx.Response(200, json=_PHENOPACKET_X)
     )
     respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "data": [
-                    {
-                        "pmid": "PMID:12345678",
-                        "title": "HNF1B paper",
-                        "authors": "Doe J",
-                        "journal": "Kidney Int",
-                        "year": 2021,
-                    }
-                ],
-                "meta": {},
-            },
+        side_effect=listing(
+            [
+                {
+                    "pmid": "PMID:12345678",
+                    "title": "HNF1B paper",
+                    "authors": "Doe J",
+                    "journal": "Kidney Int",
+                    "year": 2021,
+                }
+            ]
         )
     )
     c = ApiClient(base_url=BASE)
@@ -955,9 +925,7 @@ async def test_mcp_output_excludes_curation_metadata():
     respx.get(f"{BASE}/phenopackets/X").mock(
         return_value=httpx.Response(200, json=record)
     )
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(200, json={"data": [], "meta": {}})
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing([]))
     c = ApiClient(base_url=BASE)
     result = await get_individual(c, "X", response_mode="full")
     await c.aclose()

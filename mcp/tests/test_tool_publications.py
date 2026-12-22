@@ -11,6 +11,8 @@ from hnf1b_mcp.client.api_client import ApiClient
 from hnf1b_mcp.services.dataclass import DataClass
 from hnf1b_mcp.tools.publications import register
 
+from .backend_shapes import citing
+
 BASE = "http://api.test/api/v2"
 
 # ---------------------------------------------------------------------------
@@ -51,11 +53,7 @@ _PUBS_RESPONSE = {
     },
 }
 
-_BY_PUB_RESPONSE = [
-    {"phenopacket_id": "PP001", "phenopacket": {}},
-    {"phenopacket_id": "PP002", "phenopacket": {}},
-    {"phenopacket_id": "PP003", "phenopacket": {}},
-]
+_CITING = ["PP001", "PP002", "PP003"]
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +228,7 @@ async def test_list_path_no_filter_when_none() -> None:
 async def test_reverse_lookup_path_citing_individuals() -> None:
     """Reverse-lookup path: citing_individuals list is returned."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)
+        side_effect=citing(_CITING)
     )
     mcp, client = _make_mcp_and_client()
     r = await mcp.call_tool("hnf1b_get_publications", {"citing_pmid": "123"})
@@ -246,7 +244,7 @@ async def test_reverse_lookup_path_citing_individuals() -> None:
 async def test_reverse_lookup_path_data_class() -> None:
     """Reverse-lookup path: data_class is CURATED."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)
+        side_effect=citing(_CITING)
     )
     mcp, client = _make_mcp_and_client()
     r = await mcp.call_tool("hnf1b_get_publications", {"citing_pmid": "123"})
@@ -261,7 +259,7 @@ async def test_reverse_lookup_path_data_class() -> None:
 async def test_reverse_lookup_path_total() -> None:
     """Reverse-lookup path: total equals length of citing_individuals."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)
+        side_effect=citing(_CITING)
     )
     mcp, client = _make_mcp_and_client()
     r = await mcp.call_tool("hnf1b_get_publications", {"citing_pmid": "123"})
@@ -279,7 +277,7 @@ async def test_reverse_lookup_path_never_calls_list_endpoint() -> None:
         return_value=httpx.Response(200, json=_PUBS_RESPONSE)
     )
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)
+        side_effect=citing(_CITING)
     )
     mcp, client = _make_mcp_and_client()
     await mcp.call_tool("hnf1b_get_publications", {"citing_pmid": "123"})
@@ -293,7 +291,7 @@ async def test_reverse_lookup_path_never_calls_list_endpoint() -> None:
 async def test_reverse_lookup_pmid_prefix_stripped() -> None:
     """Reverse-lookup path: PMID: prefix in citing_pmid is stripped."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)
+        side_effect=citing(_CITING)
     )
     mcp, client = _make_mcp_and_client()
     r = await mcp.call_tool("hnf1b_get_publications", {"citing_pmid": "PMID:123"})
@@ -305,7 +303,7 @@ async def test_reverse_lookup_pmid_prefix_stripped() -> None:
     assert sc["total"] == 3
 
 
-_MANY_CITING = [{"phenopacket_id": f"PP{i:03d}", "phenopacket": {}} for i in range(75)]
+_MANY_CITING = [f"PP{i:03d}" for i in range(75)]
 
 
 @pytest.mark.asyncio
@@ -318,7 +316,7 @@ async def test_reverse_lookup_summarizes_citing_individuals(mode: str) -> None:
     AND standard (the core regression: ~75 ids were shipped uncapped).
     """
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_MANY_CITING)
+        side_effect=citing(_MANY_CITING)
     )
     mcp, client = _make_mcp_and_client()
     r = await mcp.call_tool(
@@ -339,7 +337,7 @@ async def test_reverse_lookup_summarizes_citing_individuals(mode: str) -> None:
 async def test_reverse_lookup_include_citing_individuals_full() -> None:
     """include_citing_individuals=True surfaces the full list with no signal."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_MANY_CITING)
+        side_effect=citing(_MANY_CITING)
     )
     mcp, client = _make_mcp_and_client()
     r = await mcp.call_tool(

@@ -25,11 +25,10 @@ from math import comb
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
-from ..contract._generated_paths import PHENOPACKETS_BY_VARIANT_BY_VARIANT_ID
+from ..config import char_budget
 from .errors import McpToolError
 from .shaping import apply_budget, resolve_mode
-from .variants import build_variant_id_index
+from .variants import build_variant_id_index, fetch_carriers
 
 _MAX_VARIANTS = 10
 _MAX_TOP_N = 100
@@ -46,7 +45,10 @@ BY_GROUP_FORMAT = (
 def _tally_features(
     phenopackets: list[dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """Tally observed/excluded HPO features across a carrier group.
+    """Count the carriers with each HPO feature observed or excluded.
+
+    A person counts once per term, however often the term is annotated; observed
+    wins when a record holds both (e.g. absent at one visit, present later).
 
     Args:
         phenopackets: Carrier phenopacket content dicts.
@@ -56,19 +58,21 @@ def _tally_features(
     """
     per_hpo: dict[str, dict[str, Any]] = {}
     for pp in phenopackets:
+        observed_by_term: dict[str, bool] = {}
         for feat in pp.get("phenotypicFeatures", []):
             hpo_type = feat.get("type", {})
             hpo_id = hpo_type.get("id", "")
             if not hpo_id:
                 continue
-            entry = per_hpo.setdefault(
+            per_hpo.setdefault(
                 hpo_id,
                 {"label": hpo_type.get("label", ""), "observed": 0, "excluded": 0},
             )
-            if feat.get("excluded", False):
-                entry["excluded"] += 1
-            else:
-                entry["observed"] += 1
+            observed_by_term[hpo_id] = observed_by_term.get(
+                hpo_id, False
+            ) or not feat.get("excluded", False)
+        for hpo_id, observed in observed_by_term.items():
+            per_hpo[hpo_id]["observed" if observed else "excluded"] += 1
     return per_hpo
 
 
@@ -99,7 +103,8 @@ def _fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float | None:
         d: Bottom-right cell (e.g. group-1 excluded).
 
     Returns:
-        The two-sided p-value rounded to 4dp, or ``None`` when the table is empty.
+        The two-sided p-value to 4 significant digits (a strong result must not
+        read as an impossible ``0.0``), or ``None`` when the table is empty.
     """
     n = a + b + c + d
     if n <= 0:
@@ -112,10 +117,10 @@ def _fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float | None:
     def prob(k: int) -> float:
         return comb(r1, k) * comb(r2, c1 - k) / denom
 
-    p_obs = prob(a)
+    cutoff = prob(a) * (1 + 1e-7)
     lo, hi = max(0, c1 - r2), min(r1, c1)
-    total = sum(prob(k) for k in range(lo, hi + 1) if prob(k) <= p_obs * (1 + 1e-7))
-    return min(1.0, round(total, 4))
+    total = sum(p for p in map(prob, range(lo, hi + 1)) if p <= cutoff)
+    return min(1.0, float(f"{total:.4g}"))
 
 
 async def compare_phenotypes(
@@ -209,12 +214,8 @@ async def compare_phenotypes(
     feature_index: dict[str, dict[str, Any]] = {}
     for canon in ordered_canon:
         alias = alias_of[canon]
-        raw: Any = await client.get(
-            PHENOPACKETS_BY_VARIANT_BY_VARIANT_ID.format(variant_id=canon)
-        )
-        carriers: list[dict[str, Any]] = raw if isinstance(raw, list) else []
         phenopackets = [
-            c.get("phenopacket", {}) for c in carriers if isinstance(c, dict)
+            row.get("phenopacket") or {} for row in await fetch_carriers(client, canon)
         ]
         per_hpo = _tally_features(phenopackets)
         group_n[alias] = len(phenopackets)
@@ -360,8 +361,7 @@ async def compare_phenotypes(
     # trim the features list to fit, keeping at least the top-ranked feature, and
     # re-sync the returned_features/has_more counters with the truncation.
     # ------------------------------------------------------------------
-    budget = Settings().mode_char_budgets.get(mode, 12000)
-    result, dropped = apply_budget(result, budget, ["features"], keep_min=1)
+    result, dropped = apply_budget(result, char_budget(mode), ["features"], keep_min=1)
     if dropped is not None:
         result["returned_features"] = len(result["features"])
         result["has_more"] = total_distinct > len(result["features"])

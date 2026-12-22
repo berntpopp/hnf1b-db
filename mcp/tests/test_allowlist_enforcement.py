@@ -90,21 +90,27 @@ _PHENOPACKET_RECORD: dict[str, Any] = {
     },
 }
 
-_PHENOPACKETS_LIST_RESP: dict[str, Any] = {
-    "data": [{"attributes": {"phenopacket_id": "pp-001"}, "id": "pp-001"}],
-    "meta": {"total": 1},
+_ONE_RECORD_PAGE: dict[str, Any] = {
+    "page": {"currentPage": 1, "pageSize": 25, "totalPages": 1, "totalRecords": 1}
 }
 
-_PHENOPACKETS_BATCH_RESP: dict[str, Any] = {
-    "results": [_PHENOPACKET_RECORD],
+_PHENOPACKETS_LIST_RESP: dict[str, Any] = {
+    "data": [_PHENOPACKET_RECORD["phenopacket"]],
+    "meta": _ONE_RECORD_PAGE,
 }
+
+_PHENOPACKETS_BATCH_RESP: list[dict[str, Any]] = [
+    {"phenopacket_id": "pp-001", "phenopacket": _PHENOPACKET_RECORD["phenopacket"]}
+]
 
 _SEARCH_GLOBAL_RESP: dict[str, Any] = {
     "results": [
         {"id": "pp_001", "label": "Individual 001"},
         {"id": "var_HNF1B:c.494G>A", "label": "c.494G>A"},
         {"id": "pub_PMID:12345678", "label": "Author 2024"},
-    ]
+    ],
+    "total": 3,
+    "summary": {"Phenopacket": 1, "Variant": 1, "Publication": 1},
 }
 
 _ALL_VARIANTS_RESP: dict[str, Any] = {
@@ -123,7 +129,7 @@ _ALL_VARIANTS_RESP: dict[str, Any] = {
             "molecular_consequence": "Missense",
         }
     ],
-    "meta": {"total": 1},
+    "meta": _ONE_RECORD_PAGE,
 }
 
 _BY_VARIANT_RESP: list[dict[str, Any]] = [
@@ -172,11 +178,15 @@ _PUBLICATIONS_RESP: dict[str, Any] = {
     "links": {},
 }
 
-# Real by-publication shape: bare JSON list of {phenopacket_id, phenopacket}
-_BY_PUBLICATION_RESP: list[dict[str, Any]] = [
-    {"phenopacket_id": "pp-001", "phenopacket": {}},
-    {"phenopacket_id": "pp-002", "phenopacket": {}},
-]
+_BY_PUBLICATION_RESP: dict[str, Any] = {
+    "data": [
+        {"phenopacket_id": "pp-001", "phenopacket": {}},
+        {"phenopacket_id": "pp-002", "phenopacket": {}},
+    ],
+    "total": 2,
+    "skip": 0,
+    "limit": 11,
+}
 
 _AGGREGATE_SUMMARY_RESP: dict[str, Any] = {"total_phenopackets": 42, "data": []}
 _AGGREGATE_SURVIVAL_RESP: dict[str, Any] = {"groups": [{"group": "del", "data": []}]}
@@ -197,6 +207,7 @@ _VOCAB_SEX_RESP: dict[str, Any] = {
 
 _PHENOPACKETS_SEARCH_RESP: dict[str, Any] = {
     "data": [{"id": "pp-001"}, {"id": "pp-002"}],
+    "meta": {"page": {"pageSize": 25, "hasNextPage": False, "endCursor": None}},
 }
 
 # ---------------------------------------------------------------------------
@@ -402,7 +413,8 @@ async def test_get_variant_uses_allowlisted_paths() -> None:
     variant_id = "HNF1B:c.494G>A"
     result = await get_variant(stub, variant_id)  # type: ignore[arg-type]
     assert result["carrier_count"] == 2
-    assert f"/phenopackets/by-variant/{variant_id}" in stub.recorded_paths
+    # Percent-encoded: the id is one opaque path segment.
+    assert "/phenopackets/by-variant/HNF1B%3Ac.494G%3EA" in stub.recorded_paths
     for p in stub.recorded_paths:
         _assert_path_clean(p)
 

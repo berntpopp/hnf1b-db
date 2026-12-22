@@ -10,7 +10,7 @@ import json
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..config import char_budget
 from ..contract._generated_paths import (
     PHENOPACKETS_AGGREGATE_AGE_OF_ONSET,
     PHENOPACKETS_AGGREGATE_BY_DISEASE,
@@ -24,7 +24,7 @@ from ..contract._generated_paths import (
     PHENOPACKETS_AGGREGATE_VARIANT_TYPES,
 )
 from .errors import McpToolError
-from .shaping import _size, apply_budget, resolve_mode
+from .shaping import apply_budget, json_size, resolve_mode
 
 # Metrics whose counts are per-carrier variant *instances* (e.g. sum ≈ 864),
 # NOT distinct variants (~198). The unit is stated explicitly so a caller never
@@ -129,7 +129,7 @@ def _shape_survival(
         ``(shaped, dropped_summary)`` — *dropped_summary* is ``None`` when no
         reshaping was needed.
     """
-    if _size(result_data) <= max_chars:
+    if json_size(result_data) <= max_chars:
         return result_data, None
 
     groups = result_data.get("groups")
@@ -145,7 +145,7 @@ def _shape_survival(
         for group, original in zip(groups, originals):
             if original:
                 group["survival_data"] = _downsample(original, keep)
-        if _size(result_data) <= max_chars:
+        if json_size(result_data) <= max_chars:
             return result_data, {
                 "downsampled_curve_points_to": keep,
                 "arms_preserved": len(groups),
@@ -158,7 +158,7 @@ def _shape_survival(
 
     # Last resort: drop arms from the end, disclosing which ones.
     dropped_names: list[str] = []
-    while len(groups) > 1 and _size(result_data) > max_chars:
+    while len(groups) > 1 and json_size(result_data) > max_chars:
         removed = groups.pop()
         dropped_names.append(str(removed.get("name", "?")))
     return result_data, {
@@ -326,8 +326,7 @@ async def get_statistics(
     # 4. Resolve char budget
     # ------------------------------------------------------------------
     resolved_mode = resolve_mode(response_mode)
-    settings = Settings()
-    budget_from_mode = settings.mode_char_budgets[resolved_mode]
+    budget_from_mode = char_budget(resolved_mode)
     max_chars = min(
         max_response_chars if max_response_chars is not None else budget_from_mode,
         _HARD_CAP,

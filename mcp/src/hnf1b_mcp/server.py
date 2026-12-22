@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import mcp.types as mt
@@ -23,11 +24,13 @@ from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from hnf1b_mcp.client.api_client import _FIELD_ALLOWED, ApiClient
+from hnf1b_mcp.client_address import ClientAddressMiddleware, rate_limit_key
 from hnf1b_mcp.config import Settings, get_settings
-from hnf1b_mcp.server_ratelimit import RateLimiter, set_limiter
+from hnf1b_mcp.server_ratelimit import RateLimiter
+from hnf1b_mcp.services.capabilities import TOOL_NAMES
 from hnf1b_mcp.services.errors import McpToolError
 from hnf1b_mcp.services.resources import RESOURCE_URIS, load_resource
 from hnf1b_mcp.tools import register_all
@@ -51,6 +54,8 @@ Workflow primer:
      `hnf1b_get_publications`, or `hnf1b_get_statistics`.
   4. Use `response_mode` (minimal | compact | standard | full) to control
      token cost; start compact and widen only if needed.
+  5. Lists are paged: while `has_more` is true, repeat the call with `offset`
+     set to the returned `next_offset`.
 
 Citation contract: every factual claim derived from a record MUST cite the
 record's stable identifier and, where present, the `recommended_citation`
@@ -90,14 +95,30 @@ def is_origin_allowed(
     return origin in allowed_origins
 
 
-class RateLimitMiddleware(FastMCPMiddleware):
-    """FastMCP middleware that enforces per-tool rate limits.
+_REFUSAL_MESSAGES: dict[str, str] = {
+    "client": "Rate limit exceeded: too many tool calls from this client.",
+    "tool": "Rate limit exceeded for tool {tool!r} from this client.",
+    "global": "The server is busy: its overall rate limit is reached.",
+}
 
-    Intercepts ``tools/call`` messages and checks the injected
-    :class:`~hnf1b_mcp.server_ratelimit.RateLimiter`.  When the limiter
-    returns ``False`` (budget exhausted) the middleware returns a
-    ``temporarily_unavailable`` error result without calling downstream
-    handlers.
+
+def _error_result(envelope: dict[str, Any]) -> ToolResult:
+    """Turn an error envelope into a tool result flagged as an error.
+
+    The envelope is sent as structured content and, as JSON, in the text block,
+    exactly where clients found it before; only the protocol-level ``isError``
+    flag tells them apart from a success.
+    """
+    return ToolResult(structured_content=envelope, is_error=True)
+
+
+class RateLimitMiddleware(FastMCPMiddleware):
+    """FastMCP middleware that enforces the per-client and global rate limits.
+
+    Intercepts ``tools/call`` messages and asks the injected
+    :class:`~hnf1b_mcp.server_ratelimit.RateLimiter`. A refused call returns a
+    ``temporarily_unavailable`` error naming the budget that ran out, without
+    calling downstream handlers.
 
     Args:
         limiter: The :class:`~hnf1b_mcp.server_ratelimit.RateLimiter`
@@ -125,27 +146,20 @@ class RateLimitMiddleware(FastMCPMiddleware):
 
         Returns:
             A ``temporarily_unavailable`` :class:`~fastmcp.tools.base.ToolResult`
-            when the budget is exhausted, otherwise the downstream result.
+            when a budget is exhausted, otherwise the downstream result.
         """
         tool_name: str = context.message.name
-        if not self._limiter.allow(tool_name):
-            error_payload: dict[str, Any] = {
-                "schema_version": "1.0",
-                "error": {
-                    "code": "temporarily_unavailable",
-                    "message": (
-                        f"Rate limit exceeded for tool '{tool_name}'. "
-                        "Please retry after a short delay."
-                    ),
-                },
-                "is_error": True,
-            }
-            # Return the envelope as STRUCTURED output: the tools declare an
-            # output schema, so a result that carries only unstructured content
-            # is rejected by FastMCP ("outputSchema defined but no structured
-            # output returned"). structured_content makes it a clean tool result.
-            return ToolResult(structured_content=error_payload)
-        return await call_next(context)
+        refused_by = await self._limiter.check(tool_name, rate_limit_key())
+        if refused_by is None:
+            return await call_next(context)
+        envelope = McpToolError(
+            "temporarily_unavailable",
+            _REFUSAL_MESSAGES[refused_by].format(tool=tool_name)
+            + " Please retry after a short delay.",
+            limit=refused_by,
+        ).to_envelope()
+        envelope["is_error"] = True
+        return _error_result(envelope)
 
 
 def _validation_error_envelope(exc: ValidationError, tool_name: str) -> dict[str, Any]:
@@ -207,7 +221,11 @@ def _validation_error_envelope(exc: ValidationError, tool_name: str) -> dict[str
 
 
 class ErrorEnvelopeMiddleware(FastMCPMiddleware):
-    """Map raw argument-validation errors into the clean tool-result envelope.
+    """Give every tool error the clean envelope AND the protocol error flag.
+
+    A tool reports a failure by returning the envelope as an ordinary dict (see
+    ``run_tool``); this is the one place that marks such a result ``isError``, so
+    a client that only looks at the protocol flag does not take it for a success.
 
     Wraps tool dispatch so a pydantic :class:`ValidationError` raised during
     argument coercion (bad enum, ``Literal`` mismatch, unexpected keyword) is
@@ -228,11 +246,12 @@ class ErrorEnvelopeMiddleware(FastMCPMiddleware):
             call_next: The downstream handler to invoke.
 
         Returns:
-            The downstream :class:`ToolResult`, or an ``invalid_input`` envelope
-            when argument validation fails.
+            The downstream :class:`ToolResult` (flagged ``isError`` when it
+            carries an error envelope), or an ``invalid_input`` envelope when
+            argument validation fails.
         """
         try:
-            return await call_next(context)
+            result = await call_next(context)
         except (ValidationError, FastMCPValidationError) as exc:
             # fastmcp >= 3.4 wraps the pydantic argument error in its own
             # ValidationError; the field details live on __cause__.
@@ -245,7 +264,11 @@ class ErrorEnvelopeMiddleware(FastMCPMiddleware):
             # FastMCP output validation and surfaces the opaque "outputSchema
             # defined but no structured output returned" string instead of the
             # actionable invalid_input envelope (this is the bug this maps away).
-            return ToolResult(structured_content=envelope)
+            return _error_result(envelope)
+        structured = result.structured_content
+        if isinstance(structured, dict) and structured.get("is_error") is True:
+            return _error_result(structured)
+        return result
 
 
 class OriginValidationMiddleware(BaseHTTPMiddleware):
@@ -341,7 +364,9 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                 status_code=401,
             )
         token = auth[len("Bearer ") :].strip()
-        if not secrets.compare_digest(token, self._api_key):
+        # Compare bytes: compare_digest refuses non-ASCII str. Starlette decodes
+        # headers as latin-1, so encoding back restores what was sent.
+        if not secrets.compare_digest(token.encode("latin-1"), self._api_key.encode()):
             return JSONResponse(
                 {
                     "error": {
@@ -354,11 +379,30 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class EndpointAliasMiddleware:
+    """Serve the MCP endpoint at ``/mcp`` as well as at the root.
+
+    The transport is mounted at ``/`` (clients connect to the bare subdomain),
+    but the website and the docs have always published ``…/mcp``.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap *app*."""
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Rewrite ``/mcp`` to ``/`` and call the wrapped app."""
+        if scope["type"] == "http" and scope["path"] in ("/mcp", "/mcp/"):
+            scope = {**scope, "path": "/", "raw_path": b"/"}
+        await self._app(scope, receive, send)
+
+
 def build_app(settings: Settings | None = None) -> FastMCP:
     """Build and configure the HNF1B FastMCP application.
 
     Creates the API client from settings, registers all tools and the static
-    documentation resources, and adds the ``/health`` route.
+    documentation resources, and adds the ``/health`` route. The connections are
+    closed when the server's lifespan ends.
 
     Args:
         settings: Optional settings override; loaded from the environment when
@@ -372,16 +416,25 @@ def build_app(settings: Settings | None = None) -> FastMCP:
         base_url=settings.api_base_url,
         timeout=settings.request_timeout_seconds,
         cache_ttl=settings.cache_ttl_default_seconds,
+        cache_max_bytes=settings.cache_max_bytes,
     )
-
-    # Build rate limiter and register it as the module singleton.
-    limiter = RateLimiter.from_settings_params(
+    limiter = RateLimiter(
         global_rps=settings.rate_limit_global_rps,
+        client_rps=settings.rate_limit_client_rps,
+        known_tools=TOOL_NAMES,
         redis_url=settings.redis_url,
     )
-    set_limiter(limiter)
 
-    mcp = FastMCP("HNF1B-db", instructions=SERVER_INSTRUCTIONS)
+    @asynccontextmanager
+    async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, Any]]:
+        """Close the upstream and Redis connections on shutdown."""
+        try:
+            yield {}
+        finally:
+            await client.aclose()
+            await limiter.aclose()
+
+    mcp = FastMCP("HNF1B-db", instructions=SERVER_INSTRUCTIONS, lifespan=lifespan)
     mcp.add_middleware(RateLimitMiddleware(limiter))
     mcp.add_middleware(ErrorEnvelopeMiddleware())
     register_all(mcp, client)
@@ -402,8 +455,38 @@ def build_app(settings: Settings | None = None) -> FastMCP:
     return mcp
 
 
+def _http_middleware(settings: Settings) -> list[Middleware]:
+    """Return the ASGI middleware of the HTTP transport, outermost first."""
+    middleware = [
+        Middleware(EndpointAliasMiddleware),
+        Middleware(
+            ClientAddressMiddleware,
+            trusted_proxies=settings.trusted_proxy_networks,
+        ),
+        Middleware(
+            OriginValidationMiddleware,
+            allowed_origins=settings.allowed_origins,
+            require_origin=settings.require_origin,
+        ),
+    ]
+    if settings.api_key:
+        middleware.append(Middleware(BearerAuthMiddleware, api_key=settings.api_key))
+    return middleware
+
+
+#: Transport options shared by :func:`build_http_app` and :func:`main`. The
+#: endpoint is mounted at the root so clients can connect to the bare subdomain
+#: (https://mcp.hnf1b.org). ``/health`` still resolves because FastMCP registers
+#: custom routes ahead of the transport mount.
+_HTTP_OPTIONS: dict[str, Any] = {
+    "path": "/",
+    "stateless_http": True,
+    "json_response": True,
+}
+
+
 def build_http_app(settings: Settings | None = None) -> Starlette:
-    """Build the ASGI app with Origin validation middleware applied.
+    """Build the ASGI app with the HTTP middleware applied.
 
     Args:
         settings: Optional settings override; loaded from the environment when
@@ -413,54 +496,23 @@ def build_http_app(settings: Settings | None = None) -> Starlette:
         A Starlette ASGI application ready to serve over HTTP transport.
     """
     settings = settings or get_settings()
-    mcp = build_app(settings)
-    middleware = [
-        Middleware(
-            OriginValidationMiddleware,
-            allowed_origins=settings.allowed_origins,
-            require_origin=settings.require_origin,
-        )
-    ]
-    if settings.api_key:
-        middleware.append(Middleware(BearerAuthMiddleware, api_key=settings.api_key))
-
-    app = mcp.http_app(
-        # Mount the streamable-HTTP endpoint at the root so clients connect to
-        # the bare subdomain (https://mcp.hnf1b.org) instead of the redundant
-        # ".../mcp" suffix. The ``/health`` custom route still resolves because
-        # FastMCP registers custom routes ahead of the transport mount.
-        path="/",
-        stateless_http=True,
-        json_response=True,
-        middleware=middleware,
+    return build_app(settings).http_app(
+        middleware=_http_middleware(settings), **_HTTP_OPTIONS
     )
-    return app
 
 
 def main() -> None:
     """Run the HNF1B MCP server over HTTP transport."""
     settings = get_settings()
-    mcp = build_app(settings)
-    middleware = [
-        Middleware(
-            OriginValidationMiddleware,
-            allowed_origins=settings.allowed_origins,
-            require_origin=settings.require_origin,
-        )
-    ]
-    if settings.api_key:
-        middleware.append(Middleware(BearerAuthMiddleware, api_key=settings.api_key))
-
-    mcp.run(
+    build_app(settings).run(
         transport="http",
         host=settings.host,
         port=settings.port,
-        # Serve the MCP endpoint at the root path (see build_http_app). This is
-        # the production entrypoint (console script ``hnf1b-mcp``).
-        path="/",
-        stateless_http=True,
-        json_response=True,
-        middleware=middleware,
+        middleware=_http_middleware(settings),
+        # uvicorn would otherwise rewrite the peer address from X-Forwarded-For
+        # for loopback peers, bypassing HNF1B_MCP_TRUSTED_PROXIES.
+        uvicorn_config={"proxy_headers": False},
+        **_HTTP_OPTIONS,
     )
 
 

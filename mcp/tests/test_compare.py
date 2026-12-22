@@ -12,8 +12,10 @@ import pytest
 import respx
 
 from hnf1b_mcp.client.api_client import ApiClient
-from hnf1b_mcp.services.compare import compare_phenotypes
+from hnf1b_mcp.services.compare import _fisher_exact_two_sided, compare_phenotypes
 from hnf1b_mcp.services.errors import McpToolError
+
+from .backend_shapes import carriers
 
 BASE = "http://api.test/api/v2"
 
@@ -323,3 +325,50 @@ async def test_compare_phenotypes_rejects_bad_top_n():
     with pytest.raises(McpToolError):
         await compare_phenotypes(c, ["v1"], top_n=0)
     await c.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Whole cohorts, distinct people, p-values
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_compare_counts_the_whole_cohort_beyond_one_page():
+    _mock_all_variants([("ga4gh:VA.A", "Var1")])
+    rows = [_carrier(f"p{i}", [("HP:1", "F", False)]) for i in range(1_300)]
+    respx.get(f"{BASE}/phenopackets/by-variant/ga4gh:VA.A").mock(
+        side_effect=carriers(rows)
+    )
+    c = ApiClient(base_url=BASE)
+    result = await compare_phenotypes(c, ["Var1"])
+    await c.aclose()
+    assert result["groups"][0]["n"] == 1_300
+    assert result["features"][0]["by_group"]["g0"] == [1_300, 0, 0, 1.0]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_compare_counts_a_person_once_per_term():
+    """Repeated annotations are one person; present wins over excluded."""
+    _mock_all_variants([("ga4gh:VA.A", "Var1")])
+    rows = [
+        _carrier("p1", [("HP:1", "F", True), ("HP:1", "F", False)]),
+        _carrier("p2", [("HP:1", "F", False), ("HP:1", "F", False)]),
+        _carrier("p3", [("HP:1", "F", True), ("HP:1", "F", True)]),
+        _carrier("p4", []),
+    ]
+    respx.get(f"{BASE}/phenopackets/by-variant/ga4gh:VA.A").mock(
+        side_effect=carriers(rows)
+    )
+    c = ApiClient(base_url=BASE)
+    result = await compare_phenotypes(c, ["Var1"])
+    await c.aclose()
+    assert result["features"][0]["by_group"]["g0"] == [2, 1, 1, 0.667]
+
+
+def test_small_p_value_is_not_rounded_to_zero():
+    p = _fisher_exact_two_sided(100, 0, 0, 100)
+    assert p is not None
+    assert 0 < p < 1e-50
+    assert _fisher_exact_two_sided(5, 0, 0, 5) == 0.007937

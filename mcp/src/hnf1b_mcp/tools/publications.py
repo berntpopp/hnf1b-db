@@ -38,6 +38,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
         year: int | None = None,
         has_doi: bool | None = None,
         page_size: int = 25,
+        offset: int = 0,
         sort: PublicationSort | None = None,
         citing_pmid: str | None = None,
         include_citing_individuals: bool = False,
@@ -64,6 +65,9 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 when ``False``, return only those without.  ``None`` disables
                 the filter.
             page_size: Number of publications per page (default 25, max 1000).
+            offset: 0-based index of the first result; pass the returned
+                ``next_offset`` to read on.  Also pages the citing ids when
+                ``include_citing_individuals=True``.
             sort: Sort the result set by one of the sortable fields:
                 ``phenopacket_count``, ``year``, ``pmid``, ``title``,
                 ``journal``, or ``first_added``. A leading ``-`` means
@@ -83,8 +87,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 ``citing_individuals_truncated`` / ``citing_individuals_note``.
                 Set ``True`` for the full list (still bounded by the response-mode
                 char budget, with the truncation signal in every mode); pass the
-                ids to ``hnf1b_get_individuals``, or use
-                ``hnf1b_find_individuals_by_phenotype`` for the matched cohort.
+                ids to ``hnf1b_get_individuals`` for phenotype detail.
             response_mode: Response verbosity — one of ``minimal``,
                 ``compact``, ``standard``, ``full``.  Defaults to ``compact``.
                 In ``minimal``/``compact`` the redundant ``journal``/``year``/
@@ -107,6 +110,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
             and the ``coverage``/``has_full_text`` full-text flags in every
             mode, plus ``journal``/``year``/``date_confidence`` and the full
             ``abstract`` in standard/full), ``total``, ``page``, ``page_size``,
+            ``offset``, ``returned``, ``has_more``, ``next_offset``,
             ``applied_sort``, ``data_class``, and ``meta``.
         """
         mode = resolve_mode(response_mode)
@@ -118,6 +122,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                     citing_pmid,
                     response_mode=mode,
                     include_citing_individuals=include_citing_individuals,
+                    offset=offset,
                 )
             filters: dict[str, Any] = {}
             if year is not None:
@@ -129,6 +134,7 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 q=q,
                 filters=filters or None,
                 page_size=page_size,
+                offset=offset,
                 sort=sort,
                 response_mode=mode,
             )

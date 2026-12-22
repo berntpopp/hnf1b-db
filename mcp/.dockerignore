@@ -1,0 +1,20 @@
+# Everything the images do not need. The Dockerfiles copy only pyproject.toml,
+# uv.lock and src/; without this file the local .venv is sent to the build too.
+.venv/
+**/__pycache__/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.env
+.env.*
+contract/
+scripts/
+tests/
+Dockerfile*
+Makefile
+*.md
+!src/**/*.md
+.gitignore
+.dockerignore

@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..client.paths import build_path
+from ..config import char_budget
 from ..contract._generated_paths import (
     REFERENCE_GENES_BY_SYMBOL,
     REFERENCE_GENES_BY_SYMBOL_DOMAINS,
@@ -117,7 +118,7 @@ async def get_gene_context(
 
     try:
         gene: dict[str, Any] = await client.get(
-            REFERENCE_GENES_BY_SYMBOL.format(symbol=gene_symbol), params=params
+            build_path(REFERENCE_GENES_BY_SYMBOL, symbol=gene_symbol), params=params
         )
     except McpToolError as exc:
         # The shared client raises a generic, value-less not_found on 404. Re-raise
@@ -149,7 +150,7 @@ async def get_gene_context(
 
     if include_transcripts:
         raw_transcripts: list[Any] = await client.get(
-            REFERENCE_GENES_BY_SYMBOL_TRANSCRIPTS.format(symbol=gene_symbol),
+            build_path(REFERENCE_GENES_BY_SYMBOL_TRANSCRIPTS, symbol=gene_symbol),
             params=params,
         )
         transcripts: list[dict[str, Any]] = []
@@ -169,7 +170,7 @@ async def get_gene_context(
 
     if include_domains:
         domains_response: dict[str, Any] = await client.get(
-            REFERENCE_GENES_BY_SYMBOL_DOMAINS.format(symbol=gene_symbol),
+            build_path(REFERENCE_GENES_BY_SYMBOL_DOMAINS, symbol=gene_symbol),
             params=params,
         )
         domains: list[Any] = domains_response.get("domains", [])
@@ -200,8 +201,7 @@ async def get_gene_context(
 
     # Token-cost control: trim the (potentially long) transcript/domain lists to
     # the response_mode budget rather than returning them unbounded.
-    settings = Settings()
-    max_chars = min(settings.mode_char_budgets.get(response_mode, 12000), _HARD_CAP)
+    max_chars = min(char_budget(response_mode), _HARD_CAP)
     result, dropped = apply_budget(result, max_chars, ["transcripts", "domains"])
     if dropped is not None:
         result["_dropped"] = dropped
