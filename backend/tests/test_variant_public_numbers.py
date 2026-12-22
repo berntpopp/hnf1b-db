@@ -86,9 +86,9 @@ async def test_unnumbered_variants_get_a_stable_fallback(
     db_session, admin_user, numbers
 ):
     """Rows written around the trigger are still listed, without a collision."""
-    await publish(
-        db_session, admin_user, [record(variant(f"c.{i}A>G")) for i in (100, 200, 300)]
-    )
+    # One commit each: within a commit the order of assignment is not defined.
+    for i in (100, 200, 300):
+        await publish(db_session, admin_user, [record(variant(f"c.{i}A>G"))], f"n{i}")
     await db_session.execute(
         text("DELETE FROM variant_public_numbers WHERE variant_number <> 2")
     )
