@@ -718,3 +718,22 @@ async def test_paging_loses_no_record_created_at_the_same_time(
     if skip == "offset":
         by_id = "SELECT phenopacket_id FROM phenopackets ORDER BY id DESC"
         assert seen == list(await db_session.scalars(text(by_id)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "?page[number]={}",
+        "review-queue?page[number]={}",
+        "by-variant/var-1?offset={}",
+        "by-publication/PMID:123?skip={}",
+        "PAGE-1/revisions?page[number]={}",
+    ],
+)
+async def test_absurd_page_is_a_client_error(async_client, curator_headers, path):
+    """An offset beyond 64 bits used to fail inside PostgreSQL."""
+    response = await async_client.get(
+        f"{BASE}/{path.format(10**19)}", headers=curator_headers
+    )
+    assert response.status_code == 422, response.text
