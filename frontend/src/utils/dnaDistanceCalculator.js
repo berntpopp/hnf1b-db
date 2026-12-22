@@ -243,34 +243,6 @@ export class DNADistanceCalculator {
   }
 
   /**
-   * Calculate distances for all variants
-   * @param {Array} variants - Array of variant objects with aaPosition
-   * @param {boolean} useSidechainDistance - Use sidechain atoms for distance calculation
-   * @returns {Map} - Map of variant_id to distance info
-   */
-  calculateAllDistances(variants, useSidechainDistance = true) {
-    const results = new Map();
-
-    for (const variant of variants) {
-      if (!variant.aaPosition) continue;
-
-      const distanceInfo = this.calculateResidueToHelixDistance(
-        variant.aaPosition,
-        useSidechainDistance
-      );
-
-      if (distanceInfo) {
-        results.set(variant.variant_id || variant.aaPosition.toString(), {
-          ...distanceInfo,
-          variant,
-        });
-      }
-    }
-
-    return results;
-  }
-
-  /**
    * Get coordinates for drawing a distance line between residue and DNA
    * @param {number} residueNumber - Residue number
    * @param {boolean} useSidechainDistance - Use sidechain atoms
@@ -296,57 +268,6 @@ export class DNADistanceCalculator {
       distanceFormatted: distanceInfo.distanceFormatted,
       category: distanceInfo.category,
       color: distanceInfo.color,
-    };
-  }
-
-  /**
-   * Get statistics about distances for a set of variants
-   * @param {Map} distances - Map from calculateAllDistances
-   * @returns {Object} - Statistics summary
-   */
-  static getDistanceStatistics(distances) {
-    const values = [];
-    const categories = { close: 0, medium: 0, far: 0 };
-
-    distances.forEach((info) => {
-      if (info.distance !== null && info.distance !== undefined) {
-        values.push(info.distance);
-        categories[info.category]++;
-      }
-    });
-
-    if (values.length === 0) {
-      return null;
-    }
-
-    values.sort((a, b) => a - b);
-
-    const sum = values.reduce((a, b) => a + b, 0);
-    const mean = sum / values.length;
-
-    // Median
-    const mid = Math.floor(values.length / 2);
-    const median = values.length % 2 !== 0 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
-
-    // Standard deviation
-    const squaredDiffs = values.map((v) => Math.pow(v - mean, 2));
-    const avgSquaredDiff = squaredDiffs.reduce((a, b) => a + b, 0) / values.length;
-    const stdDev = Math.sqrt(avgSquaredDiff);
-
-    // Quartiles
-    const q1Index = Math.floor(values.length * 0.25);
-    const q3Index = Math.floor(values.length * 0.75);
-
-    return {
-      count: values.length,
-      min: values[0],
-      max: values[values.length - 1],
-      mean: mean,
-      median: median,
-      stdDev: stdDev,
-      q1: values[q1Index],
-      q3: values[q3Index],
-      categories,
     };
   }
 }
