@@ -103,7 +103,7 @@ All settings use the prefix `HNF1B_MCP_`.
 | `HNF1B_MCP_ALLOWED_ORIGINS` | `https://claude.ai,https://claude.com` | Comma-separated allowlist for the `Origin` header (browser clients). Clients without an `Origin` header are allowed unless `HNF1B_MCP_REQUIRE_ORIGIN` is set. |
 | `HNF1B_MCP_REQUIRE_ORIGIN` | `false` | Also refuse requests without an `Origin` header (`/health` excepted). |
 | `HNF1B_MCP_API_KEY` | *(none)* | When set, requests need `Authorization: Bearer <key>` (`/health` excepted). |
-| `HNF1B_MCP_RATE_LIMIT_CLIENT_RPS` | `5.0` | Tool calls per second for one client address; bursts of four seconds' worth are allowed. |
+| `HNF1B_MCP_RATE_LIMIT_CLIENT_RPS` | `5.0` | Tool calls per second for one client address; short bursts are allowed: four seconds' worth when counted in process, ten with Redis. Each tool also has its own burst budget per client. |
 | `HNF1B_MCP_RATE_LIMIT_GLOBAL_RPS` | `50.0` | Tool calls per second for the whole server. |
 | `HNF1B_MCP_TRUSTED_PROXIES` | *(none)* | Comma-separated addresses or CIDR ranges of your reverse proxy. Only these may state the client address in `X-Forwarded-For` / `X-Real-IP`. **Set it behind a proxy**, otherwise all users share one client limit. |
 | `HNF1B_MCP_REDIS_URL` | *(none)* | Optional Redis URL to share the rate-limit counters between server processes. Not used for caching. When unset or unreachable, limits are counted in process. |
