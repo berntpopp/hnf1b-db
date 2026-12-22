@@ -14,7 +14,7 @@ from ..contract._generated_paths import SEARCH_GLOBAL
 from .errors import McpToolError
 
 #: Largest page the backend's global search serves.
-_MAX_LIMIT = 100
+MAX_LIMIT = 100
 
 # Recognised entity types understood by this service.
 _VALID_TYPES = frozenset({"individual", "variant", "publication", "gene"})
@@ -206,10 +206,10 @@ async def search(
             argument="query",
         )
 
-    if not 1 <= limit <= _MAX_LIMIT:
+    if not 1 <= limit <= MAX_LIMIT:
         raise McpToolError(
             "invalid_input",
-            f"limit must be between 1 and {_MAX_LIMIT}",
+            f"limit must be between 1 and {MAX_LIMIT}",
             argument="limit",
         )
 

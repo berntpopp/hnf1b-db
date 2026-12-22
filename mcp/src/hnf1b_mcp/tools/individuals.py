@@ -34,9 +34,6 @@ _LEGACY_PAGE = 100
 #: unbounded crawl. Far above the size of the cohort.
 _MAX_IDS_PER_TERM = 5000
 
-#: Most distinct HPO terms per call; each one costs at least one search request.
-_MAX_HPO_IDS = 20
-
 
 async def _collect_matches(
     client: ApiClient, hpo_id: str, include_excluded: bool
@@ -345,11 +342,11 @@ def register(mcp: FastMCP, client: ApiClient | None) -> None:
                 )
 
             terms = list(dict.fromkeys(hpo_ids))
-            if not 1 <= len(terms) <= _MAX_HPO_IDS:
+            if not 1 <= len(terms) <= individuals_service.MAX_HPO_IDS:
                 raise McpToolError(
                     "invalid_input",
-                    f"hpo_ids needs 1 to {_MAX_HPO_IDS} distinct terms,"
-                    f" got {len(terms)}",
+                    f"hpo_ids needs 1 to {individuals_service.MAX_HPO_IDS} distinct"
+                    f" terms, got {len(terms)}",
                     field="hpo_ids",
                 )
             size = check_window(

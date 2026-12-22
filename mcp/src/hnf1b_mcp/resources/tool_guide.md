@@ -7,7 +7,7 @@
 | `hnf1b_get_capabilities` | Retrieve server capabilities, limits, error codes, and this guide. Recommended (not required) for cold-session orientation; per-tool `filterable_fields` let clients build valid calls directly, and a warm client can compare `capabilities_version` and `tool_guide_version` before re-fetching. |
 | `hnf1b_search` | Unified free-text discovery across individuals, variants, and publications (and genes). Returns typed ID hits; each hit carries a `resolve_with` object naming the exact tool + argument to fetch its content. |
 | `hnf1b_get_individual` | Retrieve the full phenopacket record for a single individual by `phenopacket_id`. |
-| `hnf1b_get_individuals` | Retrieve multiple phenopacket records in one call given a list of `phenopacket_id` values (batch fetch). |
+| `hnf1b_get_individuals` | Retrieve up to 200 records in one call by `ids`, or list the cohort (id stubs, or content with `expand=true`) filtered by `sex` / `has_variants`. |
 | `hnf1b_find_individuals_by_phenotype` | Find individuals with a specific set of HPO term IDs. Caller supplies exact HPO IDs; v1 does not resolve free-text HPO labels. |
 | `hnf1b_search_variants` | Search variant records by gene, HGVS notation, variant type, or ACMG class. Returns a paginated list of matching variant IDs and summaries. |
 | `hnf1b_get_variant` | Retrieve the full record for a single variant by `variant_id`, including all associated interpretation details. |
@@ -39,12 +39,15 @@ phenopacket detail, including observed and excluded phenotype assertions.
 
 ### `hnf1b_get_individuals`
 
-Use to batch-fetch multiple phenopacket records from an ordered `ids` list.
+Use to batch-fetch up to 200 phenopacket records from an ordered `ids` list, or to
+list the cohort. A listing returns id stubs unless you pass `expand=true` or name
+content `fields`. `fields` selects from the whole record in every mode; names that
+do not exist are listed in `meta.unknown_fields`.
 
 ### `hnf1b_find_individuals_by_phenotype`
 
 Use when you have exact HPO IDs and want the matching cohort by `match_mode`
-(`any` union or `all` intersection).
+(`any` union or `all` intersection). Accepts 1 to 20 distinct terms.
 
 ### `hnf1b_search_variants`
 
@@ -54,7 +57,9 @@ consequence, type, domain, gene, query text, or carrier count.
 ### `hnf1b_get_variant`
 
 Use when you have a canonical `variant_id` or accepted `simple_id` and need the
-variant record plus carrier counts and sampled carrier IDs.
+variant record plus carrier counts and sampled carrier IDs. For phenotype detail,
+pass the carrier IDs to `hnf1b_get_individuals`. `classification_conflict: true`
+means that reports disagree; the most severe classification is then shown.
 
 ### `hnf1b_get_gene_context`
 
@@ -84,7 +89,8 @@ before phenotype searches.
 ### `hnf1b_compare_phenotypes`
 
 Use for genotype-phenotype comparison across carrier cohorts for up to 10
-variants, including observed, excluded, unknown, and recorded-rate fields.
+variants, including observed, excluded, unknown, and recorded-rate fields. Every
+count is a number of distinct individuals.
 
 ## Canonical Workflows
 
@@ -181,7 +187,18 @@ All data-returning tools accept a `response_mode` parameter:
 Use `dry_run=True` with `hnf1b_get_statistics` to preview payload cost before
 requesting large aggregates.
 
+## Paging
+
+Lists of individuals, cohorts, publications and variants return `total`, `offset`,
+`returned`, `has_more` and `next_offset`. To read on, repeat the call with
+`offset` set to `next_offset` until `has_more` is false. `returned` can be smaller
+than `page_size` when the answer was shortened to its char budget; `next_offset`
+then points at the first record left out, so nothing is skipped.
+
 ## Error Codes
+
+Failed calls set the protocol flag `isError` and carry `error.code`,
+`error.message` and, where useful, `error.hint`.
 
 | Code | Meaning |
 |---|---|

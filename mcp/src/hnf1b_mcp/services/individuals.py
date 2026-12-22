@@ -35,6 +35,8 @@ MAX_RECORD_PAGE_SIZE = 100
 #: Most ids accepted by one batch call, and how many go into one upstream request.
 MAX_IDS = 200
 _BATCH_CHUNK = 100
+#: Most distinct HPO terms per cohort query; each costs at least one request.
+MAX_HPO_IDS = 20
 
 # Per-mode field policy for a shaped individual record. ``full`` keeps every
 # field (identity projection); the narrower modes drop the largest sections so

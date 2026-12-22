@@ -54,6 +54,8 @@ Workflow primer:
      `hnf1b_get_publications`, or `hnf1b_get_statistics`.
   4. Use `response_mode` (minimal | compact | standard | full) to control
      token cost; start compact and widen only if needed.
+  5. Lists are paged: while `has_more` is true, repeat the call with `offset`
+     set to the returned `next_offset`.
 
 Citation contract: every factual claim derived from a record MUST cite the
 record's stable identifier and, where present, the `recommended_citation`

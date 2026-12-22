@@ -15,12 +15,20 @@ from hnf1b_mcp.contract import (
 )
 from hnf1b_mcp.services.dataclass import DataClass
 from hnf1b_mcp.services.errors import ERROR_CODES
-from hnf1b_mcp.services.publications import PUBLICATION_SORT_FIELDS
+from hnf1b_mcp.services.individuals import (
+    MAX_HPO_IDS,
+    MAX_IDS,
+    MAX_RECORD_PAGE_SIZE,
+    MAX_STUB_PAGE_SIZE,
+)
+from hnf1b_mcp.services.publications import MAX_PAGE_SIZE, PUBLICATION_SORT_FIELDS
 from hnf1b_mcp.services.resources import load_resource
+from hnf1b_mcp.services.search import MAX_LIMIT
 from hnf1b_mcp.services.statistics import _VALID_METRICS
 from hnf1b_mcp.services.terms import _VALID_VOCABULARIES
 from hnf1b_mcp.services.variants import (
     _CARRIER_SAMPLE_SIZE,
+    _MAX_PAGE_SIZE,
     CARRIER_COUNT_BASIS,
     CARRIER_COUNT_NOTE,
     VARIANT_SORT_FIELDS,
@@ -44,7 +52,8 @@ _TOOLS: list[dict[str, str]] = [
             "publications (default) — also genes. Returns typed ID hits; each "
             "hit carries a 'resolve_with' {tool, argument, value} naming exactly "
             "how to fetch its authoritative content, plus a numeric 'score' "
-            "(relevance, higher = better) for ranking. Pass types=[...] to scope."
+            "(relevance, higher = better) for ranking. totals/total give the true "
+            "match counts per type. Pass types=[...] to scope."
         ),
     },
     {
@@ -63,8 +72,9 @@ _TOOLS: list[dict[str, str]] = [
     {
         "name": "hnf1b_get_individuals",
         "summary": (
-            "Batch-fetch multiple phenopacket records in one call given a "
-            "list of phenopacket IDs via the `ids` parameter."
+            "Fetch up to 200 phenopacket records in one call via `ids`, or list "
+            "the cohort filtered by sex/has_variants: id stubs by default, "
+            "record content with expand=true or `fields`. Page with `offset`."
         ),
     },
     {
@@ -73,7 +83,7 @@ _TOOLS: list[dict[str, str]] = [
             "Find individuals by a set of HPO term IDs via `hpo_ids`, combined "
             "by `match_mode`: 'any' (default, OR/union — carries any term) or "
             "'all' (AND/intersection — carries every term). Returns the matched "
-            "cohort with the FULL match `total` and `has_more`. Caller supplies "
+            "cohort with the FULL match `total`; page with `offset`. Caller supplies "
             "exact HPO IDs; v1 does not resolve free text (use "
             "hnf1b_resolve_terms first)."
         ),
@@ -198,8 +208,13 @@ _CANONICAL_WORKFLOWS: list[str] = [
 ]
 
 _LIMITS: dict[str, int] = {
-    "phenopackets_page_size_max": 1000,
-    "variants_page_size_max": 500,
+    "phenopackets_page_size_max": MAX_STUB_PAGE_SIZE,
+    "phenopackets_content_page_size_max": MAX_RECORD_PAGE_SIZE,
+    "phenopackets_ids_max": MAX_IDS,
+    "hpo_ids_max": MAX_HPO_IDS,
+    "publications_page_size_max": MAX_PAGE_SIZE,
+    "search_limit_max": MAX_LIMIT,
+    "variants_page_size_max": _MAX_PAGE_SIZE,
     "default_page_size": 25,
 }
 
@@ -517,7 +532,11 @@ def get_capabilities() -> dict[str, Any]:
         "pagination_semantics": (
             "List/search 'total' is the full count AFTER all filters are applied "
             "server-side (post-filter), so 'total' and 'has_more' stay trustworthy "
-            "across pages — never just the current page's count. "
+            "across pages — never just the current page's count. Page through "
+            "individuals, cohorts, publications and variants with offset: pass "
+            "the returned next_offset until has_more is false. has_more counts "
+            "the records actually returned, so nothing is skipped when an answer "
+            "was trimmed to its char budget. "
             "hnf1b_search_variants also returns filtered_count (== total) when a "
             "consequence filter is active."
         ),
