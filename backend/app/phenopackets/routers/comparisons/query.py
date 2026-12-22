@@ -1,126 +1,104 @@
-"""Phenotype distribution query for the comparisons router.
-
-Builds the CTE chain that:
-
-1. Classifies each variant into one of two groups (``group1_condition``
-   / ``group2_condition`` coming from :mod:`variant_sql`).
-2. Explodes each variant x phenotypic feature into one row with
-   ``is_present`` / ``is_absent`` flags.
-3. Aggregates per-phenotype counts per group, then pivots into the
-   four-count layout the Fisher's exact test needs.
-4. Filters phenotypes below ``:min_prevalence``.
-
-Extracted from the monolithic ``comparisons.py`` during Wave 4.
-"""
+"""Phenotype distribution query for the comparisons router."""
 # ruff: noqa: E501 - SQL queries are more readable when not line-wrapped
 
 from __future__ import annotations
+
+from ..aggregations.sql_fragments import (
+    GI_VARIATION_DESCRIPTOR,
+    PUBLIC_FILTER_FRAGMENT,
+    is_pathogenic_sql,
+    variant_class_sql,
+    variant_facts_sql,
+)
 
 
 def build_phenotype_distribution_query(
     group1_condition: str, group2_condition: str
 ) -> str:
-    """Assemble the full SQL used by ``/compare/variant-types``.
+    """Assemble the SQL counting *people* per phenotype and group.
 
-    Returns the query text ready to be wrapped in a SQLAlchemy
-    :func:`sqlalchemy.text` and executed with a ``min_prevalence``
-    bind parameter.
+    The unit is the person, not the variant or the feature entry: Fisher's exact test
+    assumes independent observations, so counting somebody once per variant would
+    inflate significance.
+
+    Args:
+        group1_condition: SQL over the per-person flags, from :mod:`variant_sql`
+        group2_condition: Same for the second group
+
+    Returns:
+        SQL yielding one row per phenotype (``hpo_id``, ``hpo_label`` and the number
+        of people with the term recorded present / excluded in each group). Every row
+        repeats ``group1_count`` and ``group2_count``; when the groups have no
+        phenotype at all, a single row with a NULL ``hpo_id`` carries them.
     """
-    return (
-        """
-    WITH variant_classification AS (
-        -- Classify each VARIANT (not phenopacket) into group 1 or group 2.
-        -- Matches R: one row per variant per individual (variant-level counting).
+    return f"""
+    WITH variants AS (
         SELECT
-            p.phenopacket_id,
-            p.id as phenopacket_internal_id,
-            gen_interp.value#>>'{variantInterpretation,variationDescriptor,id}' as variant_id,
-            CASE
-                WHEN """
-        + group1_condition
-        + """ THEN 'group1'
-                WHEN """
-        + group2_condition
-        + """ THEN 'group2'
-                ELSE NULL
-            END as variant_group
+            r.id AS revision_id,
+            vf.sv_type,
+            {variant_class_sql("vf")} AS variant_class
         FROM phenopackets p
-        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-             jsonb_array_elements(r.content_jsonb->'interpretations') AS interp,
-             jsonb_array_elements(interp.value#>'{diagnosis,genomicInterpretations}') AS gen_interp
-        WHERE p.deleted_at IS NULL
-          AND p.state = 'published'
-          AND p.head_published_revision_id IS NOT NULL
-          AND COALESCE(
-              gen_interp.value->'variantInterpretation'->>'acmgPathogenicityClassification',
-              gen_interp.value->>'interpretationStatus'
-          ) IN ('PATHOGENIC', 'LIKELY_PATHOGENIC')
+        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
+        CROSS JOIN LATERAL jsonb_array_elements(r.content_jsonb->'interpretations') AS interp
+        CROSS JOIN LATERAL jsonb_array_elements(interp->'diagnosis'->'genomicInterpretations') AS gi
+        CROSS JOIN {variant_facts_sql(GI_VARIATION_DESCRIPTOR)} AS vf
+        WHERE {PUBLIC_FILTER_FRAGMENT}
+          AND {is_pathogenic_sql("gi")}
     ),
-    variant_phenotype_matrix AS (
-        -- Create a matrix of: variant_id x phenotype x present/absent.
-        -- Each row represents one variant observation with one phenotype.
-        -- CRITICAL: Each variant (genomic_interpretation) creates separate rows.
+    people AS (
         SELECT
-            ROW_NUMBER() OVER (ORDER BY vc.phenopacket_internal_id, vc.variant_id) as variant_phenotype_id,
-            vc.phenopacket_internal_id,
-            vc.variant_id,
-            vc.variant_group,
-            pf.value#>>'{type, id}' as hpo_id,
-            pf.value#>>'{type, label}' as hpo_label,
-            NOT COALESCE((pf.value->>'excluded')::boolean, false) as is_present,
-            COALESCE((pf.value->>'excluded')::boolean, false) as is_absent
-        FROM variant_classification vc
-        JOIN phenopackets p ON p.id = vc.phenopacket_internal_id
-        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-             jsonb_array_elements(r.content_jsonb->'phenotypicFeatures') AS pf
-        WHERE vc.variant_group IS NOT NULL
+            revision_id,
+            BOOL_OR(variant_class = 'CNV') AS has_cnv,
+            BOOL_OR(variant_class = 'CNV' AND sv_type = 'DEL') AS has_cnv_deletion,
+            BOOL_OR(variant_class = 'CNV' AND sv_type = 'DUP') AS has_cnv_duplication,
+            BOOL_OR(variant_class = 'Truncating') AS has_truncating
+        FROM variants
+        GROUP BY revision_id
     ),
-    phenotype_counts AS (
-        -- Count for each phenotype: how many variants have it (yes) vs don't (no),
-        -- grouped by variant_group (T/nT) and hpo_id.
+    grouped AS (
+        SELECT
+            revision_id,
+            CASE
+                WHEN {group1_condition} THEN 1
+                WHEN {group2_condition} THEN 2
+            END AS group_number
+        FROM people
+    ),
+    group_sizes AS (
+        SELECT
+            COUNT(*) FILTER (WHERE group_number = 1) AS group1_count,
+            COUNT(*) FILTER (WHERE group_number = 2) AS group2_count
+        FROM grouped
+    ),
+    person_phenotypes AS (
+        -- One row per person and term. "Present" wins when a person has the term
+        -- both present and excluded, e.g. at different visits.
+        SELECT
+            g.revision_id,
+            g.group_number,
+            pf->'type'->>'id' AS hpo_id,
+            MAX(pf->'type'->>'label') AS hpo_label,
+            BOOL_OR(NOT COALESCE((pf->>'excluded')::boolean, false)) AS is_present
+        FROM grouped g
+        JOIN phenopacket_revisions r ON r.id = g.revision_id
+        CROSS JOIN LATERAL jsonb_array_elements(r.content_jsonb->'phenotypicFeatures') AS pf
+        WHERE g.group_number IS NOT NULL
+          AND pf->'type'->>'id' IS NOT NULL
+        GROUP BY g.revision_id, g.group_number, pf->'type'->>'id'
+    ),
+    phenotypes AS (
         SELECT
             hpo_id,
-            MAX(hpo_label) as hpo_label,
-            variant_group,
-            SUM(CASE WHEN is_present THEN 1 ELSE 0 END) as present_count,
-            SUM(CASE WHEN is_absent THEN 1 ELSE 0 END) as absent_count
-        FROM variant_phenotype_matrix
-        GROUP BY hpo_id, variant_group
-    ),
-    phenotype_aggregated AS (
-        -- Pivot to get yes.T, no.T, yes.nT, no.nT for each phenotype.
-        SELECT
-            hpo_id,
-            MAX(hpo_label) as hpo_label,
-            MAX(CASE WHEN variant_group = 'group1' THEN present_count ELSE 0 END) as group1_present,
-            MAX(CASE WHEN variant_group = 'group1' THEN absent_count ELSE 0 END) as group1_absent,
-            MAX(CASE WHEN variant_group = 'group1' THEN present_count + absent_count ELSE 0 END) as group1_total,
-            MAX(CASE WHEN variant_group = 'group2' THEN present_count ELSE 0 END) as group2_present,
-            MAX(CASE WHEN variant_group = 'group2' THEN absent_count ELSE 0 END) as group2_absent,
-            MAX(CASE WHEN variant_group = 'group2' THEN present_count + absent_count ELSE 0 END) as group2_total
-        FROM phenotype_counts
+            COALESCE(MAX(hpo_label), hpo_id) AS hpo_label,
+            COUNT(*) FILTER (WHERE group_number = 1 AND is_present) AS group1_present,
+            COUNT(*) FILTER (WHERE group_number = 1 AND NOT is_present) AS group1_absent,
+            COUNT(*) FILTER (WHERE group_number = 2 AND is_present) AS group2_present,
+            COUNT(*) FILTER (WHERE group_number = 2 AND NOT is_present) AS group2_absent
+        FROM person_phenotypes
         GROUP BY hpo_id
-        HAVING MAX(CASE WHEN variant_group = 'group1' THEN present_count + absent_count ELSE 0 END) > 0
-           AND MAX(CASE WHEN variant_group = 'group2' THEN present_count + absent_count ELSE 0 END) > 0
     )
-    SELECT
-        hpo_id,
-        hpo_label,
-        group1_present,
-        group1_absent,
-        group1_total,
-        CASE WHEN group1_total > 0
-             THEN (group1_present::float / group1_total * 100)
-             ELSE 0 END as group1_percentage,
-        group2_present,
-        group2_absent,
-        group2_total,
-        CASE WHEN group2_total > 0
-             THEN (group2_present::float / group2_total * 100)
-             ELSE 0 END as group2_percentage
-    FROM phenotype_aggregated
-    WHERE (group1_present::float / NULLIF(group1_total, 0) >= :min_prevalence
-           OR group2_present::float / NULLIF(group2_total, 0) >= :min_prevalence)
-    ORDER BY hpo_id
+    SELECT group_sizes.*, phenotypes.*
+    FROM group_sizes
+    LEFT JOIN phenotypes ON TRUE
+    ORDER BY phenotypes.hpo_id
     """
-    )
