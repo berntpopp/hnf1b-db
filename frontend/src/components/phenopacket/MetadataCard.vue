@@ -177,6 +177,8 @@
 </template>
 
 <script>
+import { getPublicationMetadata } from '@/api';
+
 export default {
   name: 'MetadataCard',
   props: {
@@ -235,8 +237,10 @@ export default {
       });
     },
   },
-  mounted() {
-    this.fetchPublicationYears();
+  watch: {
+    // The years are visible only in the open panel, so they load with it.
+    expanded: 'fetchPublicationYears',
+    metaData: 'fetchPublicationYears',
   },
   methods: {
     formatDate(dateString) {
@@ -274,57 +278,33 @@ export default {
       return pmidId.replace('PMID:', '');
     },
 
+    /**
+     * Publication years from our own backend. The browser must not ask NCBI:
+     * that would hand every visitor's address to a third party, and the
+     * production CSP blocks it.
+     */
     async fetchPublicationYears() {
-      // Extract PMIDs from external references
-      if (!this.metaData.externalReferences) return;
+      if (!this.expanded) return;
 
-      const pmidRefs = this.metaData.externalReferences.filter(
-        (ref) => ref.id && ref.id.startsWith('PMID:')
-      );
+      const missing = (this.metaData.externalReferences || [])
+        .map((ref) => ref.id)
+        .filter((id) => id?.startsWith('PMID:') && !(id in this.publicationYears));
 
-      if (pmidRefs.length === 0) return;
-
-      // Fetch years for all PMIDs (batch request)
-      const pmidNumbers = pmidRefs.map((ref) => this.getPmidNumber(ref.id));
-
-      try {
-        const response = await fetch(
-          `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${pmidNumbers.join(',')}&retmode=json`
-        );
-
-        if (!response.ok) {
-          window.logService.warn('Failed to fetch publication years from PubMed', {
-            status: response.status,
-          });
-          return;
-        }
-
-        const data = await response.json();
-
-        // Extract years from response
-        const years = {};
-        pmidRefs.forEach((ref) => {
-          const pmidNum = this.getPmidNumber(ref.id);
-          const pubmedData = data.result?.[pmidNum];
-
-          if (pubmedData?.pubdate) {
-            const yearMatch = pubmedData.pubdate.match(/^\d{4}/);
-            if (yearMatch) {
-              years[ref.id] = yearMatch[0];
-            }
+      await Promise.all(
+        [...new Set(missing)].map(async (id) => {
+          this.publicationYears[id] = null;
+          try {
+            const { data } = await getPublicationMetadata(this.getPmidNumber(id));
+            this.publicationYears[id] = data?.year ?? null;
+          } catch (error) {
+            // Years are an extra; the reference itself is still shown.
+            window.logService.warn('Failed to fetch publication year', {
+              pmid: id,
+              error: error.message,
+            });
           }
-        });
-
-        this.publicationYears = years;
-
-        window.logService.debug('Fetched publication years', {
-          count: Object.keys(years).length,
-        });
-      } catch (error) {
-        window.logService.error('Failed to fetch publication years', {
-          error: error.message,
-        });
-      }
+        })
+      );
     },
   },
 };

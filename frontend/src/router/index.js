@@ -94,7 +94,7 @@ export const routes = [
     name: 'PagePublication',
     component: () =>
       import(/* webpackChunkName: "page-publication" */ '../views/PagePublication.vue'),
-    meta: { title: 'Publication Details' },
+    meta: { title: 'Publication Details', viewKey: (route) => route.path },
   },
   {
     path: '/variants',
