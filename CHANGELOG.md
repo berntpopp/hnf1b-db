@@ -5,6 +5,64 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Fixes from a full audit of the backend, frontend, MCP server and deployment files.
+
+### Upgrade notes
+
+- **Secrets:** outside `ENVIRONMENT=development` the API refuses to start with a `CHANGE_ME*` value, a `JWT_SECRET` under 32 characters or a placeholder `ADMIN_PASSWORD`.
+- **Admin password:** a restart no longer overwrites the admin's password. To reset it, run `python scripts/create_admin_user.py --reset`.
+- **Compose:** production needs Docker Compose 2.24.4 or newer and publishes no host ports. The web app expects the API on its own host: an `.env.docker` that sets `VITE_API_URL` to another host has to be changed and the frontend rebuilt, otherwise reloads keep signing users out.
+- **MCP:** behind a proxy, set `HNF1B_MCP_TRUSTED_PROXIES` to the proxy network (the `make docker-npm*` targets do it), otherwise all users share one rate limit.
+- **Database:** migrations `a1c0f3000001` to `a6c0f00d1a01`. One of them rewrites `phenopacket_revisions` and locks it for that time (about 17 s for 10,000 records).
+- **Removed endpoints:** `/api/v2/clinical/*` and `/api/v2/hpo/*`. Nothing in the web app or MCP server used them.
+
+### Changed numbers
+
+- **Survival:** each person counts once, and only if CKD was assessed for them. Sample sizes, curves and p-values change in every comparison. The axis states that times are ages at report.
+- **CKD chart:** counts people per stage with one denominator; it used to understate them.
+- **Group comparisons:** count people, not annotations, so p-values are usually larger. The default denominator is people for whom the phenotype was reported.
+- **Truncating vs non-truncating:** follows the predicted consequence. Pathogenic missense, UTR, synonymous and stop-loss variants no longer count as truncating.
+- **Conflicting classifications:** a variant reported with different classes shows the most severe one and a conflict marker.
+- **Protein domains:** POU-S is residues 90-173. New consequences: Start Lost, Stop Lost, 5' UTR and 3' UTR.
+- **Variant numbers:** `VarN` numbers are stored and permanent, and searching for one works.
+- **Reference data:** GRCh38 coordinates of HNF1B, its exons and coding region (NM_000458.4), and protein NP_000449.1. New records get HGNC:11630; HGNC:5024 is HNF4A.
+
+### Added
+
+- Curators can discard the draft of a published record. Admins can restore a deleted record (`POST /phenopackets/{id}/restore`, API only).
+- Phenopacket search combines text, filters and sorting, and returns totals.
+- Backups are compressed `pg_dump` archives; restore loads into a new database and swaps it in. A smoke test covers the round trip.
+
+### Changed
+
+- Search matches curated text only: no JSON keys, sex or excluded features. Text search on 10,000 records takes about 0.07 s instead of 3.9 s.
+- Forced syncs never delete stored data. Items that fail are reported as `completed_with_errors`.
+- `/variants/annotate` and `/variants/recode` answer 503 or 429 when Ensembl is the problem; `spdi` is a list.
+- A re-import keeps curator edits and refuses unknown vocabulary, with a list of every bad row.
+- MCP: failed calls set `isError`; limits are 5 calls/s per client and 50/s overall; out-of-range arguments are refused.
+- The production bundle is about 8 MB instead of 23 MB, without source maps.
+
+### Fixed
+
+- Concurrent edits, batch imports, deletions and review transitions could lose rows or edits, or leave a record stuck.
+- Drafts, usernames and internal details no longer reach anonymous visitors.
+- Token refresh from two tabs, timeouts and server errors no longer sign users out.
+- The "Sync" buttons on the admin dashboard always ran the forced, destructive sync.
+- Forms lost input after a failed save or an accidental navigation.
+
+### Security
+
+- Rate limits use the real client address and accept forwarded headers from trusted proxies only.
+- Account lockout no longer reveals a correct password or ends the owner's sessions. A password change ends all other sessions.
+- Audit events, failed logins included, reach the log. Emails are masked; tokens and row contents of database errors are hidden.
+- Security headers on every response of the web server; frontend dependencies without known production vulnerabilities.
+
+### Removed
+
+- The Google Sheets importer that wrote records directly, unused endpoints, scripts and dependencies (`pandas`, `tqdm`, `vite-plugin-compression`).
+
 ## [0.5.0] - 2026-11-09
 
 ### Added
