@@ -9,12 +9,20 @@
  * - Protein length validation
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createVuetify } from 'vuetify';
 import * as vuetifyComponents from 'vuetify/components';
 import * as vuetifyDirectives from 'vuetify/directives';
+
+// The component falls back to its own domains when the API has none.
+vi.mock('@/api', () => ({ getReferenceGeneDomains: vi.fn().mockResolvedValue({ data: {} }) }));
+
+import { getReferenceGeneDomains } from '@/api';
 import HNF1BProteinVisualization from '@/components/gene/HNF1BProteinVisualization.vue';
+import { HNF1B_DOMAIN_RANGES } from '@/utils/proteinDomains';
+
+enableAutoUnmount(afterEach);
 
 // Domain data from HNF1BProteinVisualization.vue (verified from UniProt P35680)
 // Source: https://www.uniprot.org/uniprotkb/P35680/entry
@@ -24,32 +32,28 @@ const HNF1B_DOMAINS = [
   {
     name: 'Dimerization Domain',
     shortName: 'Dim',
-    start: 1,
-    end: 31,
+    ...HNF1B_DOMAIN_RANGES.Dim,
     color: '#FFB74D',
     function: 'Mediates homodimer or heterodimer formation',
   },
   {
     name: 'POU-Specific Domain',
     shortName: 'POU-S',
-    start: 8,
-    end: 173,
+    ...HNF1B_DOMAIN_RANGES['POU-S'],
     color: '#64B5F6',
     function: 'DNA binding (part 1) - IPR000327',
   },
   {
     name: 'POU Homeodomain',
     shortName: 'POU-H',
-    start: 232,
-    end: 305,
+    ...HNF1B_DOMAIN_RANGES['POU-H'],
     color: '#4FC3F7',
     function: 'DNA binding (part 2) - IPR001356',
   },
   {
     name: 'Transactivation Domain',
     shortName: 'TAD',
-    start: 314,
-    end: 557,
+    ...HNF1B_DOMAIN_RANGES.TAD,
     color: '#81C784',
     function: 'Transcriptional activation',
   },
@@ -73,10 +77,10 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
       expect(dimDomain.name).toBe('Dimerization Domain');
     });
 
-    it('should have correct POU-Specific domain boundaries (8-173)', () => {
+    it('should have correct POU-Specific domain boundaries (90-173)', () => {
       const pouSDomain = HNF1B_DOMAINS.find((d) => d.shortName === 'POU-S');
       expect(pouSDomain).toBeDefined();
-      expect(pouSDomain.start).toBe(8);
+      expect(pouSDomain.start).toBe(90);
       expect(pouSDomain.end).toBe(173);
       expect(pouSDomain.name).toBe('POU-Specific Domain');
       expect(pouSDomain.function).toContain('IPR000327');
@@ -121,13 +125,7 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
             (domain1.start <= domain2.end && domain1.end >= domain2.start) ||
             (domain2.start <= domain1.end && domain2.end >= domain1.start);
 
-          // Allow overlap only for Dimerization (1-31) and POU-Specific (8-173)
-          // as they are known to overlap in the actual protein structure
-          const isAllowedOverlap =
-            (domain1.shortName === 'Dim' && domain2.shortName === 'POU-S') ||
-            (domain1.shortName === 'POU-S' && domain2.shortName === 'Dim');
-
-          if (overlap && !isAllowedOverlap) {
+          if (overlap) {
             throw new Error(
               `Unexpected overlap between ${domain1.name} (${domain1.start}-${domain1.end}) and ${domain2.name} (${domain2.start}-${domain2.end})`
             );
@@ -161,7 +159,7 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
       });
 
       it('should return true for position inside POU-Specific domain', () => {
-        expect(isPositionInDomain(8)).toBe(true);
+        expect(isPositionInDomain(90)).toBe(true);
         expect(isPositionInDomain(100)).toBe(true);
         expect(isPositionInDomain(173)).toBe(true);
       });
@@ -179,6 +177,10 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
       });
 
       it('should return false for position outside all domains', () => {
+        // Position 32-89 is between Dimerization and POU-Specific
+        expect(isPositionInDomain(32)).toBe(false);
+        expect(isPositionInDomain(89)).toBe(false);
+
         // Position 174-231 is between POU-Specific and POU Homeodomain
         expect(isPositionInDomain(174)).toBe(false);
         expect(isPositionInDomain(200)).toBe(false);
@@ -213,7 +215,7 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
       it('should correctly map p.Arg177 (known variant) to POU-Specific domain', () => {
         const position = 177;
         expect(isPositionInDomain(position)).toBe(false);
-        // Position 177 is outside POU-Specific (8-173) - in the linker region
+        // Position 177 is outside POU-Specific (90-173) - in the linker region
       });
 
       it('should correctly map p.Met1 (start codon) to Dimerization domain', () => {
@@ -266,7 +268,7 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
       // Serves as a canary to ensure changes are intentional
       const expectedDomains = [
         { shortName: 'Dim', start: 1, end: 31 },
-        { shortName: 'POU-S', start: 8, end: 173 },
+        { shortName: 'POU-S', start: 90, end: 173 },
         { shortName: 'POU-H', start: 232, end: 305 },
         { shortName: 'TAD', start: 314, end: 557 },
       ];
@@ -281,15 +283,6 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
 
     it('should validate domain order is logical (sorted by start position)', () => {
       for (let i = 0; i < HNF1B_DOMAINS.length - 1; i++) {
-        // Allow for overlapping Dimerization and POU-Specific domains
-        if (HNF1B_DOMAINS[i].shortName === 'Dim' && HNF1B_DOMAINS[i + 1].shortName === 'POU-S') {
-          continue;
-        }
-        if (HNF1B_DOMAINS[i].shortName === 'POU-S' && HNF1B_DOMAINS[i + 1].shortName === 'Dim') {
-          continue;
-        }
-
-        // All other domains should be non-overlapping
         expect(HNF1B_DOMAINS[i].end).toBeLessThan(HNF1B_DOMAINS[i + 1].start);
       }
     });
@@ -305,7 +298,7 @@ describe('HNF1BProteinVisualization - Domain Validation', () => {
 
       const coveragePercent = (coveredPositions.size / PROTEIN_LENGTH) * 100;
 
-      // HNF1B domains should cover at least 75% of the protein
+      // HNF1B domains should cover about 78% of the protein
       expect(coveragePercent).toBeGreaterThan(75);
     });
 
@@ -389,5 +382,79 @@ describe('HNF1BProteinVisualization.vue (characterization)', () => {
   it('renders with empty variants array', () => {
     const wrapper = mountComponent({ variants: [] });
     expect(wrapper.find('svg').exists()).toBe(true);
+  });
+
+  it('draws the POU-specific domain at 90-173 and filters by the drawn range', async () => {
+    const at = (position) => ({ variant_id: `P${position}`, protein: `p.Arg${position}Cys` });
+    const wrapper = mountComponent({ variants: [at(20), at(89), at(90), at(173), at(174)] });
+    await flushPromises();
+    wrapper.vm.toggleDomain('POU-Specific');
+    expect(wrapper.vm.filteredSnvVariants.map((v) => v.aaPosition)).toEqual([90, 173]);
+  });
+
+  it('follows domain ranges and protein length from the API', async () => {
+    getReferenceGeneDomains.mockResolvedValueOnce({
+      data: {
+        length: 600,
+        domains: [{ name: 'POU-Specific Domain', short_name: 'POU-S', start: 95, end: 170 }],
+      },
+    });
+    const at = (position) => ({ variant_id: `P${position}`, protein: `p.Arg${position}Cys` });
+    const wrapper = mountComponent({ variants: [at(92), at(100)] });
+    await flushPromises();
+    expect(wrapper.vm.visibleEnd).toBe(600);
+    wrapper.vm.toggleDomain('POU-Specific');
+    expect(wrapper.vm.filteredSnvVariants.map((v) => v.aaPosition)).toEqual([100]);
+  });
+
+  it('shows the splice notice for splice sites only', () => {
+    const splice = (transcript) =>
+      mountComponent({ variants: [{ variant_id: 'S', transcript }], currentVariantId: 'S' }).vm
+        .isCurrentVariantSpliceVariant;
+    expect(splice('NM_000458.4:c.544+1G>T')).toBe(true);
+    expect(splice('NM_000458.4:c.-150C>T')).toBe(false);
+  });
+
+  describe('keyboard and wheel', () => {
+    const fire = (target, event) => {
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const key = (target, init) =>
+      fire(target, new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    const wheel = (target, deltaY) =>
+      fire(target, new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY }));
+    const mountPlot = () => {
+      const vuetify = createVuetify({
+        components: vuetifyComponents,
+        directives: vuetifyDirectives,
+      });
+      const wrapper = mount(HNF1BProteinVisualization, {
+        props: { variants: sampleVariants },
+        global: { plugins: [vuetify] },
+        attachTo: document.body,
+      });
+      return [wrapper, wrapper.find('svg.protein-visualization').element];
+    };
+
+    it('leaves browser shortcuts and keys pressed elsewhere alone', () => {
+      const [, svg] = mountPlot();
+      expect(key(svg, { key: '+', ctrlKey: true })).toBe(false);
+      expect(key(svg, { key: '0', metaKey: true })).toBe(false);
+      expect(key(svg, { key: 'ArrowLeft', altKey: true })).toBe(false);
+      expect(key(document.body, { key: 'ArrowRight' })).toBe(false);
+      expect(key(svg, { key: '+' })).toBe(true);
+    });
+
+    it('scrolls the page until focused, and again at full extent', () => {
+      const [wrapper, svg] = mountPlot();
+      expect(wheel(svg, -100)).toBe(false);
+      expect(wrapper.vm.zoomLevel).toBe(1);
+
+      svg.focus();
+      expect(wheel(svg, 100)).toBe(false); // already at full extent
+      expect(wheel(svg, -100)).toBe(true);
+      expect(wrapper.vm.zoomLevel).toBeGreaterThan(1);
+    });
   });
 });

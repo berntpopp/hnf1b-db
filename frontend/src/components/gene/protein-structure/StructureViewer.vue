@@ -53,6 +53,19 @@ const LINKER_COLOR = 0x9e9e9e; // Grey
 // NGL draws labels on a canvas with this CSS font string; same face as the UI.
 const LABEL_FONT = '"Inter Variable", Inter, sans-serif';
 
+/** Free the WebGL stage and drop every handle into it. */
+function disposeStage() {
+  nglStage?.dispose();
+  nglStage = null;
+  nglStructureComponent = null;
+  nglVariantRepresentation = null;
+  nglVariantBallStickRepresentation = null;
+  nglLabelRepresentation = null;
+  nglDistanceShape = null;
+  nglShownRepresentations = [];
+  distanceCalculator = null;
+}
+
 /** '#rrggbb' -> [r, g, b] in 0..1, the colour form NGL.Shape expects. */
 function hexToRgb(hex) {
   const h = hex.replace('#', '');
@@ -161,6 +174,10 @@ export default {
     shownVariants() {
       this.renderShownVariants();
     },
+    variants() {
+      // Home loads variants in phases; each one needs its distances.
+      if (this.showAllVariants) this.calculateAllVariantDistances();
+    },
     activeVariant() {
       this.highlightActiveVariant();
       this.renderShownVariants();
@@ -175,8 +192,8 @@ export default {
     },
     showAllVariants() {
       this.updateRepresentation();
-      if (!this.showAllVariants) {
-        this.highlightActiveVariant();
+      if (this.showAllVariants) {
+        this.calculateAllVariantDistances();
       }
     },
   },
@@ -186,15 +203,9 @@ export default {
   },
   beforeUnmount() {
     window.removeEventListener('resize', this.handleResize);
-    if (nglStage) {
-      nglStage.dispose();
-      nglStage = null;
-      nglStructureComponent = null;
-      nglVariantRepresentation = null;
-      nglLabelRepresentation = null;
-      nglDistanceShape = null;
-      distanceCalculator = null;
-    }
+    // initializeNGL checks this after each await (non-reactive on purpose).
+    this.isLeaving = true;
+    disposeStage();
   },
   methods: {
     setLoading(value) {
@@ -214,6 +225,7 @@ export default {
 
         // Wait for container to be rendered
         await this.$nextTick();
+        if (this.isLeaving) return;
 
         if (!this.$refs.nglContainer) {
           throw new Error('NGL container not found');
@@ -221,21 +233,14 @@ export default {
 
         // Clean up any existing stage first to prevent Timer warnings
         // This can happen when component remounts (e.g., tab switching)
-        if (nglStage) {
-          nglStage.dispose();
-          nglStage = null;
-          nglStructureComponent = null;
-          nglVariantRepresentation = null;
-          nglLabelRepresentation = null;
-          nglDistanceShape = null;
-          distanceCalculator = null;
-        }
+        disposeStage();
 
         if (!NGL) {
           NGL = await import('ngl');
         }
         // The label atlas is rasterised once, so the font must be loaded first.
         await document.fonts?.load(`bold 36px ${LABEL_FONT}`);
+        if (this.isLeaving) return;
 
         // Initialize NGL Stage
         // Temporarily suppress Three.js useLegacyLights deprecation warning
@@ -246,26 +251,27 @@ export default {
           originalWarn.apply(console, args);
         };
 
-        nglStage = markRaw(
-          new NGL.Stage(this.$refs.nglContainer, {
-            backgroundColor: this.viewerColors.background,
-            quality: 'medium',
-            impostor: true,
-            workerDefault: true,
-          })
-        );
-
-        // Restore original console.warn
-        console.warn = originalWarn;
+        try {
+          nglStage = markRaw(
+            new NGL.Stage(this.$refs.nglContainer, {
+              backgroundColor: this.viewerColors.background,
+              quality: 'medium',
+              impostor: true,
+              workerDefault: true,
+            })
+          );
+        } finally {
+          console.warn = originalWarn;
+        }
 
         // Load PDB structure 2H8R (HNF1B DNA-binding domain) from our API
         window.logService.info('Loading PDB structure 2H8R');
-        nglStructureComponent = markRaw(
-          await nglStage.loadFile(getReferenceGeneStructureUrl('HNF1B'), {
-            defaultRepresentation: false,
-            ext: 'cif',
-          })
-        );
+        const structure = await nglStage.loadFile(getReferenceGeneStructureUrl('HNF1B'), {
+          defaultRepresentation: false,
+          ext: 'cif',
+        });
+        if (this.isLeaving) return;
+        nglStructureComponent = markRaw(structure);
 
         this.structureLoaded = true;
         this.$emit('loaded');
@@ -299,6 +305,7 @@ export default {
 
         window.logService.info('3D structure loaded successfully', { pdb: '2H8R' });
       } catch (err) {
+        if (this.isLeaving) return; // the stage was disposed under a running load
         window.logService.error('Failed to load 3D structure', { error: err.message });
         this.setError(`Failed to load 3D structure: ${err.message}`);
       } finally {
@@ -312,8 +319,8 @@ export default {
       // Remove existing representations
       nglStructureComponent.removeAllRepresentations();
       nglVariantRepresentation = null;
+      nglVariantBallStickRepresentation = null;
       nglLabelRepresentation = null;
-      this.removeDistanceLine();
 
       // Determine coloring approach
       if (this.colorByDomain) {
@@ -453,7 +460,7 @@ export default {
       // PDB 2H8R covers residues 90-308 (with gap at 187-230)
       // Define residue ranges for each domain visible in the structure
       const domainRanges = [
-        // POU-Specific Domain (POU-S): residues 88-173 - visible as 90-173
+        // POU-Specific Domain (POU-S)
         { sele: 'protein and 90-173', color: 0xab47bc, name: 'POU-S' },
         // Linker region: 174-186 (between POU-S and gap)
         { sele: 'protein and 174-186', color: LINKER_COLOR, name: 'Linker1' },
@@ -574,34 +581,15 @@ export default {
     },
 
     calculateActiveVariantDistance() {
-      if (!distanceCalculator || !this.structureLoaded) {
-        this.$emit('distance-info', null);
-        return;
-      }
-
-      if (!this.activeVariantInStructure) {
-        this.$emit('distance-info', null);
-        return;
-      }
-
-      const distanceInfo = distanceCalculator.calculateResidueToHelixDistance(
-        this.activeVariantAAPosition,
-        true
-      );
-
+      const distanceInfo =
+        distanceCalculator && this.activeVariantInStructure
+          ? distanceCalculator.calculateResidueToHelixDistance(this.activeVariantAAPosition, true)
+          : null;
       this.$emit('distance-info', distanceInfo);
 
-      // Reset distance line when variant changes
+      // A line drawn for the previous variant must not stay on screen.
       this.$emit('reset-distance-line');
       this.removeDistanceLine();
-    },
-
-    toggleDistanceLine() {
-      if (this.showDistanceLine) {
-        this.removeDistanceLine();
-      } else {
-        this.addDistanceLine();
-      }
     },
 
     addDistanceLine() {
