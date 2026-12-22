@@ -3,10 +3,10 @@
 * Publications are listed only when a published individual cites them. The view
   took every ``publication_metadata`` row, so a paper cited by nothing but an
   unpublished draft could be found, by title and PMID, by anyone.
-* Variants show ``COALESCE(acmgPathogenicityClassification,
-  interpretationStatus)`` like every other reader, and the most severe value
-  when records disagree. Legacy records only fill ``interpretationStatus`` and
-  showed nothing.
+* Variants show the ACMG class from ``acmgPathogenicityClassification`` or else
+  ``interpretationStatus``, like every other reader, and the most severe one
+  when records disagree. Legacy records only fill the latter and showed nothing;
+  values that are no class (``NOT_PROVIDED``, ``CAUSATIVE``) are ignored.
 * All text uses the ``english`` configuration. Labels were stemmed on the way
   in but queries were not, so "cysts" could not match "cysts". Author names are
   kept unstemmed as well, because some surnames are English stop words.
@@ -49,9 +49,16 @@ WITH public_heads AS MATERIALIZED (
 variant_records AS (
     SELECT
         gi->'variantInterpretation'->'variationDescriptor' AS descriptor,
-        COALESCE(
-            gi->'variantInterpretation'->>'acmgPathogenicityClassification',
-            gi->>'interpretationStatus'
+        (
+            SELECT class
+            FROM (VALUES
+                (1, gi->'variantInterpretation'->>'acmgPathogenicityClassification'),
+                (2, gi->>'interpretationStatus')
+            ) AS stated (priority, class)
+            WHERE class IN ('PATHOGENIC', 'LIKELY_PATHOGENIC',
+                'UNCERTAIN_SIGNIFICANCE', 'LIKELY_BENIGN', 'BENIGN')
+            ORDER BY priority
+            LIMIT 1
         ) AS pathogenicity
     FROM public_heads h
     CROSS JOIN LATERAL jsonb_path_query(

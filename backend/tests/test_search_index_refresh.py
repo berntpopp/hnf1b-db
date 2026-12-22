@@ -145,6 +145,35 @@ async def test_excluded_disease_does_not_describe_an_individual(async_client, in
     assert await _ids(async_client, q="quuxitis") == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("acmg", "status", "shown"),
+    [
+        ("PATHOGENIC", "CAUSATIVE", "PATHOGENIC"),
+        (None, "LIKELY_PATHOGENIC", "LIKELY_PATHOGENIC"),
+        ("NOT_PROVIDED", "BENIGN", "BENIGN"),
+        ("NOT_PROVIDED", "CAUSATIVE", None),
+        ("", None, None),
+    ],
+)
+async def test_variant_shows_only_acmg_classes(
+    async_client, index, acmg, status, shown
+):
+    interpretation = {
+        "variationDescriptor": {"id": "var:probe", "label": "probevariant"},
+        "acmgPathogenicityClassification": acmg,
+    }
+    genomic = {"interpretationStatus": status, "variantInterpretation": interpretation}
+    await index(
+        "variant-1",
+        {"interpretations": [{"diagnosis": {"genomicInterpretations": [genomic]}}]},
+    )
+
+    results = (await _search(async_client, q="probevariant", type="Variant"))["results"]
+
+    assert [item["extra_info"] for item in results] == [shown]
+
+
 # --- queries ----------------------------------------------------------------
 
 

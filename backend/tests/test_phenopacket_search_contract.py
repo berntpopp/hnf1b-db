@@ -498,6 +498,22 @@ async def test_facets_count_the_records_that_search_returns(async_client, publis
 
 
 @pytest.mark.asyncio
+async def test_only_acmg_classes_count_as_pathogenicity(async_client, publish):
+    await publish("placeholder", interpretations=[_variant("NOT_PROVIDED")])
+    await publish("contribution", interpretations=[_variant(status="CAUSATIVE")])
+    await publish("empty", interpretations=[_variant("", "")])
+    await publish(
+        "legacy", interpretations=[_variant("NOT_PROVIDED", "LIKELY_PATHOGENIC")]
+    )
+    await publish("typed", interpretations=[_variant("PATHOGENIC", "CAUSATIVE")])
+
+    facets = await _facets(async_client)
+
+    assert facets["pathogenicity"] == {"PATHOGENIC": 1, "LIKELY_PATHOGENIC": 1}
+    assert facets["hasVariants"] == {True: 5}
+
+
+@pytest.mark.asyncio
 async def test_facets_apply_filters_but_sex_offers_alternatives(async_client, publish):
     await publish("f", features=[CYST], sex="FEMALE")
     await publish("m", features=[CYST], sex="MALE")

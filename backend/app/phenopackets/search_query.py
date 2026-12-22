@@ -91,12 +91,31 @@ def _text_at(document: Any, path: str) -> ColumnElement[Optional[str]]:
     return document.op("#>>", return_type=Text())(literal_column(f"'{{{path}}}'"))
 
 
+def pathogenicity_sql(gi: str) -> str:
+    """Return the ACMG class of the genomicInterpretation ``gi``, or NULL.
+
+    Typed records state it in ``acmgPathogenicityClassification``, imported ones
+    in ``interpretationStatus``. Both fields can hold other values, such as
+    ``NOT_PROVIDED`` or ``CAUSATIVE``, that are no class.
+    """
+    classes = (
+        "ARRAY['PATHOGENIC', 'LIKELY_PATHOGENIC', 'UNCERTAIN_SIGNIFICANCE', "
+        "'LIKELY_BENIGN', 'BENIGN']"
+    )
+    stated = f"{gi}->'variantInterpretation'->>'acmgPathogenicityClassification'"
+    legacy = f"{gi}->>'interpretationStatus'"
+    return (
+        f"(CASE WHEN {stated} = ANY({classes}) THEN {stated} "
+        f"WHEN {legacy} = ANY({classes}) THEN {legacy} END)"
+    )
+
+
 def _json_values(document: Any, path: str, name: str) -> Any:
     """Return the JSON values ``path`` selects as a set ``name`` with one column."""
     return (
         func.jsonb_path_query(document, literal_column(f"'{path}'"))
-        .table_valued(column("value", JSONB), name=name)
-        .render_derived()
+        .table_valued(column("value", JSONB))
+        .render_derived(name=name)
     )
 
 
@@ -273,14 +292,9 @@ class PhenopacketSearch:
         variants = (
             select(
                 matched.c.id,
-                # ACMG class, else the legacy status: the value shown elsewhere.
-                func.coalesce(
-                    _text_at(
-                        interpretation.c.value,
-                        "variantInterpretation,acmgPathogenicityClassification",
-                    ),
-                    _text_at(interpretation.c.value, "interpretationStatus"),
-                ).label("pathogenicity"),
+                literal_column(pathogenicity_sql("interpretation.value"), Text).label(
+                    "pathogenicity"
+                ),
                 _text_at(
                     interpretation.c.value,
                     "variantInterpretation,variationDescriptor,geneContext,symbol",
