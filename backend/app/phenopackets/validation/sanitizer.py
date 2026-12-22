@@ -38,26 +38,3 @@ class PhenopacketSanitizer:
         phenopacket = remove_empty(phenopacket)
 
         return phenopacket
-
-    @staticmethod
-    def normalize_ontology_term(term: Dict[str, Any]) -> Dict[str, Any]:
-        """Normalize an ontology term.
-
-        Ensures ontology term IDs are uppercase for standard ontologies.
-
-        Args:
-            term: Ontology term to normalize
-
-        Returns:
-            Normalized ontology term
-        """
-        if not isinstance(term, dict):
-            return term
-
-        # Ensure ID is uppercase for standard ontologies
-        if "id" in term and isinstance(term["id"], str):
-            parts = term["id"].split(":")
-            if len(parts) == 2 and parts[0].upper() in ["HP", "MONDO", "OMIM", "LOINC"]:
-                term["id"] = f"{parts[0].upper()}:{parts[1]}"
-
-        return term

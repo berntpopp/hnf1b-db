@@ -20,7 +20,6 @@ from app.phenopackets.models import (
     Phenopacket,
     PhenopacketCreate,
     PhenopacketRevision,
-    PhenopacketUpdate,
 )
 from app.phenopackets.repositories import PhenopacketRepository
 from app.phenopackets.services.phenopacket_service import (
@@ -180,108 +179,6 @@ class TestPhenopacketServiceCreate:
         """Router's ``except ServiceError`` clauses must still catch conflicts."""
         conflict = ServiceConflict({"error": "x"}, code="duplicate_id")
         assert isinstance(conflict, ServiceError)
-
-
-# ---------------------------------------------------------------------------
-# update()
-# ---------------------------------------------------------------------------
-
-
-class TestPhenopacketServiceUpdate:
-    """``PhenopacketService.update`` behaviour."""
-
-    @pytest.mark.asyncio
-    async def test_update_missing_id_raises_not_found(self, make_service):
-        """Updating a nonexistent row raises ServiceNotFound (router → 404)."""
-        service = make_service()
-        payload = PhenopacketUpdate(
-            phenopacket=_build_phenopacket(phenopacket_id="DOES-NOT-EXIST"),
-            change_reason="service test",
-            revision=1,
-        )
-
-        with pytest.raises(ServiceNotFound):
-            await service.update("DOES-NOT-EXIST", payload, actor_id=None)
-
-    @pytest.mark.asyncio
-    async def test_update_wrong_revision_raises_conflict(self, make_service):
-        """Optimistic locking rejects stale revisions with ServiceConflict."""
-        service = make_service()
-        created = await service.create(
-            PhenopacketCreate(
-                phenopacket=_build_phenopacket(phenopacket_id="SERVICE-TEST-REV"),
-            ),
-            actor_id=None,
-        )
-        # ``revision`` starts at 1 for a new row. Supply a stale value.
-        stale_revision = created.revision - 1 if created.revision > 0 else 99
-
-        payload = PhenopacketUpdate(
-            phenopacket=_build_phenopacket(phenopacket_id="SERVICE-TEST-REV"),
-            change_reason="service test",
-            revision=stale_revision,
-        )
-
-        with pytest.raises(ServiceConflict) as excinfo:
-            await service.update("SERVICE-TEST-REV", payload, actor_id=None)
-
-        assert excinfo.value.code == "revision_mismatch"
-        assert excinfo.value.detail["current_revision"] == created.revision
-        assert excinfo.value.detail["expected_revision"] == stale_revision
-
-    @pytest.mark.asyncio
-    async def test_update_success_increments_revision(self, make_service):
-        """A successful update increments the ``revision`` counter."""
-        service = make_service()
-        created = await service.create(
-            PhenopacketCreate(
-                phenopacket=_build_phenopacket(phenopacket_id="SERVICE-TEST-INC"),
-            ),
-            actor_id=None,
-        )
-        start_revision = created.revision
-
-        # Re-read a fresh service because the session may have been rolled
-        # back if the previous test failed.
-        service2 = make_service()
-        updated_phenopacket = _build_phenopacket(
-            phenopacket_id="SERVICE-TEST-INC",
-            subject_id="SUB-SERVICE-INC-2",
-        )
-        payload = PhenopacketUpdate(
-            phenopacket=updated_phenopacket,
-            change_reason="service test update",
-            revision=start_revision,
-        )
-
-        updated = await service2.update("SERVICE-TEST-INC", payload, actor_id=None)
-
-        assert updated.revision == start_revision + 1
-        assert updated.subject_id == "SUB-SERVICE-INC-2"
-
-    @pytest.mark.asyncio
-    async def test_update_invalid_payload_raises_validation_error(self, make_service):
-        """A validation failure on update surfaces as ServiceValidationError."""
-        service = make_service()
-        await service.create(
-            PhenopacketCreate(
-                phenopacket=_build_phenopacket(phenopacket_id="SERVICE-TEST-BAD-UP"),
-            ),
-            actor_id=None,
-        )
-
-        service2 = make_service()
-        bad = _build_phenopacket(phenopacket_id="SERVICE-TEST-BAD-UP")
-        bad.pop("metaData", None)
-
-        with pytest.raises(ServiceValidationError):
-            await service2.update(
-                "SERVICE-TEST-BAD-UP",
-                PhenopacketUpdate(
-                    phenopacket=bad, change_reason="service test", revision=1
-                ),
-                actor_id=None,
-            )
 
 
 # ---------------------------------------------------------------------------

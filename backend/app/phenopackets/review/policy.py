@@ -20,7 +20,12 @@ from app.phenopackets.review.schemas import (
 
 DecisionAction = Literal["request_changes", "approve"]
 IssueAction = Literal["create", "resolve", "reopen"]
-_CONTENT_EVENTS = ("created", "draft_created", "draft_saved")
+# Events that start a never-published record. The database functions
+# ``lock_phenopacket_for_resolution_event`` and ``require_independent_review_actor``
+# enforce the same two lists; change them together, with a migration.
+ROOT_EVENTS = ("created", "source_imported")
+# Events whose actor wrote content and so cannot review the same cycle.
+CONTENT_EVENTS = (*ROOT_EVENTS, "draft_created", "draft_saved")
 
 
 @dataclass(frozen=True)
@@ -358,7 +363,7 @@ class ReviewPolicy:
             if head_id is not None and current.id == head_id:
                 return candidate_seen and current.state == "published"
             if head_id is None and current.parent_revision_id is None:
-                return candidate_seen and current.event_type == "created"
+                return candidate_seen and current.event_type in ROOT_EVENTS
             if current.parent_revision_id is None:
                 return False
             parent = await db.get(PhenopacketRevision, current.parent_revision_id)
@@ -460,7 +465,7 @@ class ReviewPolicy:
         contributor_stmt = select(PhenopacketRevision.id).where(
             PhenopacketRevision.record_id == phenopacket.id,
             PhenopacketRevision.actor_id == actor.id,
-            PhenopacketRevision.event_type.in_(_CONTENT_EVENTS),
+            PhenopacketRevision.event_type.in_(CONTENT_EVENTS),
         )
         if cycle_start is not None:
             contributor_stmt = contributor_stmt.where(

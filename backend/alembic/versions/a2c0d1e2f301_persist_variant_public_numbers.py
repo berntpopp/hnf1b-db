@@ -8,7 +8,7 @@ Existing variants keep the number they show at the time of this migration. New o
 are numbered by a trigger, so reading stays read-only.
 
 Revision ID: a2c0d1e2f301
-Revises: f2a1c0d9e8b7
+Revises: a1c0f3000002
 Create Date: 2026-12-22
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "a2c0d1e2f301"
-down_revision = "f2a1c0d9e8b7"
+down_revision = "a1c0f3000002"
 branch_labels = None
 depends_on = None
 

@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import case, exists, func, literal, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, defer, undefer
 
 from app.comments.models import (
     Comment,
@@ -23,7 +23,11 @@ from app.comments.schemas import (
 )
 from app.models.user import User
 from app.phenopackets.models import Phenopacket, PhenopacketRevision
-from app.phenopackets.review.policy import ReviewPolicy, ReviewPolicyFacts
+from app.phenopackets.review.policy import (
+    CONTENT_EVENTS,
+    ReviewPolicy,
+    ReviewPolicyFacts,
+)
 from app.phenopackets.review.schemas import (
     ActorSummary,
     DiscussionSummary,
@@ -39,8 +43,8 @@ from app.phenopackets.review.schemas import (
 )
 from app.phenopackets.review.service import ReviewService
 from app.phenopackets.review.structural import structural_capabilities
+from app.phenopackets.services.revision_ledger import published_origin_id
 
-_CONTENT_EVENTS = ("created", "draft_created", "draft_saved")
 _QUEUE_STATES = ("draft", "in_review", "changes_requested", "approved")
 
 
@@ -160,7 +164,7 @@ class ReviewRepository:
             select(literal(1)).where(
                 revision.record_id == Phenopacket.id,
                 revision.actor_id == actor.id,
-                revision.event_type.in_(_CONTENT_EVENTS),
+                revision.event_type.in_(CONTENT_EVENTS),
                 after_head,
             )
         ).correlate(Phenopacket, head)
@@ -441,6 +445,12 @@ class ReviewRepository:
                     PhenopacketRevision.revision_number.asc(),
                     PhenopacketRevision.id.asc(),
                 )
+                # Up to three snapshots are shown; the rest of a long history
+                # is needed for its metadata only.
+                .options(
+                    defer(PhenopacketRevision.content_jsonb),
+                    defer(PhenopacketRevision.change_patch),
+                )
             )
         ).all()
         revisions = [row[0] for row in revision_rows]
@@ -468,6 +478,15 @@ class ReviewRepository:
         candidate = active if effective_state == "draft" else submission
         if candidate is None:
             return None
+        await self.db.execute(
+            select(PhenopacketRevision)
+            .where(
+                PhenopacketRevision.id.in_(
+                    [row.id for row in (candidate, head, approval) if row is not None]
+                )
+            )
+            .options(undefer(PhenopacketRevision.content_jsonb))
+        )
 
         comment_author = aliased(User, name="comment_author")
         resolved_actor = aliased(User, name="resolved_actor")
@@ -560,7 +579,7 @@ class ReviewRepository:
         )
         open_issue_count = sum(issue.resolved_at is None for issue in issues)
         actor_contributed = any(
-            revision.actor_id == actor.id and revision.event_type in _CONTENT_EVENTS
+            revision.actor_id == actor.id and revision.event_type in CONTENT_EVENTS
             for revision in cycle_revisions
         )
         facts = ReviewPolicyFacts(
@@ -583,6 +602,7 @@ class ReviewRepository:
                 actor,
                 effective_state,
                 record.draft_owner_id,
+                has_published_head=head is not None,
             ),
         ]
         issue_dtos: list[ReviewIssue] = []
@@ -655,7 +675,7 @@ class ReviewRepository:
         seen_contributors: set[int] = set()
         for revision in cycle_revisions:
             if (
-                revision.event_type not in _CONTENT_EVENTS
+                revision.event_type not in CONTENT_EVENTS
                 or revision.actor_id in seen_contributors
             ):
                 continue
@@ -691,6 +711,9 @@ class ReviewRepository:
                 **summary.model_dump(), content=revision.content_jsonb
             )
 
+        publication = (
+            revisions_by_id.get(published_origin_id(head)) if head is not None else None
+        )
         candidate_snapshot = snapshot(candidate)
         assert candidate_snapshot is not None
         baseline_snapshot = snapshot(head)
@@ -720,7 +743,7 @@ class ReviewRepository:
                 submission=revision_summary(submission),
                 contributors=contributors,
                 approval=revision_summary(approval),
-                publication=revision_summary(head),
+                publication=revision_summary(publication),
             ),
             discussion_summary=DiscussionSummary(
                 total_comments=len(comments),

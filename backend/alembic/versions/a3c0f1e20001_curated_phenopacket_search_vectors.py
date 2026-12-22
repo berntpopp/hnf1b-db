@@ -11,7 +11,7 @@ suits the append-only table: adding the column fires no row trigger and changes
 no recorded value. The existing trigger applies it to the working copy.
 
 Revision ID: a3c0f1e20001
-Revises: f2a1c0d9e8b7
+Revises: a2c0d1e2f301
 Create Date: 2026-12-22
 """
 
@@ -20,7 +20,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "a3c0f1e20001"
-down_revision = "f2a1c0d9e8b7"
+down_revision = "a2c0d1e2f301"
 branch_labels = None
 depends_on = None
 

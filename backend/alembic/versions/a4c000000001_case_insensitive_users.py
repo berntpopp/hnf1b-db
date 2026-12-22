@@ -5,7 +5,7 @@ is skipped instead of failing the deployment, and nothing is merged or changed.
 Lookups stay deterministic without the index (an exact match wins).
 
 Revision ID: a4c000000001
-Revises: f2a1c0d9e8b7
+Revises: a3c0f1e20004
 Create Date: 2026-12-22
 """
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "a4c000000001"
-down_revision = "f2a1c0d9e8b7"
+down_revision = "a3c0f1e20004"
 branch_labels = None
 depends_on = None
 

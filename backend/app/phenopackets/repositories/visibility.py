@@ -20,7 +20,7 @@ from __future__ import annotations
 import uuid
 from typing import Sequence
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.phenopackets.models import Phenopacket, PhenopacketRevision
@@ -170,25 +170,17 @@ def resolve_curator_content(pp: Phenopacket) -> dict:
     If an in-flight editing revision exists, returns its content_jsonb.
     Otherwise, returns the base working copy (``pp.phenopacket``).
     This is a pure, synchronous function — no DB round-trip required.
-    """
-    if pp.editing_revision_id is not None:
-        try:
-            from sqlalchemy import inspect
-            from sqlalchemy.orm.base import NO_VALUE
 
-            insp = inspect(pp, raiseerr=False)
-            if insp is not None:
-                val = insp.attrs.editing_revision.loaded_value
-                if (
-                    val is not NO_VALUE
-                    and val is not None
-                    and getattr(val, "content_jsonb", None) is not None
-                ):
-                    return val.content_jsonb
-            elif hasattr(pp, "editing_revision"):
-                val = pp.editing_revision
-                if val is not None and getattr(val, "content_jsonb", None) is not None:
-                    return val.content_jsonb
-        except Exception:
-            pass
-    return pp.phenopacket
+    Raises:
+        RuntimeError: The query did not eager-load ``editing_revision``.
+            Returning ``pp.phenopacket`` then would present the published
+            content as the curator's draft, and an edit based on it would
+            silently drop that draft.
+    """
+    if pp.editing_revision_id is None:
+        return pp.phenopacket
+    if "editing_revision" in inspect(pp).unloaded or pp.editing_revision is None:
+        raise RuntimeError(
+            f"editing_revision of phenopacket {pp.phenopacket_id} was not loaded"
+        )
+    return pp.editing_revision.content_jsonb

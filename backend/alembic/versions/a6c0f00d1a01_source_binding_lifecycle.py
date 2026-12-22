@@ -1,7 +1,7 @@
 """Keep retired subject bindings and superseded source import runs.
 
 Revision ID: a6c0f00d1a01
-Revises: f2a1c0d9e8b7
+Revises: a5c0d1e2f302
 Create Date: 2026-12-22
 
 A subject missing from a snapshot lost its binding while its record stayed, so
@@ -18,7 +18,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "a6c0f00d1a01"
-down_revision = "f2a1c0d9e8b7"
+down_revision = "a5c0d1e2f302"
 branch_labels = None
 depends_on = None
 

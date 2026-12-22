@@ -1,7 +1,7 @@
 """Let variant_annotations.variant_id hold ids of long indels.
 
 Revision ID: a5c0d1e2f301
-Revises: f2a1c0d9e8b7
+Revises: a4c000000001
 Create Date: 2026-12-22
 
 The id contains the full reference and alternate sequence, so an indel can
@@ -12,7 +12,7 @@ again by every sync. The check constraint still limits the format.
 from alembic import op
 
 revision = "a5c0d1e2f301"
-down_revision = "f2a1c0d9e8b7"
+down_revision = "a4c000000001"
 branch_labels = None
 depends_on = None
 
