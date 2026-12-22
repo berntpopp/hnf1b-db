@@ -7,6 +7,7 @@ import jwt
 import pytest
 from sqlalchemy import select, update
 
+from app.auth.maintenance import prepare_auth
 from app.core.config import settings
 from app.models.refresh_session import RefreshSession
 
@@ -268,3 +269,28 @@ async def test_token_from_before_the_deploy(async_client, test_user, db_session)
     assert (
         await async_client.get("/api/v2/auth/me", headers=headers)
     ).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_startup_purges_expired_rows_only(
+    concurrent_client, test_user, db_session
+):
+    """Housekeeping must never delete a session that still works."""
+    kept = _session_headers(await _login(concurrent_client))
+    now = datetime.now(timezone.utc)
+    db_session.add(
+        RefreshSession(
+            user_id=test_user.id,
+            token_jti="expired",
+            token_sha256="0" * 64,
+            session_version=1,
+            expires_at=now - timedelta(seconds=1),
+        )
+    )
+    await db_session.commit()
+
+    await prepare_auth(db_session)
+
+    rows = await db_session.execute(select(RefreshSession.token_jti))
+    assert "expired" not in rows.scalars().all()
+    assert (await _refresh(concurrent_client, kept)).status_code == 200
