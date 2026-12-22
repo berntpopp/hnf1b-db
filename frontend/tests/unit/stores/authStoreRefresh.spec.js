@@ -121,4 +121,68 @@ describe('authStore session refresh', () => {
     apiClient.post.mockResolvedValue(token('new'));
     await expect(signedInStore().refreshAccessToken()).resolves.toBe('new');
   });
+
+  describe('changePassword', () => {
+    const calls = () => apiClient.post.mock.calls.map(([url]) => url);
+    beforeEach(() => {
+      document.cookie = 'csrf_token=csrf';
+    });
+    afterEach(() => {
+      document.cookie = 'csrf_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    });
+
+    it('sends the cookies and replaces the access token the change has ended', async () => {
+      apiClient.post
+        .mockResolvedValueOnce(token('before'))
+        .mockResolvedValueOnce({ data: { message: 'ok' } })
+        .mockResolvedValueOnce(token('after'));
+      const store = signedInStore();
+      await expect(store.changePassword('a', 'b')).resolves.toBe(true);
+      expect(calls()).toEqual(['/auth/refresh', '/auth/change-password', '/auth/refresh']);
+      expect(apiClient.post.mock.calls[1]).toEqual([
+        '/auth/change-password',
+        { current_password: 'a', new_password: 'b' },
+        { withCredentials: true },
+      ]);
+      expect(store.accessToken).toBe('after');
+      expect(store.isLoading).toBe(false);
+    });
+
+    it('keeps the session and tries once when the current password is wrong', async () => {
+      apiClient.post
+        .mockResolvedValueOnce(token('before'))
+        .mockRejectedValueOnce(httpError(401, { detail: 'Current password is incorrect' }));
+      const store = signedInStore();
+      await expect(store.changePassword('a', 'b')).rejects.toThrow();
+      expect(calls()).toEqual(['/auth/refresh', '/auth/change-password']);
+      expect(store.error).toBe('Current password is incorrect');
+      expect(store.isAuthenticated).toBe(true);
+      expect(store.isLoading).toBe(false);
+    });
+
+    it('reports success even if the refresh after it fails', async () => {
+      apiClient.post
+        .mockResolvedValueOnce(token('before'))
+        .mockResolvedValueOnce({ data: {} })
+        .mockRejectedValueOnce(httpError(503, {}));
+      await expect(signedInStore().changePassword('a', 'b')).resolves.toBe(true);
+    });
+
+    it('never overlaps with a refresh in another tab', async () => {
+      const running = [];
+      let overlap = false;
+      apiClient.post.mockImplementation(async (url) => {
+        overlap ||= running.length > 0;
+        running.push(url);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running.pop();
+        return token('new');
+      });
+      const change = signedInStore().changePassword('a', 'b');
+      const otherTab = signedInStore().refreshAccessToken();
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all([change, otherTab]);
+      expect(overlap).toBe(false);
+    });
+  });
 });

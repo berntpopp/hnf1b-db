@@ -105,4 +105,56 @@ describe('AdminUsers.vue (characterization)', () => {
     const text = wrapper.text();
     expect(text).toContain('Create User');
   });
+
+  it('explains in the dialog why a user with content cannot be deleted', async () => {
+    const api = await import('@/api');
+    const detail = "User 'curator' has comments. Deactivate the account instead.";
+    api.deleteUser.mockRejectedValueOnce({
+      message: 'conflict',
+      response: { status: 409, data: { detail } },
+    });
+    const wrapper = await mountAdminUsers();
+    await flushPromises();
+    wrapper.findComponent({ name: 'UserListTable' }).vm.$emit('delete', {
+      id: 2,
+      username: 'curator',
+    });
+    await flushPromises();
+    const button = [...document.querySelectorAll('.v-dialog button')].find(
+      (element) => element.textContent.trim() === 'Delete'
+    );
+    button.click();
+    await flushPromises();
+    expect(api.deleteUser).toHaveBeenCalledWith(2);
+    expect(document.querySelector('.v-dialog').textContent).toContain(detail);
+    wrapper.unmount();
+  });
+
+  it('shows why the last admin cannot be demoted, and forgets it on reopening', async () => {
+    const api = await import('@/api');
+    const detail = 'This is the only active admin account.';
+    api.updateUser.mockRejectedValueOnce({
+      message: 'conflict',
+      response: { status: 409, data: { detail } },
+    });
+    const { default: UserEditDialog } = await import('@/components/admin/UserEditDialog.vue');
+    const user = { id: 1, username: 'admin', email: 'a@example.com', role: 'admin' };
+    const wrapper = mount(UserEditDialog, {
+      props: { user, modelValue: true },
+      global: { plugins: [createVuetify({ components, directives })] },
+    });
+    await flushPromises();
+    const dialog = () => document.querySelector('.v-dialog').textContent;
+    [...document.querySelectorAll('.v-dialog button')]
+      .find((element) => element.textContent.trim() === 'Save')
+      .click();
+    await flushPromises();
+    await vi.waitFor(() => expect(dialog()).toContain(detail));
+
+    await wrapper.setProps({ modelValue: false });
+    await wrapper.setProps({ modelValue: true });
+    await flushPromises();
+    expect(dialog()).not.toContain(detail);
+    wrapper.unmount();
+  });
 });

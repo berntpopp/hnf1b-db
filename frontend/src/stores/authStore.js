@@ -206,23 +206,38 @@ export const useAuthStore = defineStore('auth', () => {
     error.value = null;
 
     try {
-      await apiClient.post('/auth/change-password', {
-        current_password: currentPassword,
-        new_password: newPassword,
-      });
+      // A 401 below must mean a wrong password, so start with a valid token.
+      if (getCsrfToken()) await refreshAccessToken();
+
+      // The server ends every session and sets new cookies in its answer. A
+      // refresh in another tab at that moment would clear them again.
+      await withRefreshLock(() =>
+        apiClient.post(
+          '/auth/change-password',
+          { current_password: currentPassword, new_password: newPassword },
+          { withCredentials: true }
+        )
+      );
 
       window.logService.info('Password changed successfully');
-
-      return true;
     } catch (err) {
       error.value = formatApiError(err, 'Password change failed');
       window.logService.error('Password change failed', {
         error: error.value,
       });
+      isLoading.value = false;
       throw err;
+    }
+
+    try {
+      // The change ended the access token held here as well.
+      await refreshAccessToken();
+    } catch (err) {
+      window.logService.warn('Refresh after password change failed', { error: err.message });
     } finally {
       isLoading.value = false;
     }
+    return true;
   }
 
   // Wave 5a Layer 4 — the DEV gate is critical. Vite replaces

@@ -68,7 +68,8 @@ apiClient.interceptors.request.use(
     if (
       config.url?.includes('/auth/login') ||
       config.url?.includes('/auth/refresh') ||
-      config.url?.includes('/auth/logout')
+      config.url?.includes('/auth/logout') ||
+      config.url?.includes('/auth/change-password')
     ) {
       config.withCredentials = true;
     }
@@ -148,11 +149,14 @@ apiClient.interceptors.response.use(
 
     // If 401 and not already retrying, attempt token refresh
     if (error.response?.status === 401 && !originalRequest._retry) {
-      // Skip refresh for auth endpoints to prevent infinite loops
+      // Skip refresh for auth endpoints to prevent infinite loops. On
+      // change-password a 401 means a wrong current password; a retry would
+      // count as a second attempt against its limit.
       if (
         originalRequest.url?.includes('/auth/login') ||
         originalRequest.url?.includes('/auth/refresh') ||
-        originalRequest.url?.includes('/auth/logout')
+        originalRequest.url?.includes('/auth/logout') ||
+        originalRequest.url?.includes('/auth/change-password')
       ) {
         return Promise.reject(error);
       }
