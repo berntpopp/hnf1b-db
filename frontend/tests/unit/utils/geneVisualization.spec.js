@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { isVariantCNV, isVariantIndel, isVariantSpliceVariant } from '@/utils/geneVisualization';
+import { isVariantIndel, isVariantSpliceVariant } from '@/utils/geneVisualization';
+import { isRangeVariant } from '@/utils/variants';
 
 describe('isVariantSpliceVariant', () => {
   it('accepts donor and acceptor sites without a protein change', () => {
@@ -16,11 +17,11 @@ describe('isVariantSpliceVariant', () => {
   });
 });
 
-describe('CNV / indel threshold', () => {
-  it('counts both ends of a range, so 50 bp is a CNV and 49 bp an indel', () => {
+describe('range / indel threshold', () => {
+  it('counts both ends of a range, so 50 bp is a range and 49 bp an indel', () => {
     const fifty = { hg38: '17:37700001-37700050:DEL' };
     const fortyNine = { hg38: '17:37700001-37700049:DEL' };
-    expect([isVariantCNV(fifty), isVariantIndel(fifty)]).toEqual([true, false]);
-    expect([isVariantCNV(fortyNine), isVariantIndel(fortyNine)]).toEqual([false, true]);
+    expect([isRangeVariant(fifty), isVariantIndel(fifty)]).toEqual([true, false]);
+    expect([isRangeVariant(fortyNine), isVariantIndel(fortyNine)]).toEqual([false, true]);
   });
 });

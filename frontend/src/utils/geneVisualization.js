@@ -7,7 +7,7 @@
  * @module utils/geneVisualization
  */
 
-import { getSpliceConsequence } from './variants';
+import { getSpliceConsequence, isRangeVariant, RANGE_MIN_LENGTH_BP } from './variants';
 
 /**
  * HNF1B exon coordinates (GRCh38, NM_000458.4)
@@ -91,27 +91,7 @@ export function formatSize(size) {
 }
 
 /**
- * Check if variant is a CNV based on hg38 coordinates
- * @param {Object} variant - Variant object with hg38 field
- * @returns {boolean} True if variant is a CNV (>= 50bp)
- */
-export function isVariantCNV(variant) {
-  if (!variant || !variant.hg38) return false;
-  const hasRangeNotation = /(\d+|X|Y|MT?):(\d+)-(\d+):/.test(variant.hg38);
-  if (!hasRangeNotation) return false;
-
-  const match = variant.hg38.match(/:(\d+)-(\d+):/);
-  if (match) {
-    const start = parseInt(match[1]);
-    const end = parseInt(match[2]);
-    const size = end - start + 1;
-    return size >= 50;
-  }
-  return false;
-}
-
-/**
- * Check if variant is a small indel (< 50bp)
+ * Check if variant is a small indel, i.e. shorter than what is drawn as a range
  * @param {Object} variant - Variant object with hg38 field
  * @returns {boolean} True if variant is a small indel
  */
@@ -126,7 +106,7 @@ export function isVariantIndel(variant) {
       const start = parseInt(match[1]);
       const end = parseInt(match[2]);
       const size = end - start + 1;
-      return size < 50;
+      return size < RANGE_MIN_LENGTH_BP;
     }
   }
 
@@ -161,8 +141,8 @@ export function isVariantSpliceVariant(variant) {
  * @returns {number|null} Genomic position or null
  */
 export function extractVariantPosition(variant, getCNVDetailsFn) {
-  // For CNVs, return the midpoint
-  if (isVariantCNV(variant)) {
+  // For ranges, return the midpoint
+  if (isRangeVariant(variant)) {
     const details = getCNVDetailsFn ? getCNVDetailsFn(variant) : null;
     if (details) {
       return (parseInt(details.start) + parseInt(details.end)) / 2;

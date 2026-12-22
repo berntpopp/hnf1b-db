@@ -209,8 +209,8 @@
                       </v-list-item-subtitle>
                     </v-list-item>
 
-                    <!-- CNV-specific details -->
-                    <template v-if="isCNV(variant) && getCNVDetails(variant)">
+                    <!-- Range of a structural variant -->
+                    <template v-if="hasRegionView(variant) && getCNVDetails(variant)">
                       <v-list-item>
                         <template #prepend>
                           <v-icon color="grey-darken-1" size="small">mdi-dna</v-icon>
@@ -443,19 +443,23 @@
               <!-- Gene View tab (always shown) -->
               <v-tab value="gene" class="text-capitalize rounded-t-lg">
                 <v-icon start>mdi-dna</v-icon>
-                <span v-if="isCNV(variant)">Gene View (HNF1B)</span>
+                <span v-if="hasRegionView(variant)">Gene View (HNF1B)</span>
                 <span v-else>Gene View</span>
               </v-tab>
 
               <!-- Protein View tab (only for SNVs/indels) -->
-              <v-tab v-if="!isCNV(variant)" value="protein" class="text-capitalize rounded-t-lg">
+              <v-tab
+                v-if="!hasRegionView(variant)"
+                value="protein"
+                class="text-capitalize rounded-t-lg"
+              >
                 <v-icon start>mdi-hexagon-multiple-outline</v-icon>
                 Protein View
               </v-tab>
 
               <!-- 3D Structure tab (only for SNVs/indels) -->
               <v-tab
-                v-if="!isCNV(variant)"
+                v-if="!hasRegionView(variant)"
                 value="structure3d"
                 class="text-capitalize rounded-t-lg"
               >
@@ -463,8 +467,12 @@
                 3D Structure
               </v-tab>
 
-              <!-- Region View tab (only for CNVs) -->
-              <v-tab v-if="isCNV(variant)" value="region" class="text-capitalize rounded-t-lg">
+              <!-- Region View tab (only for ranges) -->
+              <v-tab
+                v-if="hasRegionView(variant)"
+                value="region"
+                class="text-capitalize rounded-t-lg"
+              >
                 <v-icon start>mdi-map-marker-radius</v-icon>
                 17q12 Region (15 genes)
               </v-tab>
@@ -479,7 +487,7 @@
                   v-if="allVariants.length > 0"
                   :variants="allVariants"
                   :current-variant-id="$route.params.variant_id"
-                  :force-view-mode="isCNV(variant) ? 'gene' : null"
+                  :force-view-mode="hasRegionView(variant) ? 'gene' : null"
                   @variant-clicked="navigateToVariant"
                 />
                 <div v-else class="d-flex flex-column align-center justify-center pa-12">
@@ -514,7 +522,7 @@
                 </div>
               </v-window-item>
 
-              <!-- Region View (CNVs only) -->
+              <!-- Region View (ranges only) -->
               <v-window-item value="region">
                 <HNF1BGeneVisualization
                   v-if="allVariants.length > 0"
@@ -693,7 +701,7 @@ import { formatApiError } from '@/utils/apiError';
 import { getAllVariants } from '@/utils/variantPages';
 import {
   getVariantType,
-  isCNV,
+  isRangeVariant,
   getCNVDetails,
   getSpliceConsequence,
   getVariantSize,
@@ -887,7 +895,10 @@ export default {
     getVariantType(variant) {
       return getVariantType(variant, { specificCNVType: true });
     },
-    isCNV,
+    /** Ranges get the region view instead of the protein views. */
+    hasRegionView(variant) {
+      return isRangeVariant(variant) || variant?.variant_type === 'CNV';
+    },
     getCNVDetails,
     getVariantSize(variant) {
       return getVariantSize(variant, { formatted: true });

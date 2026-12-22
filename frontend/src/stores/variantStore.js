@@ -2,6 +2,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { getAllVariants } from '@/utils/variantPages';
+import { getCNVDetails, isRangeVariant } from '@/utils/variants';
 
 /**
  * Pinia store for managing variant data with progressive loading.
@@ -36,48 +37,36 @@ export const useVariantStore = defineStore('variants', () => {
   // Loading in progress, shared by concurrent callers.
   let inFlight = null;
 
-  // ==================== CNV DETECTION (DRY) ====================
+  // ==================== REGION VIEW (DRY) ====================
 
   /**
-   * Check if a variant is a CNV that extends beyond HNF1B gene boundaries.
-   * Only large structural variants that span beyond HNF1B should be in CNV track.
+   * Check if a variant is a range that extends beyond the HNF1B gene boundaries.
+   * Those are drawn in the 17q12 region view. This decides where a variant is
+   * drawn, not its type: see CNV_MIN_LENGTH_BP for what is called a CNV.
    *
    * Centralized here to avoid duplication across components.
    *
    * @param {Object} variant - Variant object with hg38 field
-   * @returns {boolean} True if variant is a large CNV extending beyond HNF1B
+   * @returns {boolean} True if the variant belongs in the region view
    */
-  function isCNV(variant) {
-    if (!variant?.hg38) return false;
-
-    // Check for range notation: 17:start-end:DEL/DUP
-    const match = variant.hg38.match(/:(\d+)-(\d+):/);
-    if (match) {
-      const start = parseInt(match[1]);
-      const end = parseInt(match[2]);
-      const size = end - start + 1;
-
-      // Only consider it a "CNV track variant" if:
-      // 1. Size >= 50bp (structural variant)
-      // 2. Extends beyond HNF1B gene boundaries
-      const extendsBeyondHNF1B = start < HNF1B_START || end > HNF1B_END;
-      return size >= 50 && extendsBeyondHNF1B;
-    }
-    return false;
+  function isRegionVariant(variant) {
+    if (!isRangeVariant(variant)) return false;
+    const { start, end } = getCNVDetails(variant);
+    return parseInt(start) < HNF1B_START || parseInt(end) > HNF1B_END;
   }
 
   // ==================== GETTERS ====================
 
   /**
-   * SNV variants (point mutations, splice variants, small indels).
-   * Filters out large CNVs that extend beyond HNF1B.
+   * Variants within the gene (point mutations, splice variants, indels and
+   * intragenic deletions/duplications).
    */
-  const snvVariants = computed(() => variants.value.filter((v) => !isCNV(v)));
+  const snvVariants = computed(() => variants.value.filter((v) => !isRegionVariant(v)));
 
   /**
-   * CNV variants (large structural variants extending beyond HNF1B).
+   * Structural variants extending beyond HNF1B.
    */
-  const cnvVariants = computed(() => variants.value.filter((v) => isCNV(v)));
+  const regionVariants = computed(() => variants.value.filter((v) => isRegionVariant(v)));
 
   /**
    * Whether PATHOGENIC variants have been loaded (enables first paint).
@@ -194,7 +183,7 @@ export const useVariantStore = defineStore('variants', () => {
       window.logService.info('Progressive variant loading complete', {
         totalVariants: variants.value.length,
         snvCount: snvVariants.value.length,
-        cnvCount: cnvVariants.value.length,
+        regionCount: regionVariants.value.length,
       });
     } catch (err) {
       // Partial data is still usable for visualization
@@ -239,7 +228,7 @@ export const useVariantStore = defineStore('variants', () => {
 
     // Getters
     snvVariants,
-    cnvVariants,
+    regionVariants,
     hasPathogenic,
     isComplete,
     totalCount,
@@ -251,7 +240,7 @@ export const useVariantStore = defineStore('variants', () => {
     $reset,
 
     // Utilities
-    isCNV,
+    isRegionVariant,
 
     // Constants (exposed for testing)
     HNF1B_START,

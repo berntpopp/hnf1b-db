@@ -3,8 +3,8 @@
  *
  * Tests cover:
  * - State initialization
- * - Computed properties (snvVariants, cnvVariants, hasPathogenic, isComplete)
- * - CNV detection logic (isCNV function)
+ * - Computed properties (snvVariants, regionVariants, hasPathogenic, isComplete)
+ * - which variants belong in the region view (isRegionVariant)
  * - Progressive loading by classification
  * - Cache management
  * - Error handling
@@ -94,52 +94,52 @@ describe('Variant Store', () => {
     });
   });
 
-  describe('CNV Detection (isCNV)', () => {
-    it('should identify large CNVs extending beyond HNF1B boundaries', () => {
+  describe('Region view (isRegionVariant)', () => {
+    it('should accept ranges extending beyond HNF1B boundaries', () => {
       const store = useVariantStore();
 
       // CNV that starts before HNF1B_START (37686430)
-      expect(store.isCNV({ hg38: '17:36000000-37700000:DEL' })).toBe(true);
+      expect(store.isRegionVariant({ hg38: '17:36000000-37700000:DEL' })).toBe(true);
 
       // CNV that ends after HNF1B_END (37745059)
-      expect(store.isCNV({ hg38: '17:37700000-38000000:DEL' })).toBe(true);
+      expect(store.isRegionVariant({ hg38: '17:37700000-38000000:DEL' })).toBe(true);
 
       // CNV spanning entire region
-      expect(store.isCNV({ hg38: '17:36000000-38000000:DEL' })).toBe(true);
+      expect(store.isRegionVariant({ hg38: '17:36000000-38000000:DEL' })).toBe(true);
     });
 
-    it('should not identify SNVs as CNVs', () => {
+    it('should not put SNVs in the region view', () => {
       const store = useVariantStore();
 
       // Point mutation
-      expect(store.isCNV({ hg38: '17:36459258:A:G' })).toBe(false);
+      expect(store.isRegionVariant({ hg38: '17:36459258:A:G' })).toBe(false);
 
       // No range notation
-      expect(store.isCNV({ hg38: 'chr17-36459258-A-G' })).toBe(false);
+      expect(store.isRegionVariant({ hg38: 'chr17-36459258-A-G' })).toBe(false);
     });
 
-    it('should not identify small variants within HNF1B as CNVs', () => {
+    it('should not put variants within HNF1B in the region view', () => {
       const store = useVariantStore();
 
       // Small deletion within gene boundaries
-      expect(store.isCNV({ hg38: '17:37700000-37700020:DEL' })).toBe(false); // Only 20bp, < 50bp threshold
+      expect(store.isRegionVariant({ hg38: '17:37700000-37700020:DEL' })).toBe(false); // Only 20bp, < 50bp threshold
 
       // Larger variant but within boundaries
-      expect(store.isCNV({ hg38: '17:37690000-37740000:DEL' })).toBe(false); // >= 50bp but within boundaries
+      expect(store.isRegionVariant({ hg38: '17:37690000-37740000:DEL' })).toBe(false); // >= 50bp but within boundaries
     });
 
     it('should handle edge cases', () => {
       const store = useVariantStore();
 
-      expect(store.isCNV(null)).toBe(false);
-      expect(store.isCNV({})).toBe(false);
-      expect(store.isCNV({ hg38: null })).toBe(false);
-      expect(store.isCNV({ hg38: '' })).toBe(false);
+      expect(store.isRegionVariant(null)).toBe(false);
+      expect(store.isRegionVariant({})).toBe(false);
+      expect(store.isRegionVariant({ hg38: null })).toBe(false);
+      expect(store.isRegionVariant({ hg38: '' })).toBe(false);
     });
   });
 
   describe('Computed Properties', () => {
-    it('should compute snvVariants (excluding CNVs)', () => {
+    it('should compute snvVariants (excluding region variants)', () => {
       const store = useVariantStore();
 
       const snv = createVariant();
@@ -151,7 +151,7 @@ describe('Variant Store', () => {
       expect(store.snvVariants[0].variant_id).toBe(snv.variant_id);
     });
 
-    it('should compute cnvVariants', () => {
+    it('should compute regionVariants', () => {
       const store = useVariantStore();
 
       const snv = createVariant();
@@ -159,8 +159,8 @@ describe('Variant Store', () => {
 
       store.variants = [snv, cnv];
 
-      expect(store.cnvVariants).toHaveLength(1);
-      expect(store.cnvVariants[0].variant_id).toBe(cnv.variant_id);
+      expect(store.regionVariants).toHaveLength(1);
+      expect(store.regionVariants[0].variant_id).toBe(cnv.variant_id);
     });
 
     it('should compute hasPathogenic correctly', () => {

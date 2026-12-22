@@ -19,10 +19,22 @@ export const HNF1B_START = 37686431;
 export const HNF1B_END = 37745059;
 
 /**
+ * Deletions and duplications are called copy number variants from this length
+ * on, as in the backend (CNV_MIN_LENGTH_BP in sql_fragments/classification.py).
+ */
+export const CNV_MIN_LENGTH_BP = 50000;
+
+/** Shorter ranges are drawn as points. */
+export const RANGE_MIN_LENGTH_BP = 50;
+
+/** Length of { start, end }: coordinates are 1-based and inclusive. */
+const rangeLength = ({ start, end }) => Math.abs(parseInt(end) - parseInt(start)) + 1;
+
+/**
  * Determine the variant type from HGVS notation and genomic coordinates.
  *
  * Detection priority:
- * 1. Large CNVs (from genomic coordinates)
+ * 1. Structural variants (from genomic coordinates); "CNV" from 50 kb on
  * 2. Complex indels (delins pattern)
  * 3. Simple deletions, duplications, insertions
  * 4. SNVs (single nucleotide variants)
@@ -30,11 +42,12 @@ export const HNF1B_END = 37745059;
  *
  * @param {Object} variant - Variant object with transcript, hg38, and variant_type fields
  * @param {Object} options - Optional configuration
- * @param {boolean} options.specificCNVType - If true, returns specific type (deletion/duplication) for CNVs instead of generic "CNV"
+ * @param {boolean} options.specificCNVType - If true, returns specific type (deletion/duplication) for CNVs instead of "CNV"
  * @returns {string} Variant type classification
  *
  * @example
- * getVariantType({ hg38: '17:36098063-36112306:DEL' }) // Returns: 'CNV'
+ * getVariantType({ hg38: '17:36459258-37832869:DEL' }) // Returns: 'CNV'
+ * getVariantType({ hg38: '17:36098063-36112306:DEL' }) // Returns: 'deletion' (14 kb)
  * getVariantType({ hg38: '17:36098063-36112306:DEL' }, { specificCNVType: true }) // Returns: 'deletion'
  * getVariantType({ transcript: 'NM_000458.4:c.544delinsAG' }) // Returns: 'indel'
  * getVariantType({ transcript: 'NM_000458.4:c.544del' }) // Returns: 'deletion'
@@ -43,21 +56,13 @@ export const HNF1B_END = 37745059;
 export function getVariantType(variant, options = {}) {
   if (!variant) return 'Unknown';
 
-  // Check if this is a large CNV (has genomic coordinates in format chr:start-end)
-  // CNVs are typically whole gene or multi-gene deletions/duplications
-  if (variant.hg38) {
-    const cnvMatch = variant.hg38.match(/(\d+|X|Y|MT?):(\d+)-(\d+):([A-Z]+)?/);
-    if (cnvMatch) {
-      // If specificCNVType is requested and we have the SV type, return specific type
-      if (options.specificCNVType && cnvMatch[4]) {
-        const svType = cnvMatch[4]; // DEL, DUP, etc.
-        if (svType === 'DEL') return 'deletion';
-        if (svType === 'DUP') return 'duplication';
-        return svType.toLowerCase();
-      }
-      // Otherwise return generic "CNV" for list views
-      return 'CNV';
-    }
+  // Structural variants carry genomic coordinates in the format chr:start-end
+  const range = getCNVDetails(variant);
+  if (range) {
+    if (!options.specificCNVType && rangeLength(range) >= CNV_MIN_LENGTH_BP) return 'CNV';
+    if (range.type === 'DEL') return 'deletion';
+    if (range.type === 'DUP') return 'duplication';
+    return range.type ? range.type.toLowerCase() : variant.variant_type || 'Unknown';
   }
 
   // For small variants, detect type from c. notation
@@ -96,33 +101,22 @@ export function getVariantType(variant, options = {}) {
 }
 
 /**
- * Check if a variant is a Copy Number Variant (CNV).
- * CNVs are large structural variants (>= 50bp) or explicitly typed as CNV.
+ * Check if a variant is drawn as a genomic range (a bar) instead of a point.
  *
- * @param {Object} variant - Variant object with hg38 and/or variant_type/type field
- * @returns {boolean} True if variant is a CNV
+ * This is about display only and says nothing about the type: a 3 kb deletion
+ * is a range, but only from CNV_MIN_LENGTH_BP on is it called a CNV.
+ *
+ * @param {Object} variant - Variant object with hg38 field
+ * @returns {boolean} True for a range of at least RANGE_MIN_LENGTH_BP
  *
  * @example
- * isCNV({ hg38: '17:36000000-36200000:DEL' }) // Returns: true (large CNV)
- * isCNV({ hg38: '17:37690000-37740000:DEL' }) // Returns: true (intragenic CNV >= 50bp)
- * isCNV({ hg38: '17:37686431:A:G' }) // Returns: false (SNV)
- * isCNV({ variant_type: 'CNV' }) // Returns: true (explicit type)
+ * isRangeVariant({ hg38: '17:37690000-37740000:DEL' }) // Returns: true
+ * isRangeVariant({ hg38: '17:37700000-37700020:DEL' }) // Returns: false (21 bp)
+ * isRangeVariant({ hg38: '17:37686431:A:G' }) // Returns: false (SNV)
  */
-export function isCNV(variant) {
-  if (!variant) return false;
-  if (variant.variant_type === 'CNV' || variant.type === 'CNV') return true;
-  if (!variant.hg38) return false;
-
-  // Parse genomic coordinates: chr:start-end:...
-  const match = variant.hg38.match(/(\d+|X|Y|MT?):(\d+)-(\d+):/);
-  if (!match) return false;
-
-  const start = parseInt(match[2]);
-  const end = parseInt(match[3]);
-  // Coordinates are 1-based and inclusive.
-  const size = Math.abs(end - start) + 1;
-
-  return size >= 50;
+export function isRangeVariant(variant) {
+  const details = getCNVDetails(variant);
+  return details !== null && rangeLength(details) >= RANGE_MIN_LENGTH_BP;
 }
 
 /**
@@ -240,10 +234,10 @@ export function getVariantSize(variant, options = {}) {
 }
 
 /**
- * Extract CNV details from HG38 genomic coordinates.
+ * Extract the range of a structural variant from HG38 genomic coordinates.
  *
  * @param {Object} variant - Variant object with hg38 field
- * @returns {Object|null} CNV details with chromosome, start, end, and type, or null if not a CNV
+ * @returns {Object|null} Chromosome, start, end and type, or null if the coordinates are not a range
  *
  * @example
  * getCNVDetails({ hg38: '17:36098063-36112306:DEL' })
