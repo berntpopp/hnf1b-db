@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, Index, Integer, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -19,7 +19,7 @@ class User(Base):
         id: Primary key
         email: Unique email address (indexed)
         username: Unique username (indexed)
-        hashed_password: Bcrypt hashed password
+        hashed_password: Argon2id hash (bcrypt for accounts not yet upgraded)
         full_name: Optional full name
         role: User role (admin/curator/viewer), indexed
         is_active: Account active status, indexed
@@ -33,6 +33,11 @@ class User(Base):
     """
 
     __tablename__ = "users"
+    # Usernames and emails are looked up case-insensitively.
+    __table_args__ = (
+        Index("uq_users_email_lower", text("lower(email::text)"), unique=True),
+        Index("uq_users_username_lower", text("lower(username::text)"), unique=True),
+    )
 
     # Primary Key
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -106,6 +111,11 @@ class User(Base):
         from app.auth.permissions import get_role_permissions
 
         return get_role_permissions(self.role)
+
+    @property
+    def permissions(self) -> list[str]:
+        """Permissions as an attribute, for ``UserResponse``."""
+        return self.get_permissions()
 
     def __repr__(self) -> str:
         """String representation for debugging."""
