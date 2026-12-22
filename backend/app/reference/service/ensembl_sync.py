@@ -7,7 +7,6 @@ monolithic ``reference/service.py``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from typing import Optional
@@ -17,11 +16,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.reference.models import Gene
+from app.services.rate_limiter import get_ensembl_limiter
 
 from .constants import (
     CHR17Q12_REGION,
     ENSEMBL_API_BASE,
-    ENSEMBL_RATE_LIMIT_DELAY,
     VALID_BIOTYPES,
 )
 from .hnf1b_importer import get_gene_by_symbol, get_or_create_grch38_genome
@@ -36,19 +35,16 @@ async def fetch_genes_from_ensembl(
 ) -> list[dict]:
     """Fetch genes in a genomic region from the Ensembl REST API.
 
-    Respects the Ensembl rate limit by sleeping for
-    :data:`ENSEMBL_RATE_LIMIT_DELAY` seconds after each successful
-    request. Raises ``httpx.HTTPError`` on non-200 responses.
+    Raises ``httpx.HTTPError`` on non-200 responses.
     """
     url = f"{ENSEMBL_API_BASE}/overlap/region/human/{region}"
     params = {"feature": "gene", "content-type": "application/json"}
 
     async with httpx.AsyncClient(timeout=timeout) as client:
+        await get_ensembl_limiter().acquire()
         logger.info("Fetching genes from Ensembl: %s", region)
         response = await client.get(url, params=params)
         response.raise_for_status()
-
-        await asyncio.sleep(ENSEMBL_RATE_LIMIT_DELAY)
 
         data = response.json()
         logger.info("Received %s features from Ensembl", len(data))
@@ -66,7 +62,8 @@ def parse_gene_from_ensembl(feature: dict) -> dict | None:
 
     return {
         "symbol": feature.get("external_name") or feature.get("id"),
-        "name": feature.get("description", ""),
+        # Ensembl sends null for genes without a description; the column is NOT NULL.
+        "name": feature.get("description") or "",
         "ensembl_id": feature.get("id"),
         "start": feature.get("start"),
         "end": feature.get("end"),
@@ -91,14 +88,18 @@ async def sync_chr17q12_genes(
     result = SyncResult(error_messages=[])
 
     try:
-        genome, _ = await get_or_create_grch38_genome(db)
+        # Fetch first, so that no transaction is open during the network call.
         features = await fetch_genes_from_ensembl(region)
+        genome, _ = await get_or_create_grch38_genome(db)
 
         genes_data: list[dict] = []
         for feature in features:
             gene_data = parse_gene_from_ensembl(feature)
             if gene_data:
                 genes_data.append(gene_data)
+
+        if not genes_data:
+            raise ValueError(f"Ensembl returned no genes for region {region}")
 
         if limit:
             genes_data = genes_data[:limit]
@@ -118,7 +119,9 @@ async def sync_chr17q12_genes(
                     existing.ensembl_id = gene_data.get("ensembl_id")
                     existing.source = "Ensembl REST API"
                     existing.source_version = "GRCh38"
+                    # Keep curated entries such as the HNF1B aliases.
                     existing.extra_data = {
+                        **(existing.extra_data or {}),
                         "ensembl_id": gene_data.get("ensembl_id"),
                         "biotype": gene_data.get("biotype"),
                         "version": gene_data.get("version"),
@@ -166,6 +169,7 @@ async def sync_chr17q12_genes(
             logger.info("chr17q12 dry run: would process %s genes", result.total)
 
     except httpx.HTTPError as exc:
+        await db.rollback()
         result.errors += 1
         if result.error_messages is not None:
             result.error_messages.append(f"HTTP error: {exc}")

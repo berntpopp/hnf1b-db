@@ -8,11 +8,9 @@ monolithic ``reference/service.py``.
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from datetime import datetime
-from pathlib import Path
 from typing import cast
 
 import httpx
@@ -28,7 +26,16 @@ from app.reference.models import (
     Transcript,
 )
 
-from .constants import HNF1B_DOMAINS, HNF1B_EXONS
+from .constants import (
+    HNF1B_CDS_END,
+    HNF1B_CDS_START,
+    HNF1B_DOMAINS,
+    HNF1B_END,
+    HNF1B_EXONS,
+    HNF1B_PROTEIN_ID,
+    HNF1B_START,
+    HNF1B_TRANSCRIPT_ID,
+)
 from .types import SyncResult
 
 logger = logging.getLogger(__name__)
@@ -120,8 +127,8 @@ async def import_hnf1b_gene(
         symbol="HNF1B",
         name="HNF1 homeobox B",
         chromosome="17",
-        start=36098063,
-        end=36112306,
+        start=HNF1B_START,
+        end=HNF1B_END,
         strand="-",
         genome_id=genome_id,
         ensembl_id="ENSG00000275410",
@@ -144,7 +151,7 @@ async def import_hnf1b_transcript(
     db: AsyncSession, gene_id: uuid.UUID
 ) -> tuple[Transcript, bool]:
     """Import or fetch the HNF1B canonical transcript (NM_000458.4)."""
-    stmt = select(Transcript).where(Transcript.transcript_id == "NM_000458.4")
+    stmt = select(Transcript).where(Transcript.transcript_id == HNF1B_TRANSCRIPT_ID)
     result = await db.execute(stmt)
     existing = result.scalar_one_or_none()
 
@@ -153,12 +160,12 @@ async def import_hnf1b_transcript(
 
     transcript = Transcript(
         id=uuid.uuid4(),
-        transcript_id="NM_000458.4",
-        protein_id="NP_000449.3",
+        transcript_id=HNF1B_TRANSCRIPT_ID,
+        protein_id=HNF1B_PROTEIN_ID,
         is_canonical=True,
-        cds_start=36098301,
-        cds_end=36111805,
-        exon_count=9,
+        cds_start=HNF1B_CDS_START,
+        cds_end=HNF1B_CDS_END,
+        exon_count=len(HNF1B_EXONS),
         gene_id=gene_id,
         source="RefSeq",
         source_url="https://www.ncbi.nlm.nih.gov/nuccore/NM_000458.4",
@@ -176,37 +183,7 @@ async def import_hnf1b_exons(
     chromosome: str,
     strand: str,
 ) -> tuple[list[Exon], bool]:
-    """Import the nine HNF1B exons.
-
-    Tries to load exon coordinates from ``frontend/src/data/chr17q12_genes.json``
-    first; falls back to the ``HNF1B_EXONS`` constant if the file is
-    missing or unreadable.
-    """
-    exon_data = HNF1B_EXONS
-    json_path = (
-        Path(__file__).parent.parent.parent.parent.parent
-        / "frontend"
-        / "src"
-        / "data"
-        / "chr17q12_genes.json"
-    )
-
-    if json_path.exists():
-        try:
-            with open(json_path) as f:
-                data = json.load(f)
-                hnf1b_data = next(
-                    (g for g in data.get("genes", []) if g.get("symbol") == "HNF1B"),
-                    None,
-                )
-                if hnf1b_data and "exons" in hnf1b_data:
-                    exon_data = hnf1b_data["exons"]
-                    logger.debug("Loaded HNF1B exons from chr17q12_genes.json")
-        except (json.JSONDecodeError, KeyError) as exc:
-            logger.warning(
-                "Failed to load exons from JSON: %s, using hardcoded data", exc
-            )
-
+    """Import the nine HNF1B exons."""
     stmt = select(Exon).where(Exon.transcript_id == transcript_id)
     result = await db.execute(stmt)
     existing = result.scalars().all()
@@ -215,7 +192,7 @@ async def import_hnf1b_exons(
         return list(existing), False
 
     exons: list[Exon] = []
-    for exon_info in exon_data:
+    for exon_info in HNF1B_EXONS:
         exon = Exon(
             id=uuid.uuid4(),
             exon_number=exon_info["number"],

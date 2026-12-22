@@ -23,7 +23,6 @@ Submodules:
 from .constants import (
     CHR17Q12_REGION,
     ENSEMBL_API_BASE,
-    ENSEMBL_RATE_LIMIT_DELAY,
     HNF1B_DOMAINS,
     HNF1B_EXONS,
     VALID_BIOTYPES,
@@ -55,7 +54,6 @@ __all__ = [
     "HNF1B_EXONS",
     "ENSEMBL_API_BASE",
     "CHR17Q12_REGION",
-    "ENSEMBL_RATE_LIMIT_DELAY",
     "VALID_BIOTYPES",
     # HNF1B importer
     "initialize_reference_data",
