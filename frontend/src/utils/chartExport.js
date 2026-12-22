@@ -9,7 +9,8 @@ import { saveAs } from 'file-saver';
 export function buildExportFilename(chartName, ext) {
   const kebab = chartName
     .replace(/([a-z])([A-Z])/g, '$1-$2')
-    .replace(/[\s_]+/g, '-')
+    .replace(/[^\p{L}\p{N}+]+/gu, '-')
+    .replace(/^-|-$/g, '')
     .toLowerCase();
   const date = new Date().toISOString().slice(0, 10);
   return `hnf1b-db_${kebab}_${date}.${ext}`;
