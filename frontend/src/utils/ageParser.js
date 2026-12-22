@@ -43,46 +43,6 @@ export function formatAge(age) {
 }
 
 /**
- * Map HPO onset ontology class to age
- * @param {string} hpoId - HPO term ID for onset
- * @returns {number|null} Age in years or null
- */
-export function onsetClassToAge(hpoId) {
-  // Same values as the backend's parse_onset_ontology. HPO intervals: juvenile
-  // 5-15 years, adult (the parent class) from 16, young adult 16-40, middle
-  // age 40-60, late after 60.
-  const onsetMapping = {
-    'HP:0011460': -0.5, // Embryonal onset
-    'HP:0011461': -0.25, // Fetal onset
-    'HP:0030674': -0.25, // Antenatal onset
-    'HP:0003577': 0, // Congenital onset
-    'HP:0003623': 0, // Neonatal onset (0-4 weeks)
-    // HP:0034199 removed: it is "Late first trimester onset", not "Neonatal
-    // onset" as this map's comment claimed, and the stored corpus no longer
-    // uses it (docs/ontology-defect-report-2026-07-30.md T4; corrected to
-    // HP:0003577 "Congenital onset" by backend migration efa98cccfa51).
-    'HP:0003593': 0.5, // Infantile onset (1-12 months)
-    'HP:0003674': 1, // Postnatal onset (approximate)
-    'HP:0011463': 5, // Childhood onset
-    'HP:0410280': 5, // Pediatric onset
-    'HP:0003621': 10, // Juvenile onset
-    'HP:0025709': 15, // Adolescent onset
-    'HP:0003581': 18, // Adult onset
-    'HP:0011462': 25, // Young adult onset
-    'HP:0003596': 40, // Middle age onset
-    'HP:0003584': 60, // Late onset
-  };
-
-  // `|| null` would silently turn a legitimate age of 0 (Congenital /
-  // Neonatal onset, i.e. birth) into `null`, since 0 is falsy in
-  // JavaScript -- an independent bug found while adding a test for this
-  // map (Task 6, ontology data-quality plan), not one of the three ways
-  // HP:0034199 itself was wrong. `hasOwnProperty` distinguishes "mapped to
-  // 0" from "not mapped at all".
-  return Object.prototype.hasOwnProperty.call(onsetMapping, hpoId) ? onsetMapping[hpoId] : null;
-}
-
-/**
  * Timeline color scheme for organ systems/categories
  */
 export const TIMELINE_COLORS = {
@@ -300,7 +260,6 @@ export function getOrganSystem(hpoId) {
 export default {
   parseAge,
   formatAge,
-  onsetClassToAge,
   getCategoryColor,
   getOrganSystem,
   TIMELINE_COLORS,
