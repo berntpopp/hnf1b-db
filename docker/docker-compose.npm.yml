@@ -5,16 +5,20 @@
 #   docker compose -f docker/docker-compose.yml -f docker/docker-compose.npm.yml --env-file .env.docker up -d --build
 #
 # This overlay:
-# - Removes direct port exposure (NPM handles routing)
+# - Removes direct port exposure (NPM handles routing). Compose merges lists, so
+#   this needs the `!reset` tag (Docker Compose 2.24.4 or newer); a plain
+#   `ports: []` would leave the base file's ports published.
 # - Connects to external NPM network for reverse proxy
 # - Adds production security hardening
 # - Uses production Dockerfiles
 #
 # NPM Configuration:
-# - Create proxy host for hnf1b.org → hnf1b_frontend:80
-# - Create proxy host for api.hnf1b.org → hnf1b_api:8000
+# - Create proxy host for hnf1b.org → hnf1b_frontend:8080. The frontend's nginx
+#   forwards /api/ to the API, so browser, cookies and API share one origin.
 # - Create proxy host for mcp.hnf1b.org → hnf1b_mcp:8788 (proxy_buffering off, timeouts ≥300s)
-# - Enable SSL with Let's Encrypt for all three
+# - Optional: api.hnf1b.org → hnf1b_api:8000 for API clients outside the browser.
+#   The web app must not use it (see VITE_API_URL in .env.docker.example).
+# - Enable SSL with Let's Encrypt for each
 #
 # Prerequisites:
 # 1. Create .env.docker from .env.docker.example with production values
@@ -30,7 +34,7 @@ services:
   # ============================================
   hnf1b_db:
     # PRODUCTION: No exposed ports - internal only
-    ports: []
+    ports: !reset []
 
     # SECURITY: Require password
     environment:
@@ -61,7 +65,7 @@ services:
   # ============================================
   hnf1b_cache:
     # PRODUCTION: No exposed ports - internal only
-    ports: []
+    ports: !reset []
 
     # SECURITY: Resource limits
     deploy:
@@ -129,7 +133,7 @@ services:
       - ../.env.docker
 
     # PRODUCTION: No exposed ports - NPM handles routing
-    ports: []
+    ports: !reset []
 
     # Override container name for production
     container_name: hnf1b_api_npm
@@ -188,11 +192,8 @@ services:
       args:
         BUILDKIT_INLINE_CACHE: 1
 
-    env_file:
-      - ../.env.docker
-
     # PRODUCTION: No exposed ports - NPM handles routing
-    ports: []
+    ports: !reset []
 
     # Override container name for production
     container_name: hnf1b_mcp_npm
@@ -205,8 +206,16 @@ services:
     tmpfs:
       - /tmp:uid=10001,gid=10001,size=100M,mode=1777
 
-    # Production environment
+    # Production environment. SECURITY: this container is public and must not get
+    # `env_file: ../.env.docker`, which holds the JWT, database, SMTP and admin
+    # secrets. Pass each variable it needs by name; one without a value here is
+    # copied from .env.docker and left unset when it is missing there.
     environment:
+      ENVIRONMENT: production
+      HNF1B_MCP_API_KEY:
+      HNF1B_MCP_REQUIRE_ORIGIN:
+      HNF1B_MCP_RATE_LIMIT_GLOBAL_RPS:
+      HNF1B_MCP_REQUEST_TIMEOUT_SECONDS:
       HNF1B_MCP_ALLOWED_ORIGINS: ${HNF1B_MCP_ALLOWED_ORIGINS:-https://claude.ai,https://claude.com}
 
     # Connect to NPM network
@@ -243,11 +252,11 @@ services:
       context: ../frontend
       dockerfile: Dockerfile.prod
       args:
-        VITE_API_URL: ${VITE_API_URL:-https://api.hnf1b.org/api/v2}
+        VITE_API_URL: ${VITE_API_URL:-/api/v2}
         BUILDKIT_INLINE_CACHE: 1
 
     # PRODUCTION: No exposed ports - NPM handles routing
-    ports: []
+    ports: !reset []
 
     # Override container name for production
     container_name: hnf1b_frontend_npm

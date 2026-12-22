@@ -28,7 +28,9 @@ env
 *.swp
 *.swo
 
-# Local
+# Local (.python-version is for local uv and CI; inside an image it would make
+# uv download a second Python)
+.python-version
 .env
 .env.local
 *.log
