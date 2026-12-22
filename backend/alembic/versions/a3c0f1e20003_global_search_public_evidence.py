@@ -1,0 +1,211 @@
+"""Rebuild ``global_search_index`` from published content only.
+
+* Publications are listed only when a published individual cites them. The view
+  took every ``publication_metadata`` row, so a paper cited by nothing but an
+  unpublished draft could be found, by title and PMID, by anyone.
+* Variants show ``COALESCE(acmgPathogenicityClassification,
+  interpretationStatus)`` like every other reader, and the most severe value
+  when records disagree. Legacy records only fill ``interpretationStatus`` and
+  showed nothing.
+* All text uses the ``english`` configuration. Labels were stemmed on the way
+  in but queries were not, so "cysts" could not match "cysts". Author names are
+  kept unstemmed as well, because some surnames are English stop words.
+* JSON arrays are read with lax jsonpath, so one malformed record cannot make
+  every later refresh fail.
+
+Revision ID: a3c0f1e20003
+Revises: a3c0f1e20002
+Create Date: 2026-12-22
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+from alembic import op
+
+revision = "a3c0f1e20003"
+down_revision = "a3c0f1e20002"
+branch_labels = None
+depends_on = None
+
+_PREVIOUS_DEFINITION = "f9b2c7e1a4d8_search_mv_descriptive_individual_label.py"
+
+_CREATE_VIEW = """
+CREATE MATERIALIZED VIEW global_search_index AS
+WITH public_heads AS MATERIALIZED (
+    SELECT p.phenopacket_id, r.content_jsonb AS content
+    FROM phenopackets p
+    JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
+    WHERE p.deleted_at IS NULL
+      AND p.state = 'published'
+      AND p.head_published_revision_id IS NOT NULL
+      AND r.state = 'published'
+      AND p.phenopacket_id NOT LIKE 'e2e-%'
+),
+variant_records AS (
+    SELECT
+        gi->'variantInterpretation'->'variationDescriptor' AS descriptor,
+        COALESCE(
+            gi->'variantInterpretation'->>'acmgPathogenicityClassification',
+            gi->>'interpretationStatus'
+        ) AS pathogenicity
+    FROM public_heads h
+    CROSS JOIN LATERAL jsonb_path_query(
+        h.content,
+        '$.interpretations[*].diagnosis.genomicInterpretations[*]'
+    ) AS gi
+)
+SELECT
+    'gene_' || id::text AS id,
+    symbol AS label,
+    'Gene'::text AS type,
+    'Symbol'::text AS subtype,
+    setweight(to_tsvector('english', symbol), 'A') ||
+    setweight(to_tsvector('english', COALESCE(name, '')), 'B') AS search_vector,
+    name AS extra_info
+FROM genes
+
+UNION ALL
+SELECT
+    'domain_' || id::text,
+    name,
+    'Gene Feature'::text,
+    'Domain'::text,
+    to_tsvector('english', name),
+    short_name
+FROM protein_domains
+
+UNION ALL
+SELECT
+    'transcript_' || id::text,
+    transcript_id,
+    'Gene Feature'::text,
+    'Transcript'::text,
+    to_tsvector('english', transcript_id),
+    NULL::text
+FROM transcripts
+
+UNION ALL
+SELECT
+    'pub_' || pm.pmid,
+    pm.title,
+    'Publication'::text,
+    'Article'::text,
+    setweight(to_tsvector('english', pm.title), 'A') ||
+    setweight(to_tsvector('english', a.names), 'B') ||
+    setweight(to_tsvector('simple', a.names), 'B') ||
+    setweight(to_tsvector('english', COALESCE(pm.journal, '')), 'C') ||
+    setweight(to_tsvector('english', pm.pmid), 'A'),
+    pm.journal
+FROM publication_metadata pm
+CROSS JOIN LATERAL (
+    SELECT COALESCE(string_agg(name #>> '{}', ' '), '') AS names
+    FROM jsonb_path_query(pm.authors, '$[*].name') AS name
+) AS a
+WHERE pm.title IS NOT NULL
+  AND pm.pmid IN (
+      SELECT ref #>> '{}'
+      FROM public_heads h
+      CROSS JOIN LATERAL jsonb_path_query(
+          h.content, '$.metaData.externalReferences[*].id'
+      ) AS ref
+  )
+
+UNION ALL
+SELECT
+    'pp_' || h.phenopacket_id,
+    'Individual '
+        || COALESCE(h.content->'subject'->>'id', h.phenopacket_id)
+        || COALESCE(': ' || COALESCE(
+            jsonb_path_query_first(h.content, '$.diseases[*].term.label') #>> '{}',
+            jsonb_path_query_first(
+                h.content,
+                '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label'
+            ) #>> '{}'
+        ), ''),
+    'Phenopacket'::text,
+    'Individual'::text,
+    setweight(to_tsvector(
+        'english',
+        h.phenopacket_id || ' ' || COALESCE(h.content->'subject'->>'id', '')
+    ), 'A') ||
+    setweight(to_tsvector('english', COALESCE((
+        SELECT string_agg(DISTINCT label #>> '{}', ' ')
+        FROM jsonb_path_query(h.content, '$.diseases[*].term.label') AS label
+    ), '')), 'B') ||
+    setweight(to_tsvector('english', COALESCE((
+        SELECT string_agg(DISTINCT label #>> '{}', ' ')
+        FROM jsonb_path_query(
+            h.content,
+            '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label'
+        ) AS label
+    ), '')), 'C'),
+    NULL::text
+FROM public_heads h
+
+UNION ALL
+SELECT * FROM (
+    SELECT DISTINCT ON (descriptor->>'id')
+        'var_' || (descriptor->>'id'),
+        v.label,
+        'Variant'::text,
+        COALESCE(descriptor->>'moleculeContext', 'genomic'),
+        to_tsvector('english', concat_ws(' ',
+            descriptor->>'label',
+            descriptor->'geneContext'->>'symbol',
+            (SELECT string_agg(value #>> '{}', ' ')
+             FROM jsonb_path_query(descriptor, '$.expressions[*].value') AS value)
+        )),
+        pathogenicity
+    FROM variant_records
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(
+            descriptor->>'label',
+            COALESCE(descriptor->'geneContext'->>'symbol', 'Unknown') || ':' ||
+            COALESCE(descriptor->'expressions'->0->>'value', 'unknown')
+        ) AS label
+    ) AS v
+    WHERE descriptor->>'id' IS NOT NULL
+    ORDER BY
+        descriptor->>'id',
+        array_position(
+            ARRAY['PATHOGENIC', 'LIKELY_PATHOGENIC', 'UNCERTAIN_SIGNIFICANCE',
+                  'LIKELY_BENIGN', 'BENIGN'],
+            pathogenicity
+        ),
+        v.label
+) AS unique_variants
+"""
+
+_INDEXES = (
+    "CREATE UNIQUE INDEX idx_global_search_id ON global_search_index (id)",
+    "CREATE INDEX idx_global_search_vector "
+    "ON global_search_index USING gin (search_vector)",
+    "CREATE INDEX idx_global_search_label_trgm "
+    "ON global_search_index USING gin (label gin_trgm_ops)",
+    "CREATE INDEX idx_global_search_type ON global_search_index (type)",
+)
+
+
+def _replace_view(create_statement: str) -> None:
+    op.execute("DROP MATERIALIZED VIEW IF EXISTS global_search_index")
+    op.execute(create_statement)
+    for statement in _INDEXES:
+        op.execute(statement)
+
+
+def upgrade() -> None:
+    """Create (and thereby populate) the corrected view."""
+    _replace_view(_CREATE_VIEW)
+
+
+def downgrade() -> None:
+    """Restore the view exactly as ``f9b2c7e1a4d8`` defined it."""
+    path = Path(__file__).with_name(_PREVIOUS_DEFINITION)
+    spec = importlib.util.spec_from_file_location("previous_search_view", path)
+    assert spec is not None and spec.loader is not None
+    previous = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(previous)
+    _replace_view(previous.CREATE_MV_NEW)

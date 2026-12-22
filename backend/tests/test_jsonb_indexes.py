@@ -15,51 +15,51 @@ class TestJSONBIndexesExist:
     """Verify that JSONB indexes are created."""
 
     async def test_phenotypic_features_index_exists(self, db_session: AsyncSession):
-        """Verify idx_phenopacket_features_gin index exists."""
+        """Verify idx_phenopacket_revisions_features_gin index exists."""
         result = await db_session.execute(
             text("""
                 SELECT indexname, indexdef
                 FROM pg_indexes
-                WHERE tablename = 'phenopackets'
-                AND indexname = 'idx_phenopacket_features_gin'
+                WHERE tablename = 'phenopacket_revisions'
+                AND indexname = 'idx_phenopacket_revisions_features_gin'
             """)
         )
         row = result.fetchone()
 
-        assert row is not None, "idx_phenopacket_features_gin index should exist"
+        assert row is not None, "idx_phenopacket_revisions_features_gin index should exist"
         assert "gin" in row.indexdef.lower(), "Should be a GIN index"
         assert "phenotypicfeatures" in row.indexdef.lower(), (
             "Should index phenotypicFeatures"
         )
 
     async def test_interpretations_index_exists(self, db_session: AsyncSession):
-        """Verify idx_phenopacket_interpretations_gin index exists."""
+        """Verify idx_phenopacket_revisions_interpretations_gin index exists."""
         result = await db_session.execute(
             text("""
                 SELECT indexname, indexdef
                 FROM pg_indexes
-                WHERE tablename = 'phenopackets'
-                AND indexname = 'idx_phenopacket_interpretations_gin'
+                WHERE tablename = 'phenopacket_revisions'
+                AND indexname = 'idx_phenopacket_revisions_interpretations_gin'
             """)
         )
         row = result.fetchone()
 
-        assert row is not None, "idx_phenopacket_interpretations_gin index should exist"
+        assert row is not None, "idx_phenopacket_revisions_interpretations_gin index should exist"
         assert "gin" in row.indexdef.lower(), "Should be a GIN index"
 
     async def test_diseases_index_exists(self, db_session: AsyncSession):
-        """Verify idx_phenopacket_diseases_gin index exists."""
+        """Verify idx_phenopacket_revisions_diseases_gin index exists."""
         result = await db_session.execute(
             text("""
                 SELECT indexname, indexdef
                 FROM pg_indexes
-                WHERE tablename = 'phenopackets'
-                AND indexname = 'idx_phenopacket_diseases_gin'
+                WHERE tablename = 'phenopacket_revisions'
+                AND indexname = 'idx_phenopacket_revisions_diseases_gin'
             """)
         )
         row = result.fetchone()
 
-        assert row is not None, "idx_phenopacket_diseases_gin index should exist"
+        assert row is not None, "idx_phenopacket_revisions_diseases_gin index should exist"
         assert "gin" in row.indexdef.lower(), "Should be a GIN index"
 
 
@@ -137,8 +137,8 @@ class TestIndexStatistics:
                     indexname,
                     pg_size_pretty(pg_relation_size(indexname::regclass)) as size
                 FROM pg_indexes
-                WHERE tablename = 'phenopackets'
-                AND indexname LIKE 'idx_phenopacket_%_gin'
+                WHERE tablename = 'phenopacket_revisions'
+                AND indexname LIKE 'idx_phenopacket_revisions_%_gin'
                 ORDER BY indexname
             """)
         )

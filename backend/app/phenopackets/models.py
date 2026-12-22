@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -89,9 +90,10 @@ class Phenopacket(Base):
         comment="Operational provenance only: source_bound, legacy_unbound, or manual",
     )
 
-    # Full-text search vector
+    # Full-text search vector of the working copy, filled by a database trigger
+    # that calls phenopacket_search_vector(). Deferred: only SQL ever uses it.
     search_vector: Mapped[Optional[Any]] = mapped_column(
-        TSVECTOR, nullable=True, index=True
+        TSVECTOR, nullable=True, deferred=True
     )
 
     # Generated columns for server-side sorting (computed by PostgreSQL)
@@ -337,6 +339,12 @@ class PhenopacketRevision(Base):
             "parent_revision_id",
         ),
         Index("idx_phenopacket_revisions_actor_id", "actor_id"),
+        Index(
+            "idx_phenopacket_revisions_search_vector",
+            "search_vector",
+            postgresql_using="gin",
+            postgresql_where=text("state = 'published'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -380,6 +388,12 @@ class PhenopacketRevision(Base):
     )
     content_sha256: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     ledger_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Curated searchable text, computed by PostgreSQL. Deferred: only SQL uses it.
+    search_vector: Mapped[Optional[Any]] = mapped_column(
+        TSVECTOR,
+        Computed("phenopacket_search_vector(content_jsonb)", persisted=True),
+        deferred=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
