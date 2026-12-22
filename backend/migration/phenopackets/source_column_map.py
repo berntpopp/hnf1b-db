@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
 
-from migration.source_manifest import INDIVIDUALS_HEADERS
+from app.phenopackets.curation.source_manifest import INDIVIDUALS_HEADERS
 
 
 @dataclass(frozen=True)

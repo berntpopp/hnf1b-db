@@ -18,6 +18,7 @@ from app.phenopackets.curation.models import (
     ReportObservation,
 )
 from app.phenopackets.curation.projection import project_individual
+from app.phenopackets.curation.source_manifest import SourceManifest
 from app.phenopackets.models import (
     BatchImportResponse,
     BatchImportRowResult,
@@ -30,7 +31,6 @@ from app.phenopackets.services.state_service import PhenopacketStateService
 from app.phenopackets.validation.domain import DomainValidator
 from app.phenopackets.validator import PhenopacketSanitizer, PhenopacketValidator
 from migration.reimport_merge import ReimportConflict, classify_reimport
-from migration.source_manifest import SourceManifest
 
 TRANSFORMER_VERSION = "hnf1b-source-import/2.0"
 PROJECTION_VERSION = "1.0"

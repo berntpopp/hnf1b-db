@@ -2,11 +2,11 @@
 
 import pytest
 
+from app.phenopackets.curation.source_manifest import EXPECTED_HEADERS
 from migration.data_sources.local_fixture_adapter import (
     LocalFixtureSourceAdapter,
     LocalFixtureSourceError,
 )
-from migration.source_manifest import EXPECTED_HEADERS
 
 
 @pytest.mark.asyncio

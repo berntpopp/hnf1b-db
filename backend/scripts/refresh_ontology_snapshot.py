@@ -39,7 +39,7 @@ which runs later), so it is built from three **already-committed** sources:
 1. `app/ontology/data/curation_vocabulary.csv` — the curation sheet's
    `Phenotype` and `Phenotype_modifier` tabs, exported once (this task) with
    no individual-level data (ADR 0003's PII constraint).
-2. `migration/phenopackets/laterality.py`'s four modifier constants.
+2. `app/phenopackets/curation/laterality.py`'s four modifier constants.
 3. An explicit list of onset, disease and evidence ids the importer
    hardcodes outside the sheet (`age_parser.py`, `builder_simple.py` /
    `cnv_parser.py`, `evidence_builder.py`), plus `HP:0033132` —
@@ -75,7 +75,7 @@ _VOCAB_CSV_PATH = _DATA_DIR / "curation_vocabulary.csv"
 
 _REQUEST_TIMEOUT_SECONDS = 15
 
-# migration/phenopackets/laterality.py's four HPO modifier constants.
+# app/phenopackets/curation/laterality.py's four HPO modifier constants.
 _LATERALITY_IDS = ["HP:0012832", "HP:0012833", "HP:0012835", "HP:0012834"]
 
 # Onset (age_parser.py), disease (builder_simple.py / cnv_parser.py) and

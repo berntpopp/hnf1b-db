@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from migration.source_manifest import (
+from app.phenopackets.curation.source_manifest import (
     EXPECTED_HEADERS,
     REQUIRED_SHEETS,
     SourceManifestError,

@@ -20,7 +20,10 @@ from app.phenopackets.curation.import_models import (
     SourceSnapshot,
     sanitize_operational_payload,
 )
-from migration.source_manifest import SourceManifest, SourceManifestPayload
+from app.phenopackets.curation.source_manifest import (
+    SourceManifest,
+    SourceManifestPayload,
+)
 
 
 class SourceBindingConflict(ValueError):

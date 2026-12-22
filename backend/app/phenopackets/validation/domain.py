@@ -37,10 +37,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ontology.conformance import check_label
-from migration.phenopackets.laterality import BILATERAL as _BILATERAL_MODIFIER
-from migration.phenopackets.laterality import LEFT as _LEFT_MODIFIER
-from migration.phenopackets.laterality import RIGHT as _RIGHT_MODIFIER
-from migration.phenopackets.laterality import UNILATERAL as _UNILATERAL_MODIFIER
+from app.phenopackets.curation.laterality import BILATERAL as _BILATERAL_MODIFIER
+from app.phenopackets.curation.laterality import LEFT as _LEFT_MODIFIER
+from app.phenopackets.curation.laterality import RIGHT as _RIGHT_MODIFIER
+from app.phenopackets.curation.laterality import UNILATERAL as _UNILATERAL_MODIFIER
 
 # Application code imports the shared identifiers rather than keeping a
 # second hardcoded modifier vocabulary in the curator validation path.

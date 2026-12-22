@@ -13,6 +13,7 @@ from app.phenopackets.curation.import_models import (
     SourceReportBinding,
     SourceSnapshot,
 )
+from app.phenopackets.curation.laterality import modifier_vocabulary_from_rows
 from app.phenopackets.curation.models import (
     AssessmentStatus,
     CurationCorrection,
@@ -20,6 +21,10 @@ from app.phenopackets.curation.models import (
     ProjectionResolution,
 )
 from app.phenopackets.curation.projection import project_individual
+from app.phenopackets.curation.source_manifest import (
+    EXPECTED_HEADERS,
+    build_source_manifest,
+)
 from app.phenopackets.models import (
     ApprovalAttestation,
     Phenopacket,
@@ -27,10 +32,8 @@ from app.phenopackets.models import (
 )
 from app.phenopackets.services.state_service import PhenopacketStateService
 from migration.direct_sheets_to_phenopackets import run_source_import_transaction
-from migration.phenopackets.laterality import modifier_vocabulary_from_rows
 from migration.phenopackets.observation_extractor import extract_observation
 from migration.phenopackets.source_column_map import SOURCE_COLUMNS
-from migration.source_manifest import EXPECTED_HEADERS, build_source_manifest
 from migration.typed_import_service import TypedObservationImportService
 
 

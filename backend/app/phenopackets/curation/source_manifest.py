@@ -241,14 +241,47 @@ def validate_sheet_headers(
     return normalized
 
 
-def _read_csv_structure(name: str, raw: bytes) -> tuple[tuple[str, ...], int]:
+def _read_csv(name: str, raw: bytes) -> list[list[str]]:
     try:
         decoded = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise SourceManifestError(f"{name} is not UTF-8 CSV") from exc
-    rows = list(csv.reader(StringIO(decoded)))
+    # newline="" keeps line breaks inside quoted cells exactly as supplied.
+    rows = list(csv.reader(StringIO(decoded, newline="")))
     if not rows:
         raise SourceManifestError(f"{name} is empty")
+    return rows
+
+
+def read_sheet_rows(name: str, raw: bytes) -> list[tuple[int, dict[str, str]]]:
+    """Return every non-blank data row as verbatim text keyed by its header.
+
+    Cells are never coerced: "NA", "None" and "1.0" are source statements with
+    different meanings, and a type-guessing reader loses all three.
+
+    Args:
+        name: Sheet name, used only in error messages.
+        raw: The immutable sheet bytes the manifest was built from.
+
+    Returns:
+        ``(row_number, cells)`` pairs, numbered as a spreadsheet shows them.
+    """
+    header_row, *data = _read_csv(name, raw)
+    headers = _normalise_headers(header_row)
+    rows: list[tuple[int, dict[str, str]]] = []
+    for row_number, cells in enumerate(data, start=2):
+        if not any(cell.strip() for cell in cells):
+            continue
+        if len(cells) != len(headers):
+            raise SourceManifestError(
+                f"{name} row {row_number} does not have one cell per header"
+            )
+        rows.append((row_number, dict(zip(headers, cells, strict=True))))
+    return rows
+
+
+def _read_csv_structure(name: str, raw: bytes) -> tuple[tuple[str, ...], int]:
+    rows = _read_csv(name, raw)
     headers = tuple(rows[0])
     row_count = sum(1 for row in rows[1:] if any(cell.strip() for cell in row))
     return headers, row_count

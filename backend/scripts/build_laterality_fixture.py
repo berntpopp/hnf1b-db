@@ -62,7 +62,7 @@ from typing import Any
 import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from migration.phenopackets.laterality import parse_laterality  # noqa: E402
+from app.phenopackets.curation.laterality import parse_laterality  # noqa: E402
 
 # phenotype_column -> hpo_id. Matches app/ontology/data/curation_vocabulary.csv
 # (the committed, verified sheet vocabulary) and what the corpus actually

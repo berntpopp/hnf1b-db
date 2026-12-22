@@ -1,22 +1,25 @@
 """HPO term mapping for phenotypic features."""
 
 import logging
-from typing import Dict, Optional
-
-import pandas as pd
+from collections.abc import Iterable, Mapping
+from typing import Any, Dict, Optional
 
 from app.ontology.conformance import OntologySourceError, check_source_row
-from migration.phenopackets.ontology_mapper import OntologyMapper
 
 logger = logging.getLogger(__name__)
 
+# A header-valid snapshot may carry an all-placeholder row; it names no term.
+_PLACEHOLDERS = {"", "nr", "not reported", "na", "n/a", "not applicable", "nan"}
 
-class HPOMapper(OntologyMapper):
-    """Maps phenotype categories to HPO terms.
 
-    Implements OntologyMapper interface following Dependency Inversion Principle.
-    High-level modules depend on this abstraction, not this concrete implementation.
-    """
+def _text(value: Any) -> str:
+    """Return a stripped cell value, treating placeholders as empty."""
+    text = "" if value is None else str(value).strip()
+    return "" if text.casefold() in _PLACEHOLDERS else text
+
+
+class HPOMapper:
+    """Maps phenotype categories to HPO terms."""
 
     def __init__(
         self,
@@ -176,8 +179,8 @@ class HPOMapper(OntologyMapper):
             },
         }
 
-    def build_from_dataframe(self, phenotypes_df: pd.DataFrame) -> None:
-        """Build HPO mappings from the Phenotype sheet.
+    def build_from_rows(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Build HPO mappings from the rows of the Phenotypes sheet.
 
         Each row's identifier is checked against its own description via A1
         (`check_source_row`, spec §3.3) before the mapping is used — the
@@ -190,102 +193,56 @@ class HPOMapper(OntologyMapper):
         failed import tells a curator everything that needs fixing.
 
         Args:
-            phenotypes_df: DataFrame containing phenotype mappings
+            rows: Phenotypes sheet rows keyed by header. Without any usable
+                row the current mappings are kept.
 
         Raises:
             OntologySourceError: if any row's identifier is not corroborated
                 by its own description (or, absent a description, its own
                 name) — see `app.ontology.conformance.check_source_row`.
         """
-        if phenotypes_df is None or phenotypes_df.empty:
-            logger.warning("No phenotype dataframe provided, using default mappings")
-            return
-
-        self.hpo_mappings = {}
+        mappings: Dict[str, Dict[str, str]] = {}
         violations: list[str] = []
+        for row in rows:
+            category = _text(row.get("phenotype_category"))
+            hpo_id = _text(row.get("phenotype_id"))
+            source_label = _text(row.get("phenotype_name"))
+            if not category or not hpo_id:
+                continue
+            violation = check_source_row(
+                hpo_id, source_label, _text(row.get("phenotype_description"))
+            )
+            if violation:
+                violations.append(violation)
 
-        for _, row in phenotypes_df.iterrows():
-            category = row.get("phenotype_category")
-            hpo_id = row.get("phenotype_id")
-            source_label = row.get("phenotype_name")
-            description = row.get("phenotype_description")
-
-            if pd.notna(category) and pd.notna(hpo_id):
-                violation = check_source_row(
-                    hpo_id,
-                    source_label if pd.notna(source_label) else "",
-                    description if pd.notna(description) else "",
-                )
-                if violation:
-                    violations.append(violation)
-
-                # The curator's name is written verbatim. Rewriting it to agree
-                # with the identifier is what inverted HP:0033133 across 460
-                # features; see docs/ontology-defect-report-2026-07-30.md §4.1.
-                # A name that disagrees with its identifier is a defect for a
-                # human to resolve — check_source_row (above) is what catches
-                # it at import time.
-                label = source_label if pd.notna(source_label) else category
-
-                # Normalize the category name to match column names in individuals sheet
-                normalized_category = self._normalize_column_name(category)
-                self.hpo_mappings[normalized_category] = {
-                    "id": hpo_id,
-                    "label": label,
-                }
-
-                # ALSO add mapping for the phenotype_name
-                # This allows cell values like "Stage 1" to be looked up
-                if pd.notna(source_label):
-                    normalized_label = self._normalize_column_name(source_label)
-                    self.hpo_mappings[normalized_label] = {
-                        "id": hpo_id,
-                        "label": label,
-                    }
+            # The curator's name is written verbatim. Rewriting it to agree
+            # with the identifier is what inverted HP:0033133 across 460
+            # features; see docs/ontology-defect-report-2026-07-30.md §4.1.
+            # A name that disagrees with its identifier is a defect for a
+            # human to resolve — check_source_row (above) is what catches
+            # it at import time.
+            term = {"id": hpo_id, "label": source_label or category}
+            mappings[self.normalize_key(category)] = term
+            if source_label:
+                # Lets a cell value such as "Stage 1" resolve by name.
+                mappings[self.normalize_key(source_label)] = term
 
         if violations:
             raise OntologySourceError(
                 "Curation sheet rows name a term their identifier does not "
                 "denote:\n" + "\n".join(violations)
             )
+        if not mappings:
+            logger.warning("No phenotype rows provided, keeping current mappings")
+            return
+        self.hpo_mappings = mappings
+        logger.info("Built HPO mappings for %d phenotypes", len(mappings))
 
-        logger.info(f"Built HPO mappings for {len(self.hpo_mappings)} phenotypes")
-
-    def normalize_key(self, key: str) -> str:
-        """Normalize a phenotype key for lookup.
-
-        Args:
-            key: Raw phenotype key
-
-        Returns:
-            Normalized key (lowercase, no spaces or underscores)
-        """
-        if pd.isna(key):
-            return ""
-        return str(key).strip().lower().replace(" ", "").replace("_", "")
-
-    def _normalize_column_name(self, name: str) -> str:
-        """Normalize column names to lowercase without spaces.
-
-        Deprecated: Use normalize_key() instead (part of OntologyMapper interface).
-        """
-        return self.normalize_key(name)
+    @staticmethod
+    def normalize_key(key: str) -> str:
+        """Return the lookup form of a phenotype key: lowercase, no separators."""
+        return key.strip().lower().replace(" ", "").replace("_", "")
 
     def get_hpo_term(self, phenotype_key: str) -> Optional[Dict[str, str]]:
-        """Get HPO term for a phenotype key.
-
-        Args:
-            phenotype_key: Normalized phenotype key
-
-        Returns:
-            Dictionary with 'id' and 'label' or None if not found
-        """
+        """Return the ``id``/``label`` mapping for a normalized key, if known."""
         return self.hpo_mappings.get(phenotype_key)
-
-    def get_all_mappings(self) -> Dict[str, Dict[str, str]]:
-        """Get all HPO mappings.
-
-        Returns:
-            Dictionary of all mappings
-        """
-        return self.hpo_mappings

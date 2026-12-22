@@ -6,37 +6,34 @@ HP:0033133 that inverted a clinical finding across 460 features and logged it
 at debug level.
 
 Also covers A1 (`check_source_row`, spec §3.3), wired into
-`build_from_dataframe` in the same commit: a row whose identifier disagrees
+`build_from_rows` in the same commit: a row whose identifier disagrees
 with its own description must raise, naming the term the description
 actually describes.
 """
 
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 from app.ontology.conformance import OntologySourceError
-from migration.phenopackets.hpo_mapper import HPOMapper
+from app.ontology.hpo_mapper import HPOMapper
 
 
 def sheet(rows):
-    """Build a minimal Phenotype-sheet-shaped DataFrame from 4-tuple rows.
+    """Build a minimal Phenotype-sheet-shaped list of rows from 4-tuple rows.
 
     Each row is (category, id, name, description). A description is
     required on every row here so A1 (`check_source_row`) can corroborate
     the identifier via the sheet's own definition — the same field the
     label-laundering defect never touched.
     """
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "phenotype_category",
-            "phenotype_id",
-            "phenotype_name",
-            "phenotype_description",
-        ],
+    headers = (
+        "phenotype_category",
+        "phenotype_id",
+        "phenotype_name",
+        "phenotype_description",
     )
+    return [dict(zip(headers, row, strict=True)) for row in rows]
 
 
 def test_curator_label_is_written_verbatim():
@@ -47,7 +44,7 @@ def test_curator_label_is_written_verbatim():
     whose curated label genuinely differs — the case this test exists for.
     """
     mapper = HPOMapper()
-    mapper.build_from_dataframe(
+    mapper.build_from_rows(
         sheet(
             [
                 [
@@ -69,7 +66,7 @@ def test_curator_label_is_written_verbatim():
 def test_a_local_qualifier_survives_unchanged():
     """HP:0012622's curated label is deliberately not the canonical name."""
     mapper = HPOMapper()
-    mapper.build_from_dataframe(
+    mapper.build_from_rows(
         sheet(
             [
                 [
@@ -99,7 +96,7 @@ def test_no_normalization_is_logged(caplog):
     """Re-pointed at HP:0012622 alongside the other two Wave 2A minor fixes."""
     mapper = HPOMapper()
     with caplog.at_level("DEBUG"):
-        mapper.build_from_dataframe(
+        mapper.build_from_rows(
             sheet(
                 [
                     [
@@ -120,12 +117,12 @@ def test_a_row_with_the_t1_defect_raises_and_names_the_right_term():
 
     HP:0033133 paired with "Renal cortical hyperechogenicity" and a
     description that is verbatim HP:0033132's canonical definition — right
-    name, right description, wrong id. `build_from_dataframe` must raise
+    name, right description, wrong id. `build_from_rows` must raise
     `OntologySourceError` and name `HP:0033132` in the message.
     """
     mapper = HPOMapper()
     with pytest.raises(OntologySourceError) as excinfo:
-        mapper.build_from_dataframe(
+        mapper.build_from_rows(
             sheet(
                 [
                     [

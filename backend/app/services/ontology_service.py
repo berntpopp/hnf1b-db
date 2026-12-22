@@ -13,7 +13,7 @@ import requests
 from pydantic import BaseModel
 
 # Import HPO mappings from new modular structure
-from migration.phenopackets.hpo_mapper import HPOMapper
+from app.ontology.hpo_mapper import HPOMapper
 
 
 class OntologySource(Enum):

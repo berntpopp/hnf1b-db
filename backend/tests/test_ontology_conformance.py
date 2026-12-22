@@ -177,7 +177,7 @@ def test_hpo_mapper_fallback_is_conformant():
     This is the assertion that would have caught T6-T9 (and, once extended
     while fixing them, T10-T11) without anyone auditing anything by hand.
     """
-    from migration.phenopackets.hpo_mapper import HPOMapper
+    from app.ontology.hpo_mapper import HPOMapper
 
     for entry in HPOMapper().hpo_mappings.values():
         assert check_label(entry["id"], entry["label"]) is None, entry

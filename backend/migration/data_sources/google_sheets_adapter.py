@@ -6,8 +6,11 @@ from collections.abc import Awaitable, Callable, Mapping
 
 import httpx
 
+from app.phenopackets.curation.source_manifest import (
+    REQUIRED_SHEETS,
+    build_source_manifest,
+)
 from migration.data_sources.source_adapter import SourceSnapshot
-from migration.source_manifest import REQUIRED_SHEETS, build_source_manifest
 
 
 class SourceFetchError(RuntimeError):
