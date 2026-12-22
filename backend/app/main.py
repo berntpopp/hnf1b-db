@@ -26,7 +26,6 @@ from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.version import APP_VERSION, PHENOPACKET_SCHEMA_VERSION
 from app.database import async_session_maker, engine
 from app.ontology import routers as ontology_router
-from app.phenopackets import clinical_endpoints
 from app.phenopackets.routers import router as phenopackets_router
 from app.publications import endpoints as publication_endpoints
 from app.reference import router as reference_router
@@ -112,7 +111,6 @@ app.add_middleware(
 
 # Include routers
 app.include_router(phenopackets_router, prefix="/api/v2")
-app.include_router(clinical_endpoints.router)
 app.include_router(publication_endpoints.router)
 app.include_router(auth_endpoints.router)
 app.include_router(admin_router)
@@ -156,7 +154,6 @@ async def root():
         "documentation": "/api/v2/docs",
         "endpoints": {
             "phenopackets": "/api/v2/phenopackets",
-            "clinical": "/api/v2/clinical",
             "reference": "/api/v2/reference",
         },
         "standards": {
@@ -246,7 +243,6 @@ async def api_info():
         "capabilities": {
             "search": True,
             "aggregation": True,
-            "clinical_queries": True,
             "variant_interpretation": True,
             "audit_log": True,
         },
@@ -273,10 +269,6 @@ async def api_info():
             {
                 "path": "/api/v2/phenopackets/aggregate",
                 "description": "Data aggregation endpoints",
-            },
-            {
-                "path": "/api/v2/clinical",
-                "description": "Clinical feature-specific queries",
             },
             {
                 "path": "/api/v2/reference",
