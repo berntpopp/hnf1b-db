@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from hnf1b_mcp.config import Settings
+from hnf1b_mcp.config import get_settings
 from hnf1b_mcp.contract import (
     MOLECULAR_CONSEQUENCE_VALUES,
     PROTEIN_DOMAIN_VALUES,
@@ -164,6 +164,9 @@ _TOOLS: list[dict[str, str]] = [
         ),
     },
 ]
+
+#: Names of all tools this server registers (kept in step by a test).
+TOOL_NAMES: frozenset[str] = frozenset(tool["name"] for tool in _TOOLS)
 
 _CANONICAL_WORKFLOWS: list[str] = [
     (
@@ -492,7 +495,7 @@ def get_capabilities() -> dict[str, Any]:
         ``capabilities_version`` but necessarily excludes its own
         self-referential size field.
     """
-    settings = Settings()
+    settings = get_settings()
     tool_guide_version = _content_version(load_resource(_TOOL_GUIDE_URI))
     descriptor: dict[str, Any] = {
         "canonical_workflows": _CANONICAL_WORKFLOWS,

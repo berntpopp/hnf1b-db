@@ -5,11 +5,16 @@ Content is fetched later via the typed get_* tools.
 
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
 from typing import Any
 
 from ..client.api_client import ApiClient
 from ..contract._generated_paths import SEARCH_GLOBAL
 from .errors import McpToolError
+
+#: Largest page the backend's global search serves.
+_MAX_LIMIT = 100
 
 # Recognised entity types understood by this service.
 _VALID_TYPES = frozenset({"individual", "variant", "publication", "gene"})
@@ -100,30 +105,56 @@ def _derive_uri(item_id: str) -> tuple[str, str, dict[str, str] | None]:
     return "unknown", f"hnf1b://unknown/{item_id}", None
 
 
-def _extract_results(raw: Any) -> list[dict[str, Any]]:
-    """Normalise the API response to a flat list of result dicts.
+def _merge_by_score(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Merge the ranked result lists of several types into one ranking.
 
-    Handles both ``{"results": [...]}`` and JSON:API ``{"data": [...]}``
-    envelopes.
+    The order within a type is the backend's and is kept as it is: it puts exact
+    matches first, which the score alone does not show.
 
     Args:
-        raw: The deserialized JSON body returned by the API.
+        groups: One ranked list per type.
 
     Returns:
-        A list of raw result item dicts.
+        All results, repeatedly taking the best-scored head of the lists.
     """
-    if isinstance(raw, dict):
-        if "results" in raw:
-            items = raw["results"]
-        elif "data" in raw:
-            items = raw["data"]
-        else:
-            items = []
-    elif isinstance(raw, list):
-        items = raw
-    else:
-        items = []
-    return list(items) if items else []
+    heads = [0] * len(groups)
+    merged: list[dict[str, Any]] = []
+    while True:
+        open_groups = [i for i, group in enumerate(groups) if heads[i] < len(group)]
+        if not open_groups:
+            return merged
+        best = max(open_groups, key=lambda i: groups[i][heads[i]].get("score") or 0.0)
+        merged.append(groups[best][heads[best]])
+        heads[best] += 1
+
+
+def _shape_hit(item: dict[str, Any]) -> dict[str, Any]:
+    """Shape one backend search result into a hit record.
+
+    Raises:
+        McpToolError: ``temporarily_unavailable`` when *item* has no id.
+    """
+    item_id: str = str(item.get("id") or "")
+    if not item_id:
+        raise McpToolError(
+            "temporarily_unavailable", "the data API returned a hit without an id"
+        )
+    norm_type, uri, resolve_with = _derive_uri(item_id)
+    hit: dict[str, Any] = {
+        "type": norm_type,
+        "id": item_id,
+        "label": str(item.get("label") or item_id),
+        "uri": uri,
+    }
+    # Forward the backend's numeric relevance score (ts_rank / trigram
+    # similarity, 0–1, higher = better) verbatim so a client can rank strong vs.
+    # weak matches. Guarded so a missing score never crashes and never fabricates
+    # a misleading value.
+    if "score" in item:
+        hit["score"] = item["score"]
+    if resolve_with is not None:
+        hit["resolve_with"] = resolve_with
+    return hit
 
 
 async def search(
@@ -135,7 +166,9 @@ async def search(
 ) -> dict[str, Any]:
     """Unified discovery search — returns typed IDs for downstream resolution.
 
-    Calls ``GET /search/global`` and maps each result to a minimal hit record
+    Calls ``GET /search/global`` once per requested type and merges the ranked
+    results: one unfiltered call returns whatever type matches best, so a type
+    with weaker matches would look as if it had none. Each result becomes a hit
     containing only the entity type, prefixed id, label, and a ``hnf1b://``
     URI.  Content is intentionally not included; callers should resolve
     individual hits via ``hnf1b_get_individual``, ``hnf1b_get_variant``, etc.
@@ -146,8 +179,7 @@ async def search(
         types: Tuple of entity type names to include in the result set.
             Allowed values: ``individual``, ``variant``, ``publication``,
             ``gene``.  Defaults to ``(individual, variant, publication)``.
-        limit: Maximum number of results requested from the backend
-            (``page_size``).  Must be ≥ 1.
+        limit: Maximum number of hits returned over all types (1–100).
         response_mode: Reserved for future response-shaping; currently unused.
 
     Returns:
@@ -158,6 +190,9 @@ async def search(
           carries a numeric ``score`` (relevance, 0–1, higher = better) when
           the backend supplied one.
         - ``counts``: ``{type: count}`` for each type present in *hits*.
+        - ``totals`` / ``total``: matches in the database, per requested type and
+          summed.
+        - ``has_more``: whether *total* exceeds the number of *hits*.
         - ``guidance``: Short string directing callers to typed get_* tools.
 
     Raises:
@@ -171,10 +206,10 @@ async def search(
             argument="query",
         )
 
-    if limit < 1:
+    if not 1 <= limit <= _MAX_LIMIT:
         raise McpToolError(
             "invalid_input",
-            "limit must be ≥ 1",
+            f"limit must be between 1 and {_MAX_LIMIT}",
             argument="limit",
         )
 
@@ -186,61 +221,36 @@ async def search(
             argument="types",
         )
 
-    # --- Build request params -----------------------------------------------
-    params: dict[str, Any] = {
-        "q": query.strip(),
-        "page_size": limit,
+    # --- One ranked list per type -------------------------------------------
+    requested = list(dict.fromkeys(types))
+    responses: list[dict[str, Any]] = await asyncio.gather(
+        *(
+            client.get(
+                SEARCH_GLOBAL,
+                params={
+                    "q": query.strip(),
+                    "page_size": limit,
+                    "type": _TYPE_TOKEN[name],
+                },
+            )
+            for name in requested
+        )
+    )
+    totals = {
+        name: int(resp["summary"].get(_TYPE_TOKEN[name], 0))
+        for name, resp in zip(requested, responses, strict=True)
     }
-
-    # When the caller requests exactly one type, pass it to the backend to
-    # reduce the result set at the source.  Multi-type filtering is done
-    # client-side after one broad call.
-    if len(types) == 1:
-        params["type"] = _TYPE_TOKEN[types[0]]
-
-    # --- Call the API -------------------------------------------------------
-    raw = await client.get(SEARCH_GLOBAL, params=params)
-
-    # --- Normalise and filter results ---------------------------------------
-    items = _extract_results(raw)
-    requested = frozenset(types)
-
-    hits: list[dict[str, Any]] = []
-    counts: dict[str, int] = {}
-
-    for item in items:
-        item_id: str = str(item.get("id") or "")
-        if not item_id:
-            continue
-
-        norm_type, uri, resolve_with = _derive_uri(item_id)
-
-        # Filter to requested types only.
-        if norm_type not in requested:
-            continue
-
-        label: str = str(item.get("label") or item_id)
-        hit: dict[str, Any] = {
-            "type": norm_type,
-            "id": item_id,
-            "label": label,
-            "uri": uri,
-        }
-        # Forward the backend's numeric relevance score (ts_rank / trigram
-        # similarity, 0–1, higher = better) verbatim so a client can rank
-        # strong vs. weak matches. Guarded so a missing score never crashes
-        # and never fabricates a misleading value.
-        if "score" in item:
-            hit["score"] = item["score"]
-        if resolve_with is not None:
-            hit["resolve_with"] = resolve_with
-        hits.append(hit)
-        counts[norm_type] = counts.get(norm_type, 0) + 1
+    merged = _merge_by_score([resp["results"] for resp in responses])
+    hits = [_shape_hit(item) for item in merged[:limit]]
+    total = sum(totals.values())
 
     result: dict[str, Any] = {
         "query": query.strip(),
         "hits": hits,
-        "counts": counts,
+        "counts": dict(Counter(hit["type"] for hit in hits)),
+        "totals": totals,
+        "total": total,
+        "has_more": total > len(hits),
         "guidance": _GUIDANCE,
     }
 
@@ -248,11 +258,8 @@ async def search(
     # requested, a free-text phenotype phrase likely matched publication text but
     # not the cohort. Nudge toward the HPO-precise path so the agent does not
     # mistake "publications only" for "no individuals have this phenotype".
-    if (
-        hits
-        and set(counts) <= {"publication"}
-        and ({"individual", "variant"} & set(types))
-    ):
+    matched = {name for name, count in totals.items() if count}
+    if matched == {"publication"} and {"individual", "variant"} & set(types):
         result["phenotype_hint"] = (
             "Only publications matched. If this is a phenotype query, resolve it"
             " to HPO IDs via hnf1b_resolve_terms(text=..., vocabulary='hpo'),"

@@ -5,16 +5,36 @@ from __future__ import annotations
 from typing import Any
 
 from ..client.api_client import ApiClient
-from ..config import Settings
+from ..client.paths import build_path
+from ..config import char_budget
 from ..contract._generated_paths import (
     PHENOPACKETS,
     PHENOPACKETS_BATCH,
     PHENOPACKETS_BY_PHENOPACKET_ID,
+    PHENOPACKETS_SEARCH,
 )
 from . import publications as publications_service
 from .citation import build_citation
 from .errors import McpToolError
-from .shaping import DEFAULT_SAMPLE_SIZE, apply_budget, sample_with_signal
+from .shaping import (
+    DEFAULT_SAMPLE_SIZE,
+    ENVELOPE_RESERVE,
+    SEPARATOR_SIZE,
+    check_window,
+    fetch_window,
+    fit_prefix,
+    json_size,
+    page_info,
+    sample_with_signal,
+)
+
+#: Largest page of id-only stubs / of records with full content. A full record is
+#: around 12 KB upstream, so the latter bounds what one call can load.
+MAX_STUB_PAGE_SIZE = 1000
+MAX_RECORD_PAGE_SIZE = 100
+#: Most ids accepted by one batch call, and how many go into one upstream request.
+MAX_IDS = 200
+_BATCH_CHUNK = 100
 
 # Per-mode field policy for a shaped individual record. ``full`` keeps every
 # field (identity projection); the narrower modes drop the largest sections so
@@ -30,7 +50,6 @@ _INDIVIDUAL_FIELDS_BY_MODE: dict[str, tuple[str, ...]] = {
         "excluded_features",
         "feature_counts",
         "variants",
-        "publication_refs",
         "uri",
     ),
     "standard": (
@@ -42,10 +61,25 @@ _INDIVIDUAL_FIELDS_BY_MODE: dict[str, tuple[str, ...]] = {
         "feature_counts",
         "variants",
         "publications",
-        "publication_refs",
         "uri",
     ),
 }
+
+#: Every top-level field an individual record can have. ``publication_refs``
+#: exists only when ``dedupe_publications`` hoists the publications.
+INDIVIDUAL_FIELDS: tuple[str, ...] = (
+    "phenopacket_id",
+    "subject",
+    "diseases",
+    "phenotypic_features",
+    "excluded_features",
+    "feature_counts",
+    "measurements",
+    "variants",
+    "publications",
+    "publication_refs",
+    "uri",
+)
 
 # Fields always kept so a projected record stays chainable/identifiable.
 # ``_meta`` is an internal control channel (truncation signals, applied filters)
@@ -54,10 +88,9 @@ _INDIVIDUAL_FIELDS_BY_MODE: dict[str, tuple[str, ...]] = {
 # truncation signal — making a sampled list look complete.
 _ALWAYS_KEEP = ("phenopacket_id", "uri", "_meta")
 
-# Modes where the inline ``excluded_features`` list is bounded to a sample so a
-# carrier with a long confirmed-negative panel cannot blow the token budget. The
-# count always survives in ``feature_counts`` and ``full`` keeps the entire list.
-_EXCLUDED_SAMPLE_MODES = ("compact", "standard")
+# Outside ``full`` mode the inline ``excluded_features`` list is bounded to a
+# sample so a carrier with a long confirmed-negative panel cannot blow the token
+# budget. The count always survives in ``feature_counts``.
 _EXCLUDED_SAMPLE_SIZE = DEFAULT_SAMPLE_SIZE
 _EXCLUDED_FEATURES_NOTE = (
     "Showing the first {sample} of {total} EXCLUDED (confirmed-negative) features."
@@ -90,45 +123,69 @@ def _matches_filters(individual: dict[str, Any], filters: dict[str, Any]) -> boo
     return True
 
 
-def _project_individual(record: dict[str, Any], mode: str) -> dict[str, Any]:
-    """Project a shaped individual down to the fields allowed by *mode*.
+def _project_individual(
+    record: dict[str, Any], mode: str, fields: list[str] | None = None
+) -> dict[str, Any]:
+    """Project a shaped individual to the requested fields.
 
-    ``full`` returns the record unchanged; ``minimal``/``compact``/``standard``
-    keep only their allow-listed keys so smaller modes return genuinely smaller
-    payloads.
+    Explicit *fields* are taken from the complete record, whatever *mode* would
+    have left out: dropping something the caller named would read as "not
+    recorded". Without *fields*, *mode* decides (``full`` keeps everything).
 
     Args:
         record: A shaped individual dict (output of :func:`_shape_individual`).
         mode: One of ``minimal``, ``compact``, ``standard``, ``full``.
+        fields: Requested top-level field names, or ``None``.
 
     Returns:
-        The projected record (a new dict for the narrower modes).
+        The projected record. ``phenopacket_id`` and ``uri`` are always kept.
     """
-    allowed = _INDIVIDUAL_FIELDS_BY_MODE.get(mode)
-    if allowed is None:  # full (or unknown) → identity
-        return record
-    return {key: value for key, value in record.items() if key in allowed}
+    # publication_refs exist only when the caller asked to have the publications
+    # hoisted; dropping them would leave that list unconnected to the records.
+    if fields:
+        keep: set[str] = {*fields, *_ALWAYS_KEEP, "publication_refs"}
+    else:
+        allowed = _INDIVIDUAL_FIELDS_BY_MODE.get(mode)
+        if allowed is None:  # full → identity
+            return record
+        keep = {*allowed, *_ALWAYS_KEEP, "publication_refs"}
+    return {key: value for key, value in record.items() if key in keep}
 
 
-def _select_fields(record: dict[str, Any], fields: list[str] | None) -> dict[str, Any]:
-    """Keep only caller-requested top-level *fields* (plus id/uri for chaining).
-
-    Explicit field projection — the highest-leverage token control for
-    slicing tasks (e.g. ``fields=["variants"]`` to enumerate variant ids
-    without pulling phenotypes/measurements). Applied on top of the mode
-    projection. ``None`` is a no-op.
+def _field_report(
+    fields: list[str] | None, *, omitted: set[str], refs_available: bool
+) -> dict[str, Any]:
+    """Return the meta entries that explain requested fields missing from a record.
 
     Args:
-        record: A shaped (and mode-projected) individual dict.
-        fields: Requested top-level field names, or ``None`` for all.
+        fields: The caller's explicit field list.
+        omitted: Fields the caller switched off with an ``include_*`` flag.
+        refs_available: Whether ``publication_refs`` exists for this request.
 
     Returns:
-        The field-projected record.
+        ``unknown_fields`` (plus ``available_fields``) and/or ``omitted_fields``,
+        or an empty dict.
     """
-    if not fields:
-        return record
-    keep = set(fields) | set(_ALWAYS_KEEP)
-    return {key: value for key, value in record.items() if key in keep}
+    available = [f for f in INDIVIDUAL_FIELDS if refs_available or "_refs" not in f]
+    report: dict[str, Any] = {}
+    unknown = [f for f in fields or [] if f not in available]
+    if unknown:
+        report["unknown_fields"] = unknown
+        report["available_fields"] = available
+    switched_off = [f for f in fields or [] if f in omitted]
+    if switched_off:
+        report["omitted_fields"] = switched_off
+    return report
+
+
+def _missing_id_error() -> McpToolError:
+    """Return the error for an upstream record that does not identify itself.
+
+    Passing it on would present an empty shell as a curated record.
+    """
+    return McpToolError(
+        "temporarily_unavailable", "the data API returned a record without an id"
+    )
 
 
 def _extract_variants(phenopacket: dict[str, Any]) -> list[dict[str, Any]]:
@@ -157,8 +214,11 @@ def _extract_variants(phenopacket: dict[str, Any]) -> list[dict[str, Any]]:
             # Derive gene symbol
             gene_ctx = vd.get("geneContext", {})
             gene = gene_ctx.get("symbol", gene_ctx.get("geneId", ""))
-            # Classification from interpretationStatus
-            classification = gi.get("interpretationStatus", "")
+            # The ACMG class when assessed, else the interpretation status —
+            # the same rule the backend applies to variant classifications.
+            classification = vi.get("acmgPathogenicityClassification") or gi.get(
+                "interpretationStatus", ""
+            )
             variants.append(
                 {
                     "id": vd.get("id", ""),
@@ -227,8 +287,13 @@ def _shape_individual(
 
     Returns:
         A compact individual dict.
+
+    Raises:
+        McpToolError: ``temporarily_unavailable`` when *record* has no id.
     """
-    pp_id: str = record.get("phenopacket_id", record.get("id", ""))
+    pp_id: str = record.get("phenopacket_id") or ""
+    if not pp_id:
+        raise _missing_id_error()
     phenopacket: dict[str, Any] = record.get("phenopacket", {})
 
     out: dict[str, Any] = {
@@ -274,6 +339,39 @@ def _shape_individual(
     return out
 
 
+async def _enrich_citations(
+    client: ApiClient, individuals: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Give embedded publications the citation ``hnf1b_get_publications`` reports.
+
+    A phenopacket holds bare PMIDs only, so without this step a record would tell
+    the caller to paste an "unverified" citation although the paper is known.
+    Best effort: a publication-cache hiccup must not fail the record fetch.
+
+    Args:
+        client: The API client.
+        individuals: Shaped records; their ``publications`` are updated in place.
+
+    Returns:
+        Meta entries: a ``citation_note`` when the lookup failed, else empty.
+    """
+    if not any(ind.get("publications") for ind in individuals):
+        return {}
+    try:
+        citation_map = await publications_service.build_pmid_citation_map(client)
+    except McpToolError:
+        return {
+            "citation_note": (
+                "publication details could not be loaded, so citations are bare"
+                " PMIDs; retry, or use hnf1b_get_publications"
+            )
+        }
+    for ind in individuals:
+        for pub in ind.get("publications", []):
+            pub.update(citation_map.get(pub.get("pmid", ""), {}))
+    return {}
+
+
 async def get_individual(
     client: ApiClient,
     phenopacket_id: str,
@@ -299,8 +397,9 @@ async def get_individual(
         response_mode: One of ``minimal``, ``compact``, ``standard``, ``full``;
             controls how much of the shaped record is returned (full = all).
         fields: Optional explicit top-level field allow-list (e.g.
-            ``["variants"]``); applied on top of the mode. ``phenopacket_id``
-            and ``uri`` are always retained.
+            ``["variants"]``); replaces the mode's field set. ``phenopacket_id``
+            and ``uri`` are always retained; names that do not exist are listed
+            in ``_meta.unknown_fields``.
 
     Returns:
         A plain dict with shaped individual data, projected to *response_mode*
@@ -308,7 +407,7 @@ async def get_individual(
     """
     try:
         record: dict[str, Any] = await client.get(
-            PHENOPACKETS_BY_PHENOPACKET_ID.format(phenopacket_id=phenopacket_id)
+            build_path(PHENOPACKETS_BY_PHENOPACKET_ID, phenopacket_id=phenopacket_id)
         )
     except McpToolError as exc:
         # The shared client raises a generic, value-less not_found on 404. Re-raise
@@ -328,39 +427,180 @@ async def get_individual(
         include_measurements=include_measurements,
         include_publications=include_publications,
     )
-    shaped = _project_individual(shaped, response_mode)
-    # Harmonize embedded publication provenance with hnf1b_get_publications so an
-    # inline PMID never shows "unverified" while the publications tool shows it
-    # verified. Only runs when publications survive the projection (standard/
-    # full), and is best-effort — a publications-cache hiccup must not fail the
-    # individual fetch.
-    if shaped.get("publications"):
-        try:
-            citation_map = await publications_service.build_pmid_citation_map(client)
-        except McpToolError:
-            citation_map = {}
-        for pub in shaped["publications"]:
-            enrichment = citation_map.get(pub.get("pmid", ""))
-            if enrichment:
-                pub.update(enrichment)
-    # Bound the inline excluded-feature list in the LLM-facing modes so a carrier
-    # with a long confirmed-negative panel cannot blow the token budget. ``full``
-    # keeps the entire list; ``feature_counts.excluded`` is the authoritative
-    # total in every mode, and a truncation signal (excluded_features_total /
-    # _returned / _truncated / _note) is hoisted to _meta for run_tool to surface.
+    omitted = {f for f in INDIVIDUAL_FIELDS if f not in shaped}
+    shaped = _project_individual(shaped, response_mode, fields)
+    extra_meta = _field_report(fields, omitted=omitted, refs_available=False)
+    extra_meta.update(await _enrich_citations(client, [shaped]))
+    # Bound the inline excluded-feature list so a carrier with a long
+    # confirmed-negative panel cannot blow the token budget. ``full`` keeps the
+    # entire list; ``feature_counts.excluded`` is the authoritative total in every
+    # mode, and a truncation signal (excluded_features_total / _returned /
+    # _truncated / _note) is hoisted to _meta for run_tool to surface.
     excluded = shaped.get("excluded_features")
-    if excluded is not None and response_mode in _EXCLUDED_SAMPLE_MODES:
-        sampled, signal = sample_with_signal(
+    if excluded is not None and response_mode != "full":
+        shaped["excluded_features"], signal = sample_with_signal(
             excluded,
             len(excluded),
             key_prefix="excluded_features",
             note=_EXCLUDED_FEATURES_NOTE,
             sample_size=_EXCLUDED_SAMPLE_SIZE,
         )
-        if signal:
-            shaped["excluded_features"] = sampled
-            shaped["_meta"] = {**shaped.get("_meta", {}), **signal}
-    return _select_fields(shaped, fields)
+        extra_meta.update(signal)
+    if extra_meta:
+        shaped["_meta"] = extra_meta
+    return shaped
+
+
+async def _fetch_batch(client: ApiClient, ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch and shape records by id.
+
+    Args:
+        client: The API client.
+        ids: Phenopacket ids; unknown ones are absent from the result.
+
+    Returns:
+        ``{phenopacket_id: shaped record}``.
+    """
+    unique = list(dict.fromkeys(ids))
+    found: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(unique), _BATCH_CHUNK):
+        chunk = unique[start : start + _BATCH_CHUNK]
+        # The batch endpoint answers a bare list [{phenopacket_id, phenopacket}].
+        rows: list[dict[str, Any]] = await client.get(
+            PHENOPACKETS_BATCH, params={"phenopacket_ids": ",".join(chunk)}
+        )
+        for row in rows:
+            shaped = _shape_individual(row)
+            found[shaped["phenopacket_id"]] = shaped
+    return found
+
+
+async def _fetch_stub_page(
+    client: ApiClient, filters: dict[str, Any], page: int, size: int
+) -> tuple[list[dict[str, Any]], int]:
+    """Fetch one page of id-only stubs.
+
+    Asks the search endpoint for ids only. A backend that does not know that mode
+    answers without a record total (or refuses the page size); the list endpoint
+    then serves the same page, at the price of transferring full documents.
+
+    Args:
+        client: The API client.
+        filters: Active ``sex``/``has_variants`` filters.
+        page: 1-based page number.
+        size: Page size.
+
+    Returns:
+        The stubs and the total number of matching records.
+    """
+    window: dict[str, Any] = {"page[number]": page, "page[size]": size}
+    page_meta: dict[str, Any] = {}
+    resp: dict[str, Any] = {}
+    try:
+        resp = await client.get(
+            PHENOPACKETS_SEARCH, params={**window, "ids_only": True, **filters}
+        )
+        page_meta = (resp.get("meta") or {}).get("page") or {}
+    except McpToolError as exc:
+        if exc.code != "invalid_input":
+            raise
+    if "totalRecords" not in page_meta:
+        resp = await client.get(PHENOPACKETS, params={**window, **_as_list(filters)})
+        page_meta = resp["meta"]["page"]
+    stubs = []
+    for item in resp["data"]:
+        pp_id = item.get("id")
+        if not pp_id:
+            raise _missing_id_error()
+        stubs.append({"phenopacket_id": pp_id, "uri": f"hnf1b://individual/{pp_id}"})
+    return stubs, int(page_meta["totalRecords"])
+
+
+async def _fetch_record_page(
+    client: ApiClient, filters: dict[str, Any], page: int, size: int
+) -> tuple[list[dict[str, Any]], int]:
+    """Fetch one page of complete, shaped records.
+
+    The list endpoint returns the whole published document of each record, so
+    there is nothing left to fetch per record.
+
+    Args:
+        client: The API client.
+        filters: Active ``sex``/``has_variants`` filters.
+        page: 1-based page number.
+        size: Page size.
+
+    Returns:
+        The shaped records and the total number of matching records.
+    """
+    resp: dict[str, Any] = await client.get(
+        PHENOPACKETS,
+        params={"page[number]": page, "page[size]": size, **_as_list(filters)},
+    )
+    records = [
+        _shape_individual({"phenopacket_id": item.get("id"), "phenopacket": item})
+        for item in resp["data"]
+    ]
+    return records, int(resp["meta"]["page"]["totalRecords"])
+
+
+def _as_list(filters: dict[str, Any]) -> dict[str, Any]:
+    """Spell filters the way the list endpoint expects them."""
+    return {f"filter[{key}]": value for key, value in filters.items()}
+
+
+def _fit_records(
+    result: dict[str, Any],
+    records: list[dict[str, Any]],
+    *,
+    offset: int,
+    total: int,
+    response_mode: str,
+    publications: list[dict[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Put as many records into *result* as the mode's budget allows.
+
+    Args:
+        result: The payload without its records.
+        records: Projected records of the window, in order.
+        offset: 0-based index of the first record.
+        total: Number of records in the whole list.
+        response_mode: Response mode whose character budget applies.
+        publications: For ``dedupe_publications``: the publications of each
+            record by PMID. Each record then also pays for the publications it is
+            the first to cite, and only those of the kept records are returned.
+
+    Returns:
+        The complete payload with paging keys, and ``_dropped`` when trimmed. At
+        least one record is kept, so paging always makes progress.
+    """
+    count = len(records)
+    result = {**result, "individuals": [], **page_info(offset, count, count, total)}
+    costs = [json_size(record) for record in records]
+    if publications is not None:
+        result["publications"] = []
+        seen: set[str] = set()
+        for index, cited in enumerate(publications):
+            for pmid, pub in cited.items():
+                if pmid not in seen:
+                    seen.add(pmid)
+                    costs[index] += json_size(pub) + SEPARATOR_SIZE
+    available = char_budget(response_mode) - ENVELOPE_RESERVE - json_size(result)
+    kept = fit_prefix(costs, available, keep_min=1)
+
+    result["individuals"] = records[:kept]
+    if publications is not None:
+        hoisted: dict[str, dict[str, Any]] = {}
+        for cited in publications[:kept]:
+            hoisted.update(cited)
+        result["publications"] = list(hoisted.values())
+    if kept < count:
+        result.update(page_info(offset, kept, kept, total))
+        result["_dropped"] = {
+            "dropped_records": count - kept,
+            "reason": "max_response_chars",
+        }
+    return result
 
 
 async def get_individuals(
@@ -368,6 +608,7 @@ async def get_individuals(
     ids: list[str] | None = None,
     filters: dict[str, Any] | None = None,
     page_size: int = 25,
+    offset: int = 0,
     expand: bool = False,
     dedupe_publications: bool = False,
     response_mode: str = "compact",
@@ -375,169 +616,115 @@ async def get_individuals(
 ) -> dict[str, Any]:
     """Retrieve a list of individuals, either by IDs (batch) or filtered list.
 
-    When ``ids`` is provided the batch endpoint is used. Otherwise the
-    discovery list endpoint is queried and each individual is optionally
-    fetched in full when ``expand=True``.
+    With ``ids`` the batch endpoint is used. Otherwise the matching individuals
+    are listed: as id-only stubs, or with their content when ``expand=True`` or
+    when *fields* / *dedupe_publications* ask for content.
 
     Args:
         client: Authenticated ApiClient instance.
-        ids: Optional list of phenopacket IDs for batch retrieval. Results are
+        ids: Optional list of up to :data:`MAX_IDS` phenopacket IDs. Results are
             returned in this exact order (the batch endpoint's own order is not
             preserved), so a caller may correlate by position.
-        filters: Optional filter dict; keys become ``filter[key]`` params.
-        page_size: Number of results per page (discovery endpoint only).
-        expand: If True and using discovery, fetch each record in full.
+        filters: Optional ``sex`` / ``has_variants`` filters.
+        page_size: Number of results per page (listing only), capped at
+            :data:`MAX_STUB_PAGE_SIZE` stubs or :data:`MAX_RECORD_PAGE_SIZE`
+            records.
+        offset: 0-based index of the first record to return.
+        expand: When listing, return the records' content instead of stubs.
         dedupe_publications: Hoist unique publications to a top-level list
             and replace per-record publications with publication_refs.
         response_mode: One of ``minimal``, ``compact``, ``standard``, ``full``;
             projects each returned record to a progressively smaller field set
-            AND enforces the mode's char budget (the list is trimmed to fit,
-            with a ``_dropped`` truncation signal — so a "minimal" batch is
-            genuinely minimal, not full records).
+            AND enforces the mode's char budget (the list is trimmed to fit, with
+            a ``_dropped`` signal and ``next_offset`` pointing at the first
+            record that did not fit).
         fields: Optional explicit top-level field allow-list applied to every
-            record (e.g. ``["variants"]`` to enumerate variant ids cheaply).
+            record; replaces the mode's field set.
 
     Returns:
-        A plain dict with keys: individuals, total, page_size (plus
-        ``requested``/``not_found`` for batch ``ids`` requests, and
-        ``publications`` when dedupe_publications=True).
+        A plain dict with keys: individuals, total, page_size, offset, returned,
+        has_more, next_offset (plus ``requested``/``not_found`` for batch ``ids``
+        requests, and ``publications`` when dedupe_publications=True).
+
+    Raises:
+        McpToolError: ``invalid_input`` for a bad window or too many ids.
     """
-    individuals: list[dict[str, Any]] = []
-    total = 0
-    not_found: list[str] = []
+    filters = filters or {}
+    wants_content = bool(dedupe_publications) or any(
+        f in INDIVIDUAL_FIELDS and f not in _ALWAYS_KEEP for f in fields or []
+    )
+    stubs_only = ids is None and not expand and not wants_content
+    size = check_window(
+        offset, page_size, MAX_STUB_PAGE_SIZE if stubs_only else MAX_RECORD_PAGE_SIZE
+    )
+    extra_meta: dict[str, Any] = {}
+    coverage: dict[str, Any] = {}
 
     if ids is not None:
-        # Batch endpoint: GET /phenopackets/batch?phenopacket_ids=a,b,c
-        # Response is a BARE LIST: [{phenopacket_id, phenopacket}, ...]
-        params: dict[str, Any] = {"phenopacket_ids": ",".join(ids)}
-        batch_resp: Any = await client.get(PHENOPACKETS_BATCH, params=params)
-        batch_list: list[dict[str, Any]] = (
-            batch_resp
-            if isinstance(batch_resp, list)
-            else batch_resp.get("results", [])
+        if len(ids) > MAX_IDS:
+            raise McpToolError(
+                "invalid_input",
+                f"ids accepts at most {MAX_IDS} ids per call, got {len(ids)}",
+                argument="ids",
+                hint="split the list over several calls",
+            )
+        ids = [i.strip() for i in ids]
+        by_id = await _fetch_batch(client, ids)
+        # Re-emit in the caller's order: the batch endpoint returns its own, which
+        # would be silently wrong for a caller correlating by position.
+        found = [by_id[i] for i in ids if i in by_id]
+        # Ids the endpoint did not return, computed BEFORE filtering: not_found
+        # means "absent", not "filtered out".
+        coverage = {
+            "requested": len(ids),
+            "not_found": [i for i in ids if i not in by_id],
+        }
+        # The batch endpoint does not filter, so do it here rather than silently
+        # returning an unfiltered set.
+        found = [ind for ind in found if _matches_filters(ind, filters)]
+        total = len(found)
+        # Copies: an id given twice yields the same record object twice.
+        records = [dict(ind) for ind in found[offset:]]
+    elif stubs_only:
+        records, total = await fetch_window(
+            lambda page: _fetch_stub_page(client, filters, page, size), offset, size
         )
-        for item in batch_list:
-            # Each batch item has phenopacket_id and phenopacket keys
-            pp_id: str = item.get("phenopacket_id", item.get("id", ""))
-            if not pp_id:
-                continue
-            phenopacket_content: dict[str, Any] = item.get("phenopacket", item)
-            # Build a normalised record that _shape_individual understands
-            record: dict[str, Any] = {
-                "phenopacket_id": pp_id,
-                "phenopacket": phenopacket_content,
-            }
-            individuals.append(_shape_individual(record))
-        # B4: re-emit in the caller's requested `ids` order. The batch endpoint
-        # returns records in its own (DB) order, so [65, 99, 160] could come back
-        # [160, 65, 99] — silently wrong for any caller correlating by position.
-        # Each record self-identifies, so map by phenopacket_id and rebuild in
-        # request order; ids the endpoint did not return are simply absent (and
-        # captured in not_found below). Consistent with find_individuals_by_phenotype.
-        by_id = {ind.get("phenopacket_id"): ind for ind in individuals}
-        individuals = [by_id[i] for i in ids if i in by_id]
-        # Surface which requested IDs the batch endpoint did not return, so a
-        # caller can distinguish "does not exist" from a silently-dropped id.
-        # Computed BEFORE filtering: not_found means "absent", not "filtered out".
-        returned_ids = {ind.get("phenopacket_id") for ind in individuals}
-        not_found = [i for i in ids if i not in returned_ids]
-        # Apply sex/has_variants to the explicit batch so the filter is HONORED,
-        # not silently ignored (the batch endpoint itself does not filter). The
-        # applied filters are echoed in meta so the result is never a confident
-        # wrong answer.
-        if filters:
-            individuals = [i for i in individuals if _matches_filters(i, filters)]
-        total = len(individuals)
+        extra_meta["stub_note"] = (
+            "Only ids are listed. Pass expand=true, or the ids to"
+            " hnf1b_get_individuals(ids=[...]), for record content."
+        )
     else:
-        # Discovery list endpoint
-        # Response: {data:[ITEM,...], meta:{page:{totalRecords:N}}, links:{}}
-        # Each ITEM is a raw phenopacket object with top-level "id".
-        params = {"page[size]": page_size}
-        if filters:
-            for key, val in filters.items():
-                params[f"filter[{key}]"] = val
-        list_resp: dict[str, Any] = await client.get(PHENOPACKETS, params=params)
-        data_items: list[dict[str, Any]] = list_resp.get("data", [])
-        meta: dict[str, Any] = list_resp.get("meta", {})
-        # Support both meta.page.totalRecords (real API) and legacy meta.total
-        page_meta: dict[str, Any] = meta.get("page", {})
-        total = int(page_meta.get("totalRecords", meta.get("total", len(data_items))))
+        records, total = await fetch_window(
+            lambda page: _fetch_record_page(client, filters, page, size), offset, size
+        )
 
-        for item in data_items:
-            # Real API: item["id"] is the phenopacket id.
-            # Defensive: also support legacy {attributes:{phenopacket_id:...}}.
-            if "id" in item and not item.get("attributes"):
-                # Real API shape: id is at the top level
-                item_pp_id: str = item.get("id", item.get("phenopacket_id", ""))
-            else:
-                # Legacy/attributes shape
-                attrs: dict[str, Any] = item.get("attributes", item)
-                item_pp_id = attrs.get("phenopacket_id", attrs.get("id", ""))
+    publications: list[dict[str, dict[str, Any]]] | None = None
+    if not stubs_only:
+        extra_meta.update(
+            _field_report(fields, omitted=set(), refs_available=dedupe_publications)
+        )
+        if dedupe_publications:
+            extra_meta.update(await _enrich_citations(client, records))
+            publications = []
+            for ind in records:
+                cited = {pub["pmid"]: pub for pub in ind.pop("publications")}
+                ind["publication_refs"] = list(cited)
+                publications.append(cited)
+        records = [_project_individual(ind, response_mode, fields) for ind in records]
+        if not dedupe_publications:
+            extra_meta.update(await _enrich_citations(client, records))
 
-            if not item_pp_id:
-                continue
-
-            if expand:
-                full_record: dict[str, Any] = await client.get(
-                    PHENOPACKETS_BY_PHENOPACKET_ID.format(phenopacket_id=item_pp_id)
-                )
-                individuals.append(_shape_individual(full_record))
-            else:
-                # Minimal stub without full phenopacket data
-                individuals.append(
-                    {
-                        "phenopacket_id": item_pp_id,
-                        "uri": f"hnf1b://individual/{item_pp_id}",
-                    }
-                )
-
-    if dedupe_publications:
-        seen: dict[str, dict[str, Any]] = {}
-        for ind in individuals:
-            for pub in ind.get("publications", []):
-                pmid: str = pub.get("pmid", "")
-                if pmid and pmid not in seen:
-                    seen[pmid] = pub
-            # Replace publications with refs
-            if "publications" in ind:
-                ind["publication_refs"] = [
-                    pub.get("pmid", "") for pub in ind.pop("publications")
-                ]
-    shaped_individuals = [
-        _select_fields(_project_individual(i, response_mode), fields)
-        for i in individuals
-    ]
-    if dedupe_publications:
-        result: dict[str, Any] = {
-            "individuals": shaped_individuals,
-            "total": total,
-            "page_size": page_size,
-            "publications": list(seen.values()),
-        }
-    else:
-        result = {
-            "individuals": shaped_individuals,
-            "total": total,
-            "page_size": page_size,
-        }
-
-    # Batch (ids) requests echo coverage so a caller never has to diff the
-    # request against the response to learn which ids were missing.
-    if ids is not None:
-        result["requested"] = len(ids)
-        result["not_found"] = not_found
-
-    # Echo any active filters so an agent can confirm what was applied (the
-    # batch path applies them client-side; the discovery path forwards them to
-    # the API). Makes "filtered cohort" results self-describing, never silent.
+    result = _fit_records(
+        {"total": total, "page_size": size, **coverage},
+        records,
+        offset=offset,
+        total=total,
+        response_mode=response_mode,
+        publications=publications,
+    )
+    # Echo active filters so a filtered cohort is self-describing.
     if filters:
-        result["_meta"] = {"applied_filters": dict(filters)}
-
-    # Enforce the advertised char budget on the (potentially large) batch: trim
-    # the individuals list to the mode ceiling rather than overflowing it.
-    max_chars = Settings().mode_char_budgets.get(response_mode, 12000)
-    result, dropped = apply_budget(result, max_chars, ["individuals"])
-    if dropped is not None:
-        result["_dropped"] = dropped
-
+        extra_meta["applied_filters"] = dict(filters)
+    if extra_meta:
+        result["_meta"] = extra_meta
     return result

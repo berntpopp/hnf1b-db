@@ -17,6 +17,8 @@ from hnf1b_mcp.services.publications import (
     list_publications,
 )
 
+from .backend_shapes import citing, listing
+
 BASE = "http://api.test/api/v2"
 
 # ---------------------------------------------------------------------------
@@ -60,12 +62,7 @@ _PUBS_RESPONSE = {
     "links": {},
 }
 
-# Real by-publication shape: a BARE JSON list of {phenopacket_id, phenopacket}
-_BY_PUB_RESPONSE = [
-    {"phenopacket_id": "PP001", "phenopacket": {}},
-    {"phenopacket_id": "PP002", "phenopacket": {}},
-    {"phenopacket_id": "PP003", "phenopacket": {}},
-]
+_CITING = ["PP001", "PP002", "PP003"]
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +207,7 @@ async def test_list_publications_passes_page_params():
         return_value=httpx.Response(200, json=_PUBS_RESPONSE)
     )
     c = ApiClient(base_url=BASE)
-    await list_publications(c, page=2, page_size=10)
+    await list_publications(c, offset=10, page_size=10)
     await c.aclose()
 
     assert route.called
@@ -295,7 +292,7 @@ async def test_list_publications_never_calls_metadata_endpoint():
 async def test_get_publication_citing_individuals_returns_ids():
     """Returns correct phenopacket_ids and total count."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)
+        side_effect=citing(_CITING)
     )
     c = ApiClient(base_url=BASE)
     result = await get_publication_citing_individuals(c, "123")
@@ -309,16 +306,15 @@ async def test_get_publication_citing_individuals_returns_ids():
 @pytest.mark.asyncio
 @respx.mock
 async def test_get_publication_citing_individuals_empty():
-    """Empty bare-list response returns zero total."""
-    respx.get(f"{BASE}/phenopackets/by-publication/999").mock(
-        return_value=httpx.Response(200, json=[])
-    )
+    """The backend answers 404 for an uncited publication; the PMID is named."""
+    respx.get(f"{BASE}/phenopackets/by-publication/999").mock(side_effect=citing([]))
     c = ApiClient(base_url=BASE)
-    result = await get_publication_citing_individuals(c, "999")
+    with pytest.raises(McpToolError) as exc_info:
+        await get_publication_citing_individuals(c, "999")
     await c.aclose()
 
-    assert result["total"] == 0
-    assert result["citing_individuals"] == []
+    assert exc_info.value.code == "not_found"
+    assert exc_info.value.details["field"] == "citing_pmid"
 
 
 @pytest.mark.asyncio
@@ -326,7 +322,7 @@ async def test_get_publication_citing_individuals_empty():
 async def test_get_publication_citing_individuals_never_calls_metadata():
     """Defensive: reverse-lookup never calls /publications/.*/metadata."""
     route = respx.get(f"{BASE}/phenopackets/by-publication/456").mock(
-        return_value=httpx.Response(200, json=[])
+        side_effect=citing(_CITING)
     )
     c = ApiClient(base_url=BASE)
     await get_publication_citing_individuals(c, "456")
@@ -341,7 +337,7 @@ async def test_get_publication_citing_individuals_never_calls_metadata():
 
 # A foundational publication cited by many individuals — the uncapped-id-list
 # defect this fix closes (the most-cited HNF1B paper is cited by ~75 individuals).
-_MANY_CITING = [{"phenopacket_id": f"PP{i:03d}", "phenopacket": {}} for i in range(75)]
+_MANY_CITING = [f"PP{i:03d}" for i in range(75)]
 
 
 @pytest.mark.asyncio
@@ -356,7 +352,7 @@ async def test_citing_individuals_summarized_by_default(mode: str):
     citing count.
     """
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_MANY_CITING)
+        side_effect=citing(_MANY_CITING)
     )
     c = ApiClient(base_url=BASE)
     result = await get_publication_citing_individuals(c, "123", response_mode=mode)
@@ -370,7 +366,9 @@ async def test_citing_individuals_summarized_by_default(mode: str):
     assert meta["citing_individuals_returned"] == 10
     note = meta["citing_individuals_note"]
     assert "include_citing_individuals" in note
-    assert "hnf1b_find_individuals_by_phenotype" in note
+    assert "hnf1b_get_individuals(ids=[...])" in note
+    # The phenotype tool takes HPO terms; it cannot continue from ids.
+    assert "hnf1b_find_individuals_by_phenotype" not in note
     # No budget trim happened on the sample — the opt-in path owns _dropped.
     assert "_dropped" not in result
 
@@ -380,7 +378,7 @@ async def test_citing_individuals_summarized_by_default(mode: str):
 async def test_citing_individuals_full_via_opt_in():
     """include_citing_individuals=True returns the FULL list (budget permitting)."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_MANY_CITING)
+        side_effect=citing(_MANY_CITING)
     )
     c = ApiClient(base_url=BASE)
     result = await get_publication_citing_individuals(
@@ -401,13 +399,8 @@ async def test_citing_individuals_full_via_opt_in():
 @respx.mock
 async def test_citing_individuals_full_opt_in_budget_bounded():
     """include_citing_individuals=True is still bounded by the mode char budget."""
-    huge = [
-        {"phenopacket_id": f"phenopacket-{i:05d}", "phenopacket": {}}
-        for i in range(4000)
-    ]
-    respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=huge)
-    )
+    huge = [f"phenopacket-{i:05d}" for i in range(4000)]
+    respx.get(f"{BASE}/phenopackets/by-publication/123").mock(side_effect=citing(huge))
     c = ApiClient(base_url=BASE)
     result = await get_publication_citing_individuals(
         c, "123", response_mode="minimal", include_citing_individuals=True
@@ -426,7 +419,7 @@ async def test_citing_individuals_full_opt_in_budget_bounded():
 async def test_citing_individuals_small_set_not_flagged():
     """<=10 citing individuals: all returned, no truncation signal."""
     respx.get(f"{BASE}/phenopackets/by-publication/123").mock(
-        return_value=httpx.Response(200, json=_BY_PUB_RESPONSE)  # 3 items
+        side_effect=citing(_CITING)  # 3 items
     )
     c = ApiClient(base_url=BASE)
     result = await get_publication_citing_individuals(c, "123")
@@ -525,19 +518,9 @@ async def test_list_publications_enforces_char_budget():
         }
         for i in range(300)
     ]
-    respx.get(f"{BASE}/publications/").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "data": big,
-                "meta": {
-                    "page": {"totalRecords": 300, "currentPage": 1, "pageSize": 300}
-                },
-            },
-        )
-    )
+    respx.get(f"{BASE}/publications/").mock(side_effect=listing(big))
     c = ApiClient(base_url=BASE)
-    result = await list_publications(c, response_mode="minimal")
+    result = await list_publications(c, page_size=300, response_mode="minimal")
     await c.aclose()
     assert result["total"] == 300  # true count preserved
     assert len(result["publications"]) < 300  # trimmed to fit 4 KB

@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, Literal, Optional, Sequence
 
 from hnf1b_mcp.client.api_client import ApiClient
-from hnf1b_mcp.config import Settings
+from hnf1b_mcp.config import char_budget
 from hnf1b_mcp.contract._generated_paths import PUBLICATIONS_PASSAGES
 from hnf1b_mcp.services.errors import McpToolError
 from hnf1b_mcp.services.publications import build_pmid_citation_map
@@ -125,7 +125,7 @@ async def get_publication_passages(
             "invalid_input", f"rerank must be one of {RERANK_MODES}", argument="rerank"
         )
 
-    budget = Settings().mode_char_budgets.get(response_mode, 12000)
+    budget = char_budget(response_mode)
     params: dict[str, Any] = {
         "q": query,
         "rerank": rerank,
