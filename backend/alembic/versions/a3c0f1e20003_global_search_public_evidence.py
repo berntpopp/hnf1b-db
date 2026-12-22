@@ -10,6 +10,8 @@
 * All text uses the ``english`` configuration. Labels were stemmed on the way
   in but queries were not, so "cysts" could not match "cysts". Author names are
   kept unstemmed as well, because some surnames are English stop words.
+* Diseases marked as excluded no longer label or describe an individual, as
+  was already the case for excluded phenotypes.
 * JSON arrays are read with lax jsonpath, so one malformed record cannot make
   every later refresh fail.
 
@@ -119,7 +121,9 @@ SELECT
     'Individual '
         || COALESCE(h.content->'subject'->>'id', h.phenopacket_id)
         || COALESCE(': ' || COALESCE(
-            jsonb_path_query_first(h.content, '$.diseases[*].term.label') #>> '{}',
+            jsonb_path_query_first(
+                h.content, '$.diseases[*] ? (!(@.excluded == true)).term.label'
+            ) #>> '{}',
             jsonb_path_query_first(
                 h.content,
                 '$.phenotypicFeatures[*] ? (!(@.excluded == true)).type.label'
@@ -133,7 +137,9 @@ SELECT
     ), 'A') ||
     setweight(to_tsvector('english', COALESCE((
         SELECT string_agg(DISTINCT label #>> '{}', ' ')
-        FROM jsonb_path_query(h.content, '$.diseases[*].term.label') AS label
+        FROM jsonb_path_query(
+            h.content, '$.diseases[*] ? (!(@.excluded == true)).term.label'
+        ) AS label
     ), '')), 'B') ||
     setweight(to_tsvector('english', COALESCE((
         SELECT string_agg(DISTINCT label #>> '{}', ' ')
