@@ -69,7 +69,7 @@ _HGVS_P_PATTERNS = [
 def validate_hgvs_p(value: str) -> bool:
     """Validate HGVS p. notation.
 
-    Examples: ``NP_000449.3:p.Arg181*``, ``p.Val123Phe``,
+    Examples: ``NP_000449.1:p.Arg181*``, ``p.Val123Phe``,
     ``p.Pro328LeufsTer48``, ``p.Arg137_Lys161del``.
     """
     return any(bool(re.match(pattern, value)) for pattern in _HGVS_P_PATTERNS)
@@ -89,7 +89,7 @@ _HGVS_G_PATTERNS = [
 def validate_hgvs_g(value: str) -> bool:
     """Validate HGVS g. notation.
 
-    Examples: ``NC_000017.11:g.36459258A>G``,
+    Examples: ``NC_000017.11:g.37739439C>T``,
     ``NC_000017.11:g.37731657del``,
     ``NC_000017.11:g.37739437_37739438insA``.
     """
@@ -109,7 +109,7 @@ _VCF_CNV_PATTERN = r"^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M)-\d+-\d+-[ATCG]+-<[A-Z]+>
 def validate_vcf(value: str) -> bool:
     """Validate VCF format.
 
-    Examples: ``chr17-36459258-A-G``, ``17-36459258-A-G`` (4-field), and
+    Examples: ``chr17-37739439-C-T``, ``17-37739439-C-T`` (4-field), and
     ``17-36459258-37832869-C-<DEL>`` (5-field CNV with an END coordinate
     and a symbolic ALT).
     """
@@ -129,8 +129,8 @@ def is_vcf_format(variant: str) -> bool:
 def vcf_to_vep_format(vcf_variant: str) -> Optional[str]:
     """Convert a VCF variant to VEP POST format.
 
-    Input:  ``17-36459258-A-G`` or ``chr17-36459258-A-G``
-    Output: ``17 36459258 . A G . . .``
+    Input:  ``17-37739439-C-T`` or ``chr17-37739439-C-T``
+    Output: ``17 37739439 . C T . . .``
     """
     vcf_variant = vcf_variant.replace("chr", "").replace("Chr", "").replace("CHR", "")
     parts = vcf_variant.split("-")
@@ -212,7 +212,7 @@ _SPDI_PATTERN = r"^NC_\d+\.\d+:\d+:([ATCG]*|\d+):[ATCG]+$"
 def validate_spdi(value: str) -> bool:
     """Validate SPDI notation.
 
-    Examples: ``NC_000017.11:36459257:A:G`` (deleted sequence),
+    Examples: ``NC_000017.11:37739438:C:T`` (deleted sequence),
     ``NC_000017.11:37739585:1:C`` (deleted length).
     """
     return bool(re.match(_SPDI_PATTERN, value))

@@ -56,15 +56,15 @@ _EXONS = [
         "id": "213003b6-2b0c-4d1d-b123-354f18afa16b",
         "exon_number": 1,
         "chromosome": "17",
-        "start": 36098063,
-        "end": 36098372,
+        "start": 37744541,
+        "end": 37745059,
     },
     {
         "id": "833ce028-0309-4086-a53d-950cdcba5289",
         "exon_number": 2,
         "chromosome": "17",
-        "start": 36099035,
-        "end": 36099371,
+        "start": 37739440,
+        "end": 37739639,
     },
 ]
 

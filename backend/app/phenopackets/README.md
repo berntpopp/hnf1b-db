@@ -62,7 +62,7 @@ The variant search endpoint (`/aggregate/all-variants`) supports comprehensive s
 1. **Transcript (c. notation)** - e.g., `c.1654-2A>T`
 2. **Protein (p. notation)** - e.g., `p.Arg177Ter`
 3. **Variant ID** - e.g., `Var1`, `ga4gh:VA.xxx`
-4. **HG38 Coordinates** - e.g., `chr17:36098063`
+4. **HG38 Coordinates** - e.g., `chr17:37739439`
 5. **Variant Type** - SNV, deletion, duplication, etc.
 6. **Classification** - PATHOGENIC, LIKELY_PATHOGENIC, etc.
 7. **Gene Symbol** - HNF1B
@@ -230,17 +230,17 @@ See [tests/README.md](../../tests/README.md) for detailed testing documentation.
     {
         "simple_id": "Var1",
         "variant_id": "ga4gh:VA.xxx",
-        "label": "HNF1B:c.1654-2A>T",
+        "label": "HNF1B:c.544+1G>A",
         "gene_symbol": "HNF1B",
         "gene_id": "HGNC:11630",
         "structural_type": "SNV",
         "pathogenicity": "PATHOGENIC",
         "classification_conflict": False,
         "phenopacket_count": 15,
-        "hg38": "chr17:36098063",
-        "transcript": "NM_000458.4:c.1654-2A>T",
-        "protein": "NP_000449.3:p.Ser552Ter",
-        "molecular_consequence": "Splice Acceptor",
+        "hg38": "17-37739439-C-T",
+        "transcript": "NM_000458.4:c.544+1G>A",
+        "protein": None,
+        "molecular_consequence": "Splice Donor",
     }
 ]
 ```

@@ -23,7 +23,7 @@ from typing import List, Pattern
 # VCF Format Patterns
 # =============================================================================
 
-# Comprehensive VCF: chr17-36459258-A-G or 17-36459258-A-G
+# Comprehensive VCF: chr17-37739439-C-T or 17-37739439-C-T
 # Supports chromosomes 1-22, X, Y, M and structural variant symbols
 VCF_PATTERN: Pattern[str] = re.compile(
     r"^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M)-\d+-[ATCG]+-([ATCG]+|<[A-Z]+>)$",
@@ -87,7 +87,7 @@ HGVS_P_SEARCH_PATTERN: Pattern[str] = re.compile(
     r"(\()?([A-Z][a-z]{2}\d+([A-Z][a-z]{2}|Ter|\*|del|dup|ins|fs))+(\))?$"
 )
 
-# HGVS g. notation: NC_000017.11:g.36459258A>G
+# HGVS g. notation: NC_000017.11:g.37739439C>T
 HGVS_G_PATTERN: Pattern[str] = re.compile(r"^NC_\d+\.\d+:g\.\d+[ATCG]>[ATCG]$")
 
 # Comprehensive g. pattern for search
@@ -103,7 +103,7 @@ HGVS_G_SEARCH_PATTERN: Pattern[str] = re.compile(
 # HG38 Coordinate Patterns
 # =============================================================================
 
-# Genomic coordinates: chr17:36098063, 17:36459258-37832869:DEL
+# Genomic coordinates: chr17:37739439, 17:36459258-37832869:DEL
 HG38_PATTERN: Pattern[str] = re.compile(
     r"^(chr)?(\d+|X|Y|MT?)([:-])(\d+)([-:](\d+))?([:-]([A-Z]+(-[A-Z]+)?))?$",
     re.IGNORECASE,
@@ -120,7 +120,7 @@ HG38_SIMPLE_PATTERN: Pattern[str] = re.compile(r"^(chr)?\d+[:-]")
 # PMID: PMID:12345678
 PMID_PATTERN: Pattern[str] = re.compile(r"^PMID:\d{1,8}$")
 
-# SPDI: NC_000017.11:36459257:A:G
+# SPDI: NC_000017.11:37739438:C:T
 SPDI_PATTERN: Pattern[str] = re.compile(r"^NC_\d+\.\d+:\d+:[ATCG]*:[ATCG]+$")
 
 
@@ -154,12 +154,12 @@ def is_vcf_format(value: str) -> bool:
         value: String to validate
 
     Returns:
-        True if valid VCF format (e.g., "17-36459258-A-G")
+        True if valid VCF format (e.g., "17-37739439-C-T")
 
     Examples:
-        >>> is_vcf_format("17-36459258-A-G")
+        >>> is_vcf_format("17-37739439-C-T")
         True
-        >>> is_vcf_format("chr17-36459258-A-G")
+        >>> is_vcf_format("chr17-37739439-C-T")
         True
         >>> is_vcf_format("invalid")
         False
@@ -233,7 +233,7 @@ def is_hgvs_g(value: str) -> bool:
         True if valid HGVS g. notation
 
     Examples:
-        >>> is_hgvs_g("NC_000017.11:g.36459258A>G")
+        >>> is_hgvs_g("NC_000017.11:g.37739439C>T")
         True
     """
     return bool(HGVS_G_PATTERN.match(value))
@@ -249,7 +249,7 @@ def is_hg38_coordinate(value: str) -> bool:
         True if valid HG38 coordinate
 
     Examples:
-        >>> is_hg38_coordinate("chr17:36098063")
+        >>> is_hg38_coordinate("chr17:37739439")
         True
         >>> is_hg38_coordinate("17:36459258-37832869")
         True

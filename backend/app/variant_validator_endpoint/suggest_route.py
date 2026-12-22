@@ -50,11 +50,10 @@ This endpoint provides:
                         "matching_variants": {
                             "summary": "Partial input matches variants",
                             "value": {
-                                "query": "NM_000458",
+                                "query": "c.544",
                                 "suggestions": [
                                     "NM_000458.4:c.544+1G>A",
-                                    "NM_000458.4:c.443C>T",
-                                    "NM_000458.4:c.494G>A",
+                                    "NM_000458.4:c.544C>T",
                                 ],
                             },
                         },

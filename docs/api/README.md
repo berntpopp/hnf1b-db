@@ -7,28 +7,13 @@ This directory contains detailed API reference documentation for the HNF1B Datab
 ### Variant Annotation API
 **File:** [variant-annotation.md](variant-annotation.md)
 
-Comprehensive reference for the VEP-powered variant annotation system.
+Check, annotate and convert variant notations with Ensembl. The endpoints are public.
 
-**Endpoints:**
-- `POST /api/v2/variants/validate` - Validate variant notations
-- `POST /api/v2/variants/annotate` - Get VEP annotations
-- `POST /api/v2/variants/recode` - Convert between formats
-- `GET /api/v2/variants/suggest/{notation}` - Get notation suggestions
-
-**Features:**
-- HGVS, VCF, and rsID format support
-- Ensembl VEP integration
-- Rate limiting (15 req/sec)
-- LRU caching (1000 variants)
-- Consequence predictions (CADD, gnomAD)
-
-**Documentation Includes:**
-- Authentication guide
-- Endpoint specifications
-- Request/response examples
-- Error handling
-- Python and JavaScript client examples
-- Performance considerations
+- `POST /api/v2/variants/validate` - Check a notation
+- `POST /api/v2/variants/annotate?variant=` - Consequence, CADD score, gnomAD frequency
+- `POST /api/v2/variants/recode?variant=` - Convert between HGVS, VCF, SPDI and rsID
+- `POST /api/v2/variants/recode/batch` - Convert up to 200 variants
+- `GET /api/v2/variants/suggest/{text}` - Examples and format hints
 
 ---
 
@@ -93,18 +78,17 @@ export TOKEN="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
 ```
 
 ### 3. Test Variant Annotation
+These endpoints need no token.
+
 ```bash
-# Validate a variant
+# Check a notation
 curl -X POST http://localhost:8000/api/v2/variants/validate \
-  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"notation": "NM_000458.4:c.544+1G>A"}'
 
 # Annotate with VEP
-curl -X POST http://localhost:8000/api/v2/variants/annotate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"variant": "NM_000458.4:c.544+1G>A"}'
+curl -G -X POST http://localhost:8000/api/v2/variants/annotate \
+  --data-urlencode "variant=NM_000458.4:c.544+1G>A"
 ```
 
 ---
@@ -136,8 +120,8 @@ curl -X POST http://localhost:8000/api/v2/variants/annotate \
 - Suggestions for invalid input
 
 ### Performance
-- LRU caching for repeated queries
-- Rate limiting to protect external APIs
+- Redis cache for Ensembl answers
+- Rate limiting per client (5 requests per second) and towards external APIs
 - JSONB GIN indexes for fast search
 - Async operations throughout
 
@@ -167,5 +151,3 @@ When adding new API endpoints, please:
 
 - **GitHub Issues:** [hnf1b-db/issues](https://github.com/berntpopp/hnf1b-db/issues)
 - **Tag:** `api-documentation`
-
-**Last Updated:** 2025-01-15

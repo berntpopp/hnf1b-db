@@ -100,7 +100,7 @@ async def aggregate_all_variants(
     - Transcript (c. notation): e.g., "c.1654-2A>T"
     - Protein (p. notation): e.g., "p.Arg177Ter"
     - Variant ID: e.g., "Var1", "ga4gh:VA.xxx"
-    - HG38 Coordinates: e.g., "chr17:36098063"
+    - HG38 Coordinates: e.g., "chr17:37739439"
 
     **Filters:**
     - variant_type: SNV, deletion, duplication, insertion, CNV

@@ -1138,7 +1138,7 @@ export default {
 
       // Parse from HG38 coordinate
       if (variant.hg38) {
-        // Format: "chr17-36098063-C-T" or "17:36459258-37832869:DEL"
+        // Format: "chr17-37739439-C-T" or "17:36459258-37832869:DEL"
         const snvMatch = variant.hg38.match(/chr\d+-(\d+)-/);
         if (snvMatch) return parseInt(snvMatch[1]);
 

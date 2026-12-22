@@ -53,7 +53,7 @@ Variants must have:
 
 - `variant_id`: Unique identifier
 - `hg38`: Genomic coordinate in format:
-  - SNVs: `chr17-36098063-C-T`
+  - SNVs: `chr17-37739439-C-T`
   - CNVs: `17:36459258-37832869:DEL`
 - `classificationVerdict`: Pathogenicity classification
 - `simple_id`: Display label

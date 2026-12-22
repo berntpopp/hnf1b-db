@@ -307,11 +307,9 @@ class PublicationsRagConfig(BaseModel):
         "Represent this sentence for searching relevant passages: "
     )
     embedding_batch_size: int = 32
-    # Reciprocal Rank Fusion constant and per-section additive rank boosts.
-    # Boosts are deliberately small relative to a single RRF term (1/(k+rank)
-    # ≈ 0.016 at k=60, rank 1): they are tie-breaker nudges that float
-    # high-signal sections up among comparable hits, never overriding strong
-    # lexical/dense agreement.
+    # Reciprocal Rank Fusion constant and relative boosts per section: the score
+    # of a passage is multiplied by 1 + boost, so 0.006 means +0.6 %. Values this
+    # small only decide between passages that match about equally well.
     rrf_k: int = 60
     section_boosts: dict[str, float] = {
         "abstract": 0.006,
