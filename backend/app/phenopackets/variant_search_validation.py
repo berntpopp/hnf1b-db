@@ -85,8 +85,8 @@ def validate_hg38_coordinate(query: str) -> bool:
         True if valid format, False otherwise
 
     Examples:
-        chr17:36098063         -> True
-        chr17-36098063-A-T     -> True
+        chr17:37739439         -> True
+        chr17-37739439-C-T     -> True
         17:36459258-37832869   -> True (CNV range)
         17:36459258-37832869:DEL -> True (CNV with type)
         invalid:format         -> False

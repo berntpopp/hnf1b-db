@@ -42,7 +42,7 @@ Returns comprehensive variant annotations including:
 **Performance:**
 - First call: ~500ms (VEP API call)
 - Cached calls: ~10ms
-- Rate limit: 15 requests/second
+- Rate limit: 5 requests/second per client
 
 **Example Use Cases:**
 - Clinical interpretation of patient variants

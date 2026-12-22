@@ -87,10 +87,14 @@ for additional validation.
                                 "is_valid": False,
                                 "notation": "NM_000458.4c.544+1G>A",
                                 "notation_type": "unknown",
-                                "errors": ["Could not recognize variant format"],
+                                "errors": [
+                                    "Could not recognize variant format: "
+                                    "NM_000458.4c.544+1G>A"
+                                ],
                                 "suggestions": [
-                                    "Missing ':' after transcript ID",
-                                    "Did you mean: NM_000458.4:c.544+1G>A?",
+                                    "Similar valid formats: "
+                                    "NM_000458.4:c.544+1G>A, "
+                                    "NM_000458.4:c.1234A>T, NM_000458.4:c.123del",
                                 ],
                                 "vep_annotation": None,
                                 "standardized_formats": None,

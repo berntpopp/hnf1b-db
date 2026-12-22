@@ -38,7 +38,7 @@ def validate_variant_id(variant_id: str, allow_cnv: bool = True) -> str:
 
     Supports the following formats:
 
-    1. SNV/indel: ``CHR-POS-REF-ALT`` (e.g., ``17-36459258-A-G``)
+    1. SNV/indel: ``CHR-POS-REF-ALT`` (e.g., ``17-37739439-C-T``)
     2. CNV symbolic (4-part): ``CHR-POS-REF-<SV_TYPE>``
     3. CNV with END (5-part): ``CHR-POS-END-REF-<SV_TYPE>``
     4. CNV region: ``CHR-START-END-SV_TYPE``
@@ -79,7 +79,7 @@ def validate_variant_id(variant_id: str, allow_cnv: bool = True) -> str:
 
     raise ValueError(
         f"Invalid variant format: {variant_id}. "
-        "Expected: CHR-POS-REF-ALT (e.g., 17-36459258-A-G) or "
+        "Expected: CHR-POS-REF-ALT (e.g., 17-37739439-C-T) or "
         "CHR-POS-END-REF-<TYPE> for CNVs (e.g., 17-36459258-37832869-C-<DEL>)"
     )
 

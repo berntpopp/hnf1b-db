@@ -3,7 +3,7 @@
   <v-card class="protein-viz-card">
     <v-card-title class="text-h6 bg-grey-lighten-4">
       <v-icon left color="secondary"> mdi-hexagon-multiple-outline </v-icon>
-      HNF1B Protein Domains (NP_000449.3, 557 aa)
+      HNF1B Protein Domains (NP_000449.1, 557 aa)
       <v-tooltip location="bottom" aria-label="View protein in UniProt database">
         <template #activator="{ props }">
           <v-btn

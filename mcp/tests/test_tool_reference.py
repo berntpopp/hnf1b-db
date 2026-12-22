@@ -46,8 +46,8 @@ TRANSCRIPTS_PAYLOAD = [
                 "id": "213003b6-2b0c-4d1d-b123-354f18afa16b",
                 "exon_number": 1,
                 "chromosome": "17",
-                "start": 36098063,
-                "end": 36098372,
+                "start": 37744541,
+                "end": 37745059,
             }
         ],
     },

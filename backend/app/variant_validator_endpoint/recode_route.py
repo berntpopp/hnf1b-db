@@ -43,7 +43,7 @@ This endpoint uses Ensembl VEP's variant_recoder API to convert between:
 **Performance:**
 - Cached responses: ~10ms
 - First call: ~600ms (VEP API)
-- Rate limit: 15 requests/second
+- Rate limit: 5 requests/second per client
     """,
     response_description="All available variant representations",
     responses={

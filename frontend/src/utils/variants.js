@@ -34,8 +34,8 @@ export const HNF1B_END = 37745059;
  * @returns {string} Variant type classification
  *
  * @example
- * getVariantType({ hg38: '17:36098063-36112306:DEL' }) // Returns: 'CNV'
- * getVariantType({ hg38: '17:36098063-36112306:DEL' }, { specificCNVType: true }) // Returns: 'deletion'
+ * getVariantType({ hg38: '17:36459258-37832869:DEL' }) // Returns: 'CNV'
+ * getVariantType({ hg38: '17:36459258-37832869:DEL' }, { specificCNVType: true }) // Returns: 'deletion'
  * getVariantType({ transcript: 'NM_000458.4:c.544delinsAG' }) // Returns: 'indel'
  * getVariantType({ transcript: 'NM_000458.4:c.544del' }) // Returns: 'deletion'
  * getVariantType({ transcript: 'NM_000458.4:c.544G>T' }) // Returns: 'SNV'
@@ -185,8 +185,8 @@ export function getSpliceConsequence(transcript) {
  * @returns {number|string|null} Variant size in bp (or formatted string if options.formatted=true), or null if not determinable
  *
  * @example
- * getVariantSize({ hg38: '17:36098063-36112306:...' }) // Returns: 14244
- * getVariantSize({ hg38: '17:36098063-36112306:...' }, { formatted: true }) // Returns: "14.24 kb"
+ * getVariantSize({ hg38: '17:36459258-37832869:...' }) // Returns: 1373612
+ * getVariantSize({ hg38: '17:36459258-37832869:...' }, { formatted: true }) // Returns: "1.37 Mb"
  * getVariantSize({ transcript: 'NM_000458.4:c.544_547del' }) // Returns: 4
  * getVariantSize({ transcript: 'NM_000458.4:c.544G>T' }) // Returns: 1
  */
@@ -246,8 +246,8 @@ export function getVariantSize(variant, options = {}) {
  * @returns {Object|null} CNV details with chromosome, start, end, and type, or null if not a CNV
  *
  * @example
- * getCNVDetails({ hg38: '17:36098063-36112306:DEL' })
- * // Returns: { chromosome: '17', start: '36098063', end: '36112306', type: 'DEL' }
+ * getCNVDetails({ hg38: '17:36459258-37832869:DEL' })
+ * // Returns: { chromosome: '17', start: '36459258', end: '37832869', type: 'DEL' }
  */
 export function getCNVDetails(variant) {
   if (!variant || !variant.hg38) return null;

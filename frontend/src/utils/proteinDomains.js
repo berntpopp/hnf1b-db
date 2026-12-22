@@ -29,9 +29,9 @@ export const HNF1B_DOMAIN_RANGES = Object.freeze({
  * @returns {number|null} - Amino acid position or null if cannot be extracted
  *
  * @example
- * extractAAPosition({ protein: "NP_000449.3:p.Arg177Ter" }) // Returns: 177
- * extractAAPosition({ protein: "NP_000449.3:p.Ser546Phe" }) // Returns: 546
- * extractAAPosition({ protein: "NP_000449.3:p.Arg177_Ser178del" }) // Returns: 177 (start position)
+ * extractAAPosition({ protein: "NP_000449.1:p.Arg177Ter" }) // Returns: 177
+ * extractAAPosition({ protein: "NP_000449.1:p.Ser546Phe" }) // Returns: 546
+ * extractAAPosition({ protein: "NP_000449.1:p.Arg177_Ser178del" }) // Returns: 177 (start position)
  */
 export function extractAAPosition(variant) {
   // Parse amino acid position from HGVS protein notation

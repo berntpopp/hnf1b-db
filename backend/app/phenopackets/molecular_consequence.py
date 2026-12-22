@@ -93,7 +93,7 @@ def _normalise_hgvs(notation: Optional[str], kind: str) -> Optional[str]:
     """Strip the accession and parentheses from an HGVS string.
 
     Args:
-        notation: Full or bare notation, e.g. ``"NP_000449.3:p.(Arg177Ter)"``
+        notation: Full or bare notation, e.g. ``"NP_000449.1:p.(Arg177Ter)"``
         kind: ``"c"`` or ``"p"``
 
     Returns:
@@ -132,7 +132,7 @@ def compute_molecular_consequence(
 
     Args:
         transcript: HGVS c. notation (e.g., "NM_000458.4:c.1654-2A>T")
-        protein: HGVS p. notation (e.g., "NP_000449.3:p.Arg177Ter")
+        protein: HGVS p. notation (e.g., "NP_000449.1:p.Arg177Ter")
         variant_type: Structural variant type (deletion, duplication, etc.)
         vep_extensions: List of extension objects from variationDescriptor
 
