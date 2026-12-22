@@ -98,8 +98,8 @@ For daily development, `make hybrid-up` starts only PostgreSQL and Redis; the
 The web app must call the API on its own host, which is the default
 (`VITE_API_URL=/api/v2`). With a separate API host the browser hides the CSRF
 cookie from the page, so a reload or an expired token logs the user out. If you
-must use a separate host, also set `CSRF_COOKIE_DOMAIN` to the shared parent
-domain. `VITE_API_URL` is built into the image: rebuild the frontend after a
+must use a separate host, also set `CSRF_COOKIE_DOMAIN` (see
+[Configuration](#configuration)). `VITE_API_URL` is built into the image: rebuild the frontend after a
 change.
 
 The production overlay (`docker/docker-compose.npm.yml`) publishes no ports. It
@@ -122,9 +122,20 @@ does not start.
 | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` | Mail server. Production requires `EMAIL_BACKEND=smtp`. |
 | `CORS_ORIGINS` | Public addresses of the web app |
 
-Outside `ENVIRONMENT=development` the API refuses to start with a placeholder
-(`CHANGE_ME...`) in `JWT_SECRET` or `ADMIN_PASSWORD`, with a `JWT_SECRET` under 32
-characters, or with insecure cookies.
+Outside `ENVIRONMENT=development` the API refuses to start if:
+
+- `JWT_SECRET` is a placeholder (`CHANGE_ME...`) or has fewer than 32 characters
+- `ADMIN_PASSWORD` is empty, a placeholder or a common value such as `admin` or `password`
+- `AUTH_COOKIE_SECURE` is not `true`
+- `ENABLE_DEV_AUTH` or `ALLOW_REDIS_FALLBACK` is `true`
+- `ENVIRONMENT=production` and `EMAIL_BACKEND` is not `smtp`
+
+Two optional variables concern the network:
+
+| Variable | Set it when |
+|---|---|
+| `TRUSTED_PROXY_IPS` | The API port is reachable from outside the server. Only these proxies may state the client address that the rate limits use. Unset, all private addresses are trusted, which is right while only containers reach the API. |
+| `CSRF_COOKIE_DOMAIN` | The web app uses a separate API host. Set the shared parent domain. |
 
 `ADMIN_USERNAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` create the account on the
 first start. Later starts never change an existing account. To recover a lost
@@ -134,6 +145,9 @@ container with `make docker-npm-bg` and run:
 ```bash
 docker exec hnf1b_api_npm python scripts/create_admin_user.py --reset
 ```
+
+This sets the password, restores the administrator role, unlocks and reactivates
+the account, and ends its sessions.
 
 ## What happens at start-up
 

@@ -22,6 +22,11 @@ MCP_SETTINGS = {
     "HNF1B_MCP_API_KEY": "example-key",
     "HNF1B_MCP_TRUSTED_PROXIES": "192.0.2.0/24",
 }
+# The same for the API container.
+API_SETTINGS = {
+    "TRUSTED_PROXY_IPS": "192.0.2.0/24",
+    "CSRF_COOKIE_DOMAIN": "example.org",
+}
 TRUTHY = {"true", "yes", "on", "1", "t", "y"}
 
 
@@ -30,7 +35,9 @@ def render() -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         shutil.copytree(ROOT / "docker", workdir / "docker")
-        settings = "".join(f"\n{k}={v}" for k, v in MCP_SETTINGS.items())
+        settings = "".join(
+            f"\n{k}={v}" for k, v in (MCP_SETTINGS | API_SETTINGS).items()
+        )
         (workdir / ".env.docker").write_text(
             (ROOT / ".env.docker.example").read_text() + settings
         )
@@ -81,7 +88,13 @@ def find_problems(config: dict) -> list[str]:
             problems.append(f"the MCP container does not receive {variable}")
     for variable, value in MCP_SETTINGS.items():
         if mcp_environment.get(variable) != value:
-            problems.append(f"{variable} from .env.docker does not reach the MCP server")
+            problems.append(
+                f"{variable} from .env.docker does not reach the MCP server"
+            )
+    api_environment = services["hnf1b_api"].get("environment") or {}
+    for variable, value in API_SETTINGS.items():
+        if api_environment.get(variable) != value:
+            problems.append(f"{variable} from .env.docker does not reach the API")
     api_url = services["hnf1b_frontend"]["build"]["args"].get("VITE_API_URL", "")
     if not api_url.startswith("/"):
         problems.append(

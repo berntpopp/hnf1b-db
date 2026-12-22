@@ -139,6 +139,9 @@ services:
       DEBUG: ${DEBUG:-false}
       LOG_LEVEL: ${LOG_LEVEL_API:-INFO}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      # Optional; passed only when set. See .env.docker.example.
+      TRUSTED_PROXY_IPS:
+      CSRF_COOKIE_DOMAIN:
       # Admin user (created on the first start only)
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@hnf1b.local}
