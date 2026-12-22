@@ -87,6 +87,12 @@ def configure_logging(level: str) -> None:
     for name in _NOISY_LOGGERS:
         logging.getLogger(name).setLevel(max(root.level, logging.WARNING))
 
+    # uvicorn logs every unhandled exception again through a handler of its own,
+    # which would print the database details hidden above.
+    server_logger = logging.getLogger("uvicorn")
+    server_logger.handlers.clear()
+    server_logger.propagate = True
+
     access_logger = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, RedactTokenPathFilter) for f in access_logger.filters):
         access_logger.addFilter(RedactTokenPathFilter())

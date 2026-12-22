@@ -311,7 +311,7 @@ reset:  ## Recreate the backend virtual environment
 
 # The MCP server believes a client address only from the proxy's own range. Take
 # that range from the NPM network unless the operator set one.
-env_value = $(shell sed -n 's/^$(1)=\([^[:space:]"#]*\).*/\1/p' $(ENV_FILE) 2>/dev/null | tail -n 1)
+env_value = $(shell bash -c '. docker/db_common.sh && read_env_value $(1) "$(ENV_FILE)"' 2>/dev/null)
 NPM_NETWORK = $(or $(NPM_SHARED_NETWORK_NAME),$(call env_value,NPM_SHARED_NETWORK_NAME),npm_default)
 NPM_SUBNETS = $(shell docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' '$(NPM_NETWORK)' 2>/dev/null)
 comma := ,

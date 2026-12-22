@@ -29,7 +29,8 @@ def log_variant_search(
     """Log variant search query for audit trail.
 
     Args:
-        client_ip: Client IP address
+        client_ip: Client IP address; recorded for signed-in users only, because
+            a visitor's address next to a variant can point to their own health
         user_id: Authenticated user ID (if available, otherwise "anonymous");
             an email address is masked
         query: Search query text (HGVS notation, variant ID, etc.)
@@ -84,7 +85,7 @@ def log_variant_search(
     log_entry = {
         "event": "VARIANT_SEARCH",
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "client_ip": client_ip,
+        "client_ip": client_ip if user_id else None,
         "user_id": mask_email(user_id)
         if user_id and "@" in user_id
         else user_id or "anonymous",

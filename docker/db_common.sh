@@ -12,7 +12,7 @@ die() {
 # would run any `$(...)` in a password and export every production secret.
 read_env_value() {
     local key="$1" file="$2" value
-    value="$(sed -n "s/^[[:space:]]*${key}=//p" "$file" | tail -n 1)"
+    value="$(sed -n "s/^[[:space:]]*\\(export[[:space:]]\\{1,\\}\\)\\{0,1\\}${key}=//p" "$file" | tail -n 1)"
     value="${value%$'\r'}"
     case "$value" in
         \"*\") value="${value#\"}"; value="${value%\"}" ;;

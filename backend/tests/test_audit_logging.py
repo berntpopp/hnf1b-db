@@ -77,6 +77,9 @@ class TestVariantSearchLogging:
         # Verify anonymous user
         assert record.user_id == "anonymous"
 
+        # A visitor's address next to a variant can point to their own health
+        assert record.client_ip is None
+
         # Verify empty search criteria (no None values)
         criteria = record.search_criteria
         assert criteria == {}  # Should be empty dict, not contain None values

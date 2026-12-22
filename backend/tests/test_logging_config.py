@@ -3,6 +3,7 @@
 import io
 import logging
 import re
+import secrets
 import sys
 from types import SimpleNamespace
 
@@ -78,6 +79,14 @@ async def test_no_tokens_or_addresses_outside_development(
 ):
     """Invites and resets are audited without the link or the address."""
     monkeypatch.setattr(settings, "environment", "staging")
+    issued = []
+    real_token = secrets.token_urlsafe
+
+    def recording_token(size=None):
+        issued.append(real_token(size))
+        return issued[-1]
+
+    monkeypatch.setattr(secrets, "token_urlsafe", recording_token)
     email = {"email": "invited@example.com"}
 
     invite = await async_client.post(
@@ -88,15 +97,14 @@ async def test_no_tokens_or_addresses_outside_development(
     )
     await wait_for_pending_emails(timeout=5)
 
+    # Anyone may request a reset: the link belongs in the owner's mailbox only.
+    assert invite.json().get("token") is None
+    assert reset.json().get("token") is None
+    assert len(issued) >= 2
     output = log_output()
     assert "USER_INVITED" in output
     assert "i***@example.com" in output
-    for secret in (
-        "invited@example.com",
-        test_user.email,
-        invite.json()["token"],
-        reset.json()["token"],
-    ):
+    for secret in ("invited@example.com", test_user.email, *issued):
         assert secret not in output
 
 
@@ -192,3 +200,17 @@ def test_database_detail_is_hidden(log_output):
     assert "insert failed" in output and "keep me" in output
     assert "DETAIL: [hidden]" in output
     assert "a@example.org" not in output and "argon2-hash-value" not in output
+
+
+def test_uvicorn_errors_go_through_the_same_filter(log_output, monkeypatch):
+    """Uvicorn's own handler would print the exception a second time, unfiltered."""
+    own = logging.StreamHandler(io.StringIO())
+    server_logger = logging.getLogger("uvicorn")
+    monkeypatch.setattr(server_logger, "handlers", [own])
+    monkeypatch.setattr(server_logger, "propagate", False)
+    configure_logging("INFO")
+
+    logging.getLogger("uvicorn.error").error("boom\nDETAIL:  Failing row (a@b.org)")
+
+    assert own.stream.getvalue() == ""
+    assert "boom\nDETAIL: [hidden]" in log_output()

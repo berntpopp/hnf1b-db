@@ -936,7 +936,7 @@ async def create_invite(
     )
 
     # Dev-only: include raw token for testing
-    if settings.environment != "production":
+    if settings.environment == "development":
         response.token = raw_token
 
     return response
@@ -1064,7 +1064,7 @@ async def request_password_reset(
     response = MessageResponse(
         message="If an account exists with that email, a reset link has been sent."
     )
-    if settings.environment != "production" and raw_token:
+    if settings.environment == "development" and raw_token:
         response.token = raw_token
 
     return response
@@ -1160,7 +1160,7 @@ async def resend_verification(
     )
 
     response = MessageResponse(message="Verification email sent.")
-    if settings.environment != "production":
+    if settings.environment == "development":
         response.token = raw_token
     return response
 
