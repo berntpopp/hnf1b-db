@@ -500,3 +500,16 @@ class TestEndpointErrorHandling:
         ]
         assert codes[0] != 429
         assert codes[-1] == 429
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["validate", "annotate", "recode", "recode/batch"])
+async def test_anonymous_vep_routes_are_rate_limited(async_client, path):
+    """Each of these can cause calls that use up the shared Ensembl quota."""
+    codes = [
+        # An empty body is refused, so no upstream is involved.
+        (await async_client.post(f"/api/v2/variants/{path}", json={})).status_code
+        for _ in range(15)
+    ]
+    assert codes[0] == 422
+    assert codes[-1] == 429
