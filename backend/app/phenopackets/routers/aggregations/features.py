@@ -16,8 +16,40 @@ from .common import (
     logger,
     text,
 )
+from .sql_fragments import PUBLIC_FILTER_FRAGMENT
 
 router = APIRouter()
+
+# Same result as the materialized view mv_feature_aggregation; change them together.
+# People are grouped by term id only: one id can appear with several label spellings.
+_LIVE_QUERY = f"""
+    WITH people AS (
+        SELECT r.id AS revision_id, r.content_jsonb
+        FROM phenopackets p
+        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id
+        WHERE {PUBLIC_FILTER_FRAGMENT}
+    ),
+    statuses AS (
+        SELECT
+            people.revision_id,
+            feature->'type'->>'id' AS hpo_id,
+            MIN(feature->'type'->>'label') AS label,
+            BOOL_OR(NOT COALESCE((feature->>'excluded')::boolean, false)) AS is_present
+        FROM people,
+            jsonb_array_elements(people.content_jsonb->'phenotypicFeatures') AS feature
+        WHERE feature->'type'->>'id' IS NOT NULL
+        GROUP BY people.revision_id, feature->'type'->>'id'
+    )
+    SELECT
+        hpo_id,
+        MIN(label) AS label,
+        COUNT(*) FILTER (WHERE is_present) AS present_count,
+        COUNT(*) FILTER (WHERE NOT is_present) AS absent_count,
+        (SELECT COUNT(*) FROM people) - COUNT(*) AS not_reported_count
+    FROM statuses
+    GROUP BY hpo_id
+    ORDER BY present_count DESC, hpo_id
+"""
 
 
 @router.get("/by-feature", response_model=List[AggregationResult])
@@ -26,10 +58,11 @@ async def aggregate_by_feature(
 ):
     """Aggregate phenopackets by phenotypic features.
 
-    Returns phenotypic features with three counts:
-    - present_count: Features reported as present (excluded=false)
-    - absent_count: Features reported as absent (excluded=true)
-    - not_reported_count: Phenopackets without this feature reported
+    The unit is the person. Each person has one status per term, so the three counts
+    add up to the number of published people:
+    - present_count: People with the feature recorded as present at least once
+    - absent_count: People with the feature recorded only as absent (excluded=true)
+    - not_reported_count: People without this feature reported
 
     The main 'count' field represents present_count for backwards compatibility.
 
@@ -38,80 +71,16 @@ async def aggregate_by_feature(
     """
     if await check_materialized_view_exists(db, "mv_feature_aggregation"):
         logger.debug("Using materialized view for feature aggregation")
-        result = await db.execute(
-            text("""
-                SELECT hpo_id, label, present_count, absent_count, not_reported_count
-                FROM mv_feature_aggregation
-                ORDER BY present_count DESC
-            """)
-        )
-        rows = result.mappings().all()
-        total = sum(int(row["present_count"]) for row in rows)
-        rows_with_pct = calculate_percentages(
-            rows, total=total, count_key="present_count"
-        )
-        return [
-            AggregationResult(
-                label=row["label"] or row["hpo_id"],
-                count=int(row["present_count"]),
-                percentage=row["percentage"],
-                hpo_id=row["hpo_id"],
-                details={
-                    "hpo_id": row["hpo_id"],
-                    "present_count": int(row["present_count"]),
-                    "absent_count": int(row["absent_count"]),
-                    "not_reported_count": int(row["not_reported_count"]),
-                },
-            )
-            for row in rows_with_pct
-        ]
+        query = """
+            SELECT hpo_id, label, present_count, absent_count, not_reported_count
+            FROM mv_feature_aggregation
+            ORDER BY present_count DESC, hpo_id
+        """
+    else:
+        logger.debug("Reading published-head feature aggregation via live query")
+        query = _LIVE_QUERY
 
-    logger.debug("Reading published-head feature aggregation via live query")
-
-    # First, get total number of published phenopackets (public filter: I3 + I7)
-    total_phenopackets_result = await db.execute(
-        text(
-            "SELECT COUNT(*) as total FROM phenopackets p "
-            "JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id"
-            " WHERE p.deleted_at IS NULL"
-            " AND p.state = 'published'"
-            " AND p.head_published_revision_id IS NOT NULL"
-            " AND p.phenopacket_id NOT LIKE 'e2e-%'"
-        )
-    )
-    total_phenopackets = total_phenopackets_result.scalar() or 0
-
-    # Query to get both present and absent counts for each HPO term
-    # GROUP BY the HPO id only (not id+label): the same HPO id can appear with
-    # multiple label spellings, which previously produced duplicate rows (one a
-    # zero-count ghost). MIN(label) picks a single canonical label per id.
-    query = """
-    SELECT
-        feature->'type'->>'id' as hpo_id,
-        MIN(feature->'type'->>'label') as label,
-        SUM(CASE WHEN NOT COALESCE((feature->>'excluded')::boolean, false)
-            THEN 1 ELSE 0 END) as present_count,
-        SUM(CASE WHEN COALESCE((feature->>'excluded')::boolean, false)
-            THEN 1 ELSE 0 END) as absent_count
-    FROM
-        phenopackets p
-        JOIN phenopacket_revisions r ON r.id = p.head_published_revision_id,
-        jsonb_array_elements(r.content_jsonb->'phenotypicFeatures') as feature
-    WHERE
-        p.deleted_at IS NULL
-        AND p.state = 'published'
-        AND p.head_published_revision_id IS NOT NULL
-        AND p.phenopacket_id NOT LIKE 'e2e-%'
-    GROUP BY
-        feature->'type'->>'id'
-    ORDER BY
-        present_count DESC
-    """
-
-    result = await db.execute(text(query))
-    rows = result.mappings().all()
-
-    # Calculate total for percentage (sum of all present counts)
+    rows = (await db.execute(text(query))).mappings().all()
     total = sum(int(row["present_count"]) for row in rows)
     rows_with_pct = calculate_percentages(rows, total=total, count_key="present_count")
 
@@ -125,9 +94,7 @@ async def aggregate_by_feature(
                 "hpo_id": row["hpo_id"],
                 "present_count": int(row["present_count"]),
                 "absent_count": int(row["absent_count"]),
-                "not_reported_count": total_phenopackets
-                - int(row["present_count"])
-                - int(row["absent_count"]),
+                "not_reported_count": int(row["not_reported_count"]),
             },
         )
         for row in rows_with_pct
