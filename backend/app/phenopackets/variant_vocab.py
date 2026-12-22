@@ -54,8 +54,12 @@ class MolecularConsequence(str, Enum):
     SPLICE_ACCEPTOR = "Splice Acceptor"
     IN_FRAME_DELETION = "In-frame Deletion"
     IN_FRAME_INSERTION = "In-frame Insertion"
+    START_LOST = "Start Lost"
+    STOP_LOST = "Stop Lost"
     SYNONYMOUS = "Synonymous"
     INTRONIC_VARIANT = "Intronic Variant"
+    FIVE_PRIME_UTR_VARIANT = "5' UTR Variant"
+    THREE_PRIME_UTR_VARIANT = "3' UTR Variant"
     CODING_SEQUENCE_VARIANT = "Coding Sequence Variant"
 
 
@@ -79,8 +83,7 @@ class ProteinDomain(str, Enum):
     """HNF1B protein domains (UniProt P35680) used for domain-based filtering.
 
     Each member corresponds to an amino-acid range; the canonical ranges live in
-    ``DOMAIN_BOUNDARIES`` in the all-variants aggregation router, keyed by these
-    member values.
+    ``app.reference.service.constants.HNF1B_DOMAINS``, keyed by these member values.
     """
 
     DIMERIZATION = "Dimerization Domain"

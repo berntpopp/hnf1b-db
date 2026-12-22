@@ -10,8 +10,6 @@ Reference: UniProt P35680, doi:10.3390/ijms251910609.
 
 from __future__ import annotations
 
-from .paths import VD_ID
-
 # =============================================================================
 # Protein Domain Constants (HNF1B)
 # =============================================================================
@@ -39,54 +37,17 @@ HNF1B_PROTEIN_DOMAINS: dict[str, dict[str, int | str]] = {
     },
 }
 
-# Regex pattern for missense variants in HGVS.p notation.
-# Matches: p.Arg177Cys, p.Met1Val, p.Gly400Ser, etc.
-# Excludes: p.Arg177Ter (nonsense), p.Arg177fs (frameshift), p.Arg177* (stop).
-# Note: uses a negative lookahead ``(?!Ter)`` to exclude termination codons.
-MISSENSE_HGVS_P_PATTERN = r"^p\.[A-Z][a-z]{2}\d+(?!Ter)[A-Z][a-z]{2}$"
 
-# Regex pattern for extracting amino acid position from HGVS.p.
-# Captures the numeric position: p.Arg177Cys -> 177.
-AMINO_ACID_POSITION_PATTERN = r"p\.[A-Z][a-z]{2}(\d+)"
+def get_amino_acid_position_sql(hgvs_p: str = "vf.hgvs_p") -> str:
+    """Generate SQL extracting the residue number (``p.Arg177Cys`` -> ``177``).
 
-
-def get_missense_filter_sql(vd_path: str = "vd") -> str:
-    r"""Generate a SQL filter matching missense variants only.
-
-    Filters to variants with HGVS.p notation matching the missense
-    pattern, excluding truncating variants (nonsense, frameshift,
-    stop-gained).
-
-    PostgreSQL regex does not support lookahead, so we use ``AND NOT``
-    to exclude nonsense variants ending in ``Ter``. The pattern does
-    not anchor at the start so the ``NP_xxx:p.Xxx123Yyy`` form is
-    accepted.
+    Args:
+        hgvs_p: SQL expression holding the protein notation.
     """
-    return f"""EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements({vd_path}->'expressions') elem
-        WHERE elem->>'syntax' = 'hgvs.p'
-        AND elem->>'value' ~ 'p\\.[A-Z][a-z]{{2}}\\d+[A-Z][a-z]{{2}}$'
-        AND elem->>'value' !~ 'Ter$'
-    )"""
+    return f"(regexp_match({hgvs_p}, 'p\\.[A-Z][a-z]{{0,2}}(\\d+)'))[1]::int"
 
 
-def get_amino_acid_position_sql(vd_path: str = "vd") -> str:
-    r"""Generate SQL that extracts the amino-acid position from HGVS.p.
-
-    Extracts the numeric position from patterns like ``p.Arg177Cys``
-    → ``177``.
-    """
-    return f"""(regexp_match(
-        (SELECT elem->>'value'
-         FROM jsonb_array_elements({vd_path}->'expressions') elem
-         WHERE elem->>'syntax' = 'hgvs.p'
-         LIMIT 1),
-        'p\\.[A-Z][a-z]{{2}}(\\d+)'
-    ))[1]::int"""
-
-
-def get_protein_domain_classification_sql(vd_path: str = "vd") -> str:
+def get_protein_domain_classification_sql(hgvs_p: str = "vf.hgvs_p") -> str:
     """Generate a CASE expression bucketing missense variants by domain.
 
     Classifies missense variants into HNF1B protein domains based on
@@ -96,8 +57,11 @@ def get_protein_domain_classification_sql(vd_path: str = "vd") -> str:
     - **POU-H**: aa 232-305 (DNA binding domain 2)
     - **TAD**:   aa 314-557 (Transactivation domain)
     - **Other**: outside defined domains, or position extraction failed
+
+    Args:
+        hgvs_p: SQL expression holding the protein notation.
     """
-    pos_sql = get_amino_acid_position_sql(vd_path)
+    pos_sql = get_amino_acid_position_sql(hgvs_p)
     pou_s = HNF1B_PROTEIN_DOMAINS["POU-S"]
     pou_h = HNF1B_PROTEIN_DOMAINS["POU-H"]
     tad = HNF1B_PROTEIN_DOMAINS["TAD"]
@@ -108,16 +72,6 @@ def get_protein_domain_classification_sql(vd_path: str = "vd") -> str:
     WHEN {pos_sql} BETWEEN {tad["start"]} AND {tad["end"]} THEN 'TAD'
     ELSE 'Other'
 END"""
-
-
-def get_cnv_exclusion_filter() -> str:
-    """Generate a SQL filter that excludes CNV/large-deletion variants.
-
-    CNVs and large deletions have no amino-acid position and must be
-    excluded from the protein-domain analysis upstream of the
-    classification CASE.
-    """
-    return f"NOT {VD_ID} ~ ':(DEL|DUP)'"
 
 
 def get_vcf_id_extraction_sql(
@@ -131,6 +85,9 @@ def get_vcf_id_extraction_sql(
     - strip ``chr`` prefix (case-insensitive)
     - convert ``:`` separators to ``-``
     - uppercase
+
+    GRCh37 expressions (written by the curation form next to the GRCh38 one) are
+    skipped: annotations are keyed on GRCh38.
     """
     return f"""UPPER(
         REGEXP_REPLACE(
@@ -138,6 +95,7 @@ def get_vcf_id_extraction_sql(
                 (SELECT expr->>'value'
                  FROM jsonb_array_elements({vd_path}->'expressions') expr
                  WHERE expr->>'syntax' = 'vcf'
+                   AND expr->>'version' IS DISTINCT FROM 'GRCh37'
                  LIMIT 1),
                 '^chr', '', 'i'
             ),
