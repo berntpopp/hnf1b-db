@@ -37,8 +37,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "ruff==0.17.3",
-    "mypy==2.4.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "types-jsonschema>=4.26.0.20261006",
     "types-pyyaml>=6.0.12.20260906",  # Type stubs for PyYAML
     "types-redis>=4.6.0",  # Type stubs for Redis
